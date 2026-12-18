@@ -384,7 +384,7 @@ dialog{overflow-wrap:anywhere}
   function describe(s){
     const project=s.projectLevel||'auto';
     return s.parts.map((part,i)=>{
-      const d=detect(part.text);
+      const d=part.level==='auto'&&project==='auto'?detect(part.text):null;
       const level=part.level!=='auto'?part.level:project!=='auto'?project:d.level;
       const why=part.level!=='auto'?(part.advice?'助手建议 · '+part.advice:'已手动指定本项难度'):project!=='auto'?'沿用项目指定难度':d.why;
       const role=part.role;
@@ -524,7 +524,7 @@ dialog{overflow-wrap:anywhere}
     const loss=Math.max(ratio(Math.ceil(p.minutes*.23),req.left,free.left),
       ratio(Math.ceil(p.weekMinutes/60*.46),req.week,free.week),
       p.monthly?ratio(Math.ceil(p.monthMinutes/60*.11),req.month,free.month):0);
-    return +(loss*n/1000*1.25).toFixed(3);
+    return Math.round(loss*n*1.25)/1000;
   }
   // Semantic assistance is opt-in. Whitelist data fields, never actions, model IDs or budgets.
   function promptFor(text){
@@ -543,21 +543,29 @@ dialog{overflow-wrap:anywhere}
     const parts=data.tasks.map((t,i)=>{
       const role=roles.indexOf(t?.role), level=Object.keys(levels).find(k=>levels[k]===t?.level);
       if(role<0||!level||typeof t.text!=='string'||!t.text.trim()||t.text.length>500)throw Error('第 '+(i+1)+' 项的内容、角色或难度不符合格式。');
-      const after=t.after??[];
+      let after=t.after??[];
+      // Only infer unequivocal "all preceding" references when the host omitted after.
+      const evidence=t.text+' '+(typeof t.why==='string'?t.why:'');
+      if(t.after===undefined&&i>0){
+        const n=evidence.match(/依赖前([一二三四五1-5])项/);
+        if(n&&(+n[1]||' 一二三四五'.indexOf(n[1]))===i||/依赖(?:全部前序|前面所有|以上所有)(?:任务|项)/.test(evidence))
+          after=Array.from({length:i},(_,j)=>j+1);
+      }
       if(!Array.isArray(after)||!after.every(n=>Number.isInteger(n)&&n>=1&&n<=i))throw Error('依赖只能引用已列出的前序编号。');
       return {text:t.text.trim(),role,level,tokens:null,advice:typeof t.why==='string'?t.why.trim().slice(0,80):'',after:[...new Set(after)]};
     });
     return {parts,question:typeof data.question==='string'?data.question.trim().slice(0,200):''};
   }
-  function quote(s,t,id) {
-    const p=s.pools[id],isApi=api(s,id),[st,label]=status(s,id);
-    const req=need(s,id,t.n),free=available(s,id),pref=t.preferred===id,q=s.abilities[id][t.role];
+  function quote(s,t,id,info) {
+    const p=s.pools[id],isApi=api(s,id),[st,label]=info.state;
+    const req=need(s,id,t.n),free=info.free,pref=t.preferred===id,q=s.abilities[id][t.role];
     const easy=t.level==='easy', hard=t.level==='hard';
     const meets=q>=t.target;
+    const keys=Object.keys(req);
     let block='';
     if(st==='off'||st==='empty')block=label;
     else if(!q)block='此角色已排除该模型';
-    else if(!Object.keys(req).every(k=>free[k]>=req[k]))block=isApi?'余额不足以覆盖本项':'预留后额度不足';
+    else if(!keys.every(k=>free[k]>=req[k]))block=isApi?(id==='ds'&&s.telemetry?.ds?.state==='noKey'?'项目预算不足以覆盖本项':'余额不足以覆盖本项'):'预留后额度不足';
     else if(t.fixed&&!pref)block=s.auto?'角色已锁定':'已关闭自动调度';
     // Positioning doesn't consult live balances. A small task gets little extra value from peak ability.
     const skill=easy?Math.min(q,t.target)+Math.max(0,q-t.target)*.12:hard?q*1.6:q;
@@ -566,14 +574,14 @@ dialog{overflow-wrap:anywhere}
     const base=skill+preference+economy;
     const opportunityCost=isApi?0:opportunity(p,req,free,t.n);
     const factor=s.mode==='balanced'?1:s.mode==='quality'?0.22:2.6;
-    const costPenalty=+((isApi?req.cash:opportunityCost)*factor*(hard?.35:1)).toFixed(3);
+    const costPenalty=+((isApi?req.cash:opportunityCost)*factor*(hard ? .35 : 1)).toFixed(3);
     const expire=st==='expire'?65:0;
     const pressure=st==='warn'?(isApi?(easy&&!p.fast?0:55):16):0;
     const headroom=isApi?0:Math.min(p.left,p.week,p.monthly?p.month:100)*.05;
-    const score=+(base+headroom+expire-pressure-costPenalty).toFixed(3);
-    const affinity=+(base-(isApi?req.cash:0)*(easy?1:0)).toFixed(3);
-    return {id,q,meets,req,affinity,preference,economy,skill:+skill.toFixed(2),opportunityCost,headroom:+headroom.toFixed(2),
-      expire,pressure,costPenalty,score,block,keys:Object.keys(req)};
+    const score=Math.round((base+headroom+expire-pressure-costPenalty)*1000)/1000;
+    const affinity=Math.round((base-(isApi&&easy?req.cash:0))*1000)/1000;
+    return {id,q,meets,req,affinity,preference,economy,skill:Math.round(skill*100)/100,opportunityCost,headroom:Math.round(headroom*100)/100,
+      expire,pressure,costPenalty,score,block,keys};
   }
   const greater=(a,b)=>{
     for(let i=0;i<a.length;i++)if(a[i]!==b[i])return a[i]>b[i];
@@ -581,39 +589,86 @@ dialog{overflow-wrap:anywhere}
   };
   function plan(s) {
     const models=all(s), tasks=describe(s);
-    const quotes=tasks.map(t=>Object.fromEntries(models.map(id=>[id,quote(s,t,id)])));
+    const info={},remaining={};
+    for(const id of models){
+      remaining[id]=available(s,id);
+      info[id]={free:remaining[id],state:status(s,id)};
+    }
+    const quotes=tasks.map(t=>{
+      const row={};for(const id of models)row[id]=quote(s,t,id,info[id]);
+      return row;
+    });
     const positions=tasks.map((t,i)=>{
       if(t.fixed)return t.preferred;
-      const options=Object.values(quotes[i]).filter(x=>x.q>0&&s.pools[x.id].enabled);
-      options.sort((a,b)=>Number(b.meets)-Number(a.meets)||b.affinity-a.affinity);
-      return options[0]?.id||'stop';
+      let chosen;
+      for(const id of models){
+        const q=quotes[i][id];
+        if(q.q>0&&s.pools[id].enabled&&(!chosen||q.meets>chosen.meets||
+           (q.meets===chosen.meets&&q.affinity>chosen.affinity)))chosen=q;
+      }
+      return chosen?.id||'stop';
     });
-    const remaining=Object.fromEntries(models.map(id=>[id,available(s,id)]));
-    const picks=[],total=tasks.length;
-    let best=null;
-    // At most six tasks and six resources. Each task includes an explicit pause option.
-    function visit(i,fixed,done,hard,metHard,met,score,fit) {
-      if(i===total){
-        const rank=[fixed,done,hard,metHard,met,Math.round(score*1000),fit];
-        if(!best||greater(rank,best.rank))best={rank,picks:picks.slice()};
-        return;
-      }
-      const t=tasks[i];
-      if(!(s.parts[i].after||[]).some(n=>picks[n-1]==='stop')){
-        for(const id of models){
-          const x=quotes[i][id],left=remaining[id];
-          if(x.block||x.keys.some(k=>left[k]<x.req[k]))continue;
-          for(const k of x.keys)left[k]-=x.req[k];
-          picks[i]=id;
-          const h=Number(t.level==='hard');
-          visit(i+1,fixed+Number(t.fixed),done+1,hard+h,metHard+h*Number(x.meets),met+Number(x.meets),score+x.score,fit+Number(id===positions[i]));
-          for(const k of x.keys)left[k]+=x.req[k];
-        }
-      }
-      picks[i]='stop';visit(i+1,fixed,done,hard,metHard,met,score,fit);
+    const total=tasks.length,picks=Array(total),choices=Array(total);
+    // Unconstrained per-task optima are also globally optimal when jointly feasible.
+    // Per-task scores are in thousandths, making aggregate comparisons exact.
+    const scoreOf=q=>Math.round(q.score*1000);
+    let direct=true;
+    const leftOver={};
+    for(const id of models)leftOver[id]={...remaining[id]};
+    for(let i=0;i<total;i++){
+      const row=quotes[i],first=positions[i];
+      const list=choices[i]=models.filter(id=>!row[id].block);
+      list.sort((a,b)=>Number(row[b].meets)-Number(row[a].meets)||row[b].score-row[a].score||
+        Number(b===first)-Number(a===first));
+      const id=picks[i]=list[0]||'stop';
+      if(id==='stop'){direct=false;continue}
+      const q=row[id];
+      for(const k of q.keys)if((leftOver[id][k]-=q.req[k])<0)direct=false;
     }
-    visit(0,0,0,0,0,0,0,0);
-    const allocation=Object.fromEntries(models.map(id=>[id,{tokens:0,roles:[],cash:0,left:0,week:0,month:0}]));
+    let best=direct?{picks}:null;
+    if(!direct){
+      // A lexicographic upper bound ignores resource competition and dependencies.
+      // Break ties in original model order, even though we explore better scores first.
+      const radix=models.length+1;
+      const tail=Array(total+1);
+      tail[total]=[0,0,0,0,0,0,0,0];
+      const weight=tasks.map((t,i)=>radix**(total-i-1));
+      for(let i=total-1;i>=0;i--){
+        const t=tasks[i],q=quotes[i][choices[i][0]],h=Number(t.level==='hard');
+        const b=tail[i]=tail[i+1].slice();
+        if(q){
+          b[0]+=Number(t.fixed);b[1]++;b[2]+=h;b[3]+=h*Number(q.meets);b[4]+=Number(q.meets);
+          b[5]+=scoreOf(q);b[6]+=Number(q.id===positions[i]);
+          b[7]-=weight[i]*models.indexOf(q.id);
+        }else b[7]-=models.length*weight[i];
+      }
+      function visit(i,fixed,done,hard,metHard,met,score,fit,order){
+        if(best){
+          const b=tail[i],rank=[fixed+b[0],done+b[1],hard+b[2],metHard+b[3],met+b[4],score+b[5],fit+b[6],order+b[7]];
+          if(!greater(rank,best.rank))return;
+        }
+        if(i===total){
+          best={rank:[fixed,done,hard,metHard,met,score,fit,order],picks:picks.slice()};return;
+        }
+        const t=tasks[i],h=Number(t.level==='hard');
+        if(!s.parts[i].after?.some(n=>picks[n-1]==='stop')){
+          for(const id of choices[i]){
+            const x=quotes[i][id],left=remaining[id];
+            if(x.keys.some(k=>left[k]<x.req[k]))continue;
+            for(const k of x.keys)left[k]-=x.req[k];
+            picks[i]=id;
+            visit(i+1,fixed+Number(t.fixed),done+1,hard+h,metHard+h*Number(x.meets),met+Number(x.meets),
+              score+scoreOf(x),fit+Number(id===positions[i]),order-weight[i]*models.indexOf(id));
+            for(const k of x.keys)left[k]+=x.req[k];
+          }
+        }
+        picks[i]='stop';
+        visit(i+1,fixed,done,hard,metHard,met,score,fit,order-weight[i]*models.length);
+      }
+      visit(0,0,0,0,0,0,0,0,0);
+    }
+    const allocation={};
+    for(const id of models)allocation[id]={tokens:0,roles:[],cash:0,left:0,week:0,month:0};
     best.picks.forEach((id,i)=>{
       if(id==='stop')return;
       const slot=allocation[id],x=quotes[i][id];
@@ -639,6 +694,7 @@ dialog{overflow-wrap:anywhere}
       else if(position!==id&&first?.block)reason=name(s,position)+' · '+first.block;
       else if(now.expire)reason=status(s,id)[1]+'，优先消耗余量';
       else if(id!==position&&first?.pressure)reason=name(s,position)+' · '+status(s,position)[1];
+      else if(t.level==='easy'&&id==='ds'&&s.telemetry?.ds?.state==='noKey')reason='项目预算够用，账户余额待核实';
       else if(t.level==='easy'&&api(s,id))reason=s.pools[id].fast?'仍可负担，其他候选受限':status(s,id)[0]==='warn'?'余额仍够，简单任务优先':'简单任务，保留订阅额度';
       else if(position!==id&&first?.opportunityCost)reason='为后续任务保留订阅额度';
       else if(id!==position)reason='本轮资源与成本组合更优';
@@ -647,7 +703,7 @@ dialog{overflow-wrap:anywhere}
       if(review)reason+=' · 能力 '+now.q+' 低于目标 '+t.target;
       return {...t,id,original,position,reason,review,changed:id!=='stop'&&id!==position};
     });
-    return {rows,quotes,allocation,project:projectGrade(tasks),paused:rows.filter(r=>r.id==='stop').length,
+    return {rows,quotes,allocation,solver:direct?'independent':'bounded',project:projectGrade(tasks),paused:rows.filter(r=>r.id==='stop').length,
       changed:rows.filter(r=>r.changed).length,review:rows.filter(r=>r.review).length,
       tokens:models.reduce((v,id)=>v+allocation[id].tokens,0),cash:models.reduce((v,id)=>v+allocation[id].cash,0)};
   }

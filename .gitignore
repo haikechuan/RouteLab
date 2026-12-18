@@ -5,3 +5,12 @@
 .env*
 node_modules/
 *.zip
+*.local.html
+*.local.html.*.tmp
+*.local.png
+*.local.md
+*.local.url
+.local-tools/
+*.local.yml
+*.local.toml
+*.local.txt
