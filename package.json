@@ -1,0 +1,17 @@
+{
+  "name": "routelab",
+  "version": "0.3.3",
+  "private": true,
+  "license": "UNLICENSED",
+  "description": "Local quota-aware routing for MCP clients",
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {},
+  "scripts": {
+    "build": "node build.cjs",
+    "check": "node build.cjs --check",
+    "test": "node bench/check.cjs",
+    "bench": "node bench/measure.cjs"
+  }
+}

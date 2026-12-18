@@ -1,28 +1,16 @@
 'use strict';
 // Only fixed, read-only providers. Never run a user prompt or accept a path/URL from MCP.
-const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
+const os=require('node:os');
+const {executable,resolveCli,childEnv}=require('./probes.cjs');
+const {version}=require('./package.json');
 const {spawn,execFile}=require('node:child_process');
 const {createInterface}=require('node:readline');
 const R=require('./router.js');
-const win=process.platform==='win32';
-const validName=x=>typeof x==='string'&&x.length<=100&&/^[\w .:/+@()-]+$/u.test(x);
+const validName=x=>typeof x==='string'&&x.length<=120&&/^[\p{L}\p{M}\p{N}_ .:/+@()&,–\[\]-]+$/u.test(x);
 const unique=xs=>[...new Set(xs.filter(validName))].slice(0,80);
 const pct=x=>Number.isFinite(x)&&x>=0&&x<=100;
 const count=x=>Number.isSafeInteger(x)&&x>=0?x:null;
 const now=()=>new Date().toISOString();
-function executable(name,dirs=(process.env.PATH||'').split(path.delimiter)){
- const more=win?[path.join(os.homedir(),'.local','bin')]:['/usr/local/bin','/opt/homebrew/bin',path.join(os.homedir(),'.local/bin')];
- for(let dir of [...dirs,...more]){
-  dir=dir.trim().replace(/^"|"$/g,'');
-  if(!path.isAbsolute(dir)||/^[\\/]{2}/.test(dir)||path.resolve(dir)===process.cwd())continue;
-  const file=path.join(dir,name+(win?'.exe':''));
-  try{
-   if(!fs.statSync(file).isFile())continue;
-   fs.accessSync(file,fs.constants.X_OK);
-   return file;
-  }catch{}
- }
-}
 function inventory(){
  const paths={},agents=[];
  for(const {name,cli} of [...Object.values(R.catalog),{name:'DeepSeek Harness',cli:'dsh'},{name:'Ollama',cli:'ollama'},{name:'LM Studio',cli:'lms'}]){
@@ -30,16 +18,27 @@ function inventory(){
  }
  return {paths,agents};
 }
-function childEnv(){
- const env={...process.env,AGY_CLI_DISABLE_AUTO_UPDATE:'true',ROUTELAB_IN_PROBE:'1'};
- delete env.DEEPSEEK_API_KEY;
- return env;
+function warn(provider,state){
+ // No exception messages, response bodies, account names, paths, URLs or credentials on stderr.
+ console.error('[RouteLab] '+provider+' · '+(labels[state]||'查询未成功'));
 }
-function run(file,args,timeout=3800){
+function classify(error,text=''){
+ if(error?.killed||error?.name==='TimeoutError'||/TIMEOUT|TIMEDOUT/.test(error?.code||error?.cause?.code||'')||/\btimeout\b|timed out/i.test(text))return 'timeout';
+ if(/\b401\b|unauthori[sz]ed|sign in|login required|authentication required|not authenticated|waiting for authentication/i.test(text))return 'login';
+ if(/\b429\b|too many requests|rate limit exceeded/i.test(text))return 'limited';
+ if(error?.name==='SyntaxError')return 'invalid';
+ if(/EPERM|EACCES|ENOENT|EINVAL/.test(error?.code))return 'launch';
+ return 'network';
+}
+async function run(file,args,timeout=4000){
+ const entry=resolveCli(file);
+ if(!entry)return {ok:false,out:'',help:'',error:'launch'};
  return new Promise(resolve=>{
-  execFile(file,args,{cwd:os.homedir(),windowsHide:true,timeout,env:childEnv(),maxBuffer:1024*1024},(error,out,err)=>{
-    resolve({ok:!error,out,auth:/sign in|login required|authentication required|not authenticated|waiting for authentication/i.test(err+out),
-     help:args[0]==='--help'?out+err:''});
+  execFile(entry.file,[...entry.args,...args],{cwd:os.homedir(),windowsHide:true,timeout,env:childEnv(),maxBuffer:1024*1024},(error,out,err)=>{
+    const reason=error?classify(error,err+out):null;
+    if(reason)warn('agy '+(args[0]==='-p'?'/usage':args[0]),reason);
+    resolve({ok:!error,out,auth:reason==='login'||/login required|authentication required|not authenticated|waiting for authentication/i.test(err+out),
+     error:reason,help:args[0]==='--help'?out+err:''});
   });
  });
 }
@@ -55,29 +54,40 @@ function codexResult(reply,usage,models){
  const has=minutes=>windows.filter(w=>w.minutes===minutes).length===1;
  const complete=has(300)&&has(10080)&&windows.length===2;
  return {state:reply?.ordinaryUsageAllowed===false?'blocked':complete?'ok':windows.length?'partial':'unknown',
-  models:unique((models?.data||[]).map(m=>m.model)),windows,
+  models:unique((Array.isArray(models?.data)?models.data:[]).map(m=>m?.model)),windows,
   lifetimeTokens:count(usage?.summary?.lifetimeTokens),source:'Codex app-server'};
 }
 function readCodex(file){
  if(!file||process.env.ROUTELAB_IN_PROBE)return Promise.resolve({...codexResult(),state:file?'unknown':'missing'});
  return new Promise(resolve=>{
-  const proc=spawn(file,['app-server','--stdio'],{cwd:os.homedir(),env:childEnv(),windowsHide:true,stdio:['pipe','pipe','ignore']});
+  const entry=resolveCli(file);
+  if(!entry)return resolve({...codexResult(),state:'launch'});
+  const proc=spawn(entry.file,[...entry.args,'app-server','--stdio'],{cwd:os.homedir(),env:childEnv(),windowsHide:true,stdio:['pipe','pipe','ignore']});
   const results={};
   let settled=false;
-  const timer=setTimeout(finish,6500);
-  function finish(){
+  const timer=setTimeout(()=>finish('timeout'),6500);
+  function finish(reason){
     if(settled)return;
     settled=true;clearTimeout(timer);
     proc.stdin.end();proc.kill();
-    resolve(codexResult(results[2],results[4],results[3]));
+    const result=codexResult(results[2],results[4],results[3]);
+    if(reason)warn('Codex',reason);
+    if(!results[2]&&reason)result.state=reason;
+    if(results[2]&&result.state==='unknown')warn('Codex','invalid');
+    resolve(result);
   }
-  proc.on('error',finish);proc.on('close',finish);proc.stdin.on('error',finish);
+  proc.on('error',e=>finish(classify(e)));proc.on('close',()=>finish('launch'));proc.stdin.on('error',()=>finish('launch'));
   function send(id,method,params){proc.stdin.write(JSON.stringify({id,method,params})+'\n')}
   createInterface({input:proc.stdout}).on('line',line=>{
    if(settled)return;
    let msg;try{msg=JSON.parse(line)}catch{return}
+   if(!msg)return;
+   if(msg.error&&[1,2,3,4].includes(msg.id)){
+    const reason=classify(null,String(msg.error.code)+' '+String(msg.error.message));
+    if(msg.id<=2)return finish(reason);
+    warn('Codex',reason);
+   }
    if(msg.id===1){
-    if(msg.error)return finish();
     send(undefined,'initialized');
     send(2,'account/rateLimits/read',{excludeResetCreditDetails:true});
     send(3,'model/list',{limit:80});send(4,'account/usage/read',{});
@@ -86,60 +96,99 @@ function readCodex(file){
     if(Object.keys(results).length===3)finish();
    }
   });
-  send(1,'initialize',{clientInfo:{name:'routelab',version:'0.3.0'}});
+  send(1,'initialize',{clientInfo:{name:'routelab',version}});
  });
 }
-function parseAgy(text,group=process.env.ROUTELAB_AGY_GROUP){
- // Accept only identified percentage rows. Never combine two different model groups.
+function resetAt(value,now=Date.now()){
+ const raw=String(value||'').trim().replace(/^(?:resets?\s+(?:at|in)|in)\s+/i,'');
+ if(!raw)return null;
+ const duration=/^(?:(\d+)\s*(?:d(?:ays?)?|天)\s*)?(?:(\d+)\s*(?:h(?:ours?)?|小时)\s*)?(?:(\d+)\s*(?:m(?:in(?:ute)?s?)?|分钟)\s*)?(?:(\d+)\s*(?:s(?:ec(?:ond)?s?)?|秒))?$/i.exec(raw);
+ if(duration){
+  const [,d=0,h=0,m=0,s=0]=duration,ms=(((+d*24 + +h)*60 + +m)*60 + +s)*1000;
+  return ms<=31*86400000?new Date(now+ms).toISOString():null;
+ }
+ const clock=/^(\d{1,2}):(\d\d)(?::(\d\d))?$/.exec(raw);
+ if(clock&&+clock[1]<24&&+clock[2]<60&&+(clock[3]||0)<60){
+  const d=new Date(now);d.setHours(+clock[1],+clock[2],+(clock[3]||0),0);
+  if(d.getTime()<=now)d.setDate(d.getDate()+1);
+  return d.toISOString();
+ }
+ // Restrict Date.parse to full dates so plain counts are never parsed as a year.
+ const date=raw.replace(/[年月]/g,'/').replace(/日/g,' ').replace(/\s+/g,' ');
+ if(!/\d{4}/.test(date)||!/\d[:./-]|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)/i.test(date))return null;
+ const ts=Date.parse(date);
+ return Number.isFinite(ts)&&ts>0?new Date(ts).toISOString():null;
+}
+function parseAgy(text,group=process.env.ROUTELAB_AGY_GROUP,now=Date.now()){
  const rows=[];
  for(const line of text.split(/\r?\n/)){
-  const [model,label,left,when]=line.split('\t').map(x=>x.trim());
+  const [model,label,left,when]=line.trim().split(/\t| {2,}|\s*\|\s*/).map(x=>x.trim());
   const v=/^(\d+(?:\.\d+)?)\s*%$/.exec(left);
-  const minutes=/five\s*hour|5\s*h/i.test(label)?300:/week/i.test(label)?10080:0;
-  if(!minutes||!v||!pct(+v[1])||!validName(model))continue;
-  const ts=Date.parse(when);
-  rows.push({group:model,minutes,remaining:+v[1],reset:Number.isFinite(ts)&&ts>0?new Date(ts).toISOString():null});
+  const minutes=/five[\s-]*hour|\b5\s*h|5\s*小时/i.test(label)?300:/week|7\s*d|周/i.test(label)?10080:0;
+  if(!minutes||!v||!pct(+v[1])||!validName(model)||/\bused\b|已用/i.test(label))continue;
+  rows.push({group:model,minutes,remaining:+v[1],reset:resetAt(when,now)});
  }
  const groups=unique(rows.map(w=>w.group));
- // The project's Antigravity route targets Gemini, never pool its limits with Claude/GPT.
- const selected=group||groups.find(g=>/^Gemini Models$/i.test(g))||(groups.length===1?groups[0]:null);
- const windows=rows.filter(w=>w.group===selected);
- return {groups,windows,state:windows.length===2&&new Set(windows.map(w=>w.minutes)).size===2?'ok':rows.length?'partial':'unknown'};
+ const preferred=Array.isArray(group)?group:group?[group]:[];
+ const aliases=preferred.map(g=>String(g).trim().toLowerCase());
+ const gemini=groups.filter(g=>/\bgemini\b/i.test(g));
+ const selectedGroup=aliases.length?aliases.map(g=>groups.find(x=>x.toLowerCase()===g)).find(Boolean):
+   groups.find(g=>/^gemini models$/i.test(g))||(gemini.length===1?gemini[0]:groups.length===1?groups[0]:null);
+ const windows=rows.filter(w=>w.group===selectedGroup);
+ return {groups,selectedGroup:selectedGroup||null,windows,groupWindows:rows,
+   state:windows.length===2&&new Set(windows.map(w=>w.minutes)).size===2?'ok':rows.length?'partial':'unknown'};
 }
-let agyInfo;
-async function readAgy(file){
- const info={state:'missing',models:[],windows:[],source:'agy CLI'};
+function agyCapabilities(help,version){
+ const command=name=>new RegExp('^[ \\t]*'+name+'(?:[ \\t]|$)','im').test(help);
+ const [major,minor,patch]=version.split('.').map(Number);
+ // Headless slash support must also be advertised. Never send a fallback prompt on unknown major releases.
+ const compat=major===1&&minor===5&&patch>=12;
+ const slash=compat&&/--print\b/.test(help)&&/--output-format\b/.test(help)&&/--disable-slash-commands\b|\/usage\b/i.test(help);
+ return {usage:command('usage'),models:command('models'),slash,model:/--model\b/.test(help),effort:/--effort\b/.test(help)};
+}
+async function readAgy(file,runCli=run){
+ const info={state:'missing',models:[],groups:[],windows:[],source:'agy CLI'};
  if(!file)return info;
- const reuse=agyInfo?.file===file&&Date.now()<agyInfo.until;
- const [ver,help]=reuse?agyInfo.tools:await Promise.all([run(file,['--version']),run(file,['--help'])]);
+ const [ver,help]=await Promise.all([runCli(file,['--version']),runCli(file,['--help'])]);
  info.version=ver.out.match(/\d+\.\d+\.\d+/)?.[0]||'未知';
- const supported=/^[ \t]+usage[ \t]{2,}/m.test(help.help);
- const models=reuse?agyInfo.models:/^[ \t]+models[ \t]+/m.test(help.help)?await run(file,['models'],6500):null;
- // Only use the older slash command on the verified version with a signed-in model list.
- const legacy=!supported&&info.version==='1.5.12'&&!models?.auth&&/gemini[- ]/i.test(models?.out||'');
- const quota=models?.auth?null:supported?await run(file,['usage'],6200):legacy?await run(file,['-p','/usage','--output-format','json'],9500):null;
- info.models=unique((models?.out||'').split(/\r?\n/).map(s=>s.trim().replace(/^[-*]\s*/, '').split(/\t/)[0]).filter(x=>/^(gemini|claude|gpt|deepseek)[ -]/i.test(x)));
- if(models?.auth||quota?.auth){agyInfo=null;return {...info,state:'login'}}
- if(!reuse&&info.models.length)agyInfo={file,tools:[ver,help],models,until:Date.now()+300000};
+ const caps=info.capabilities=agyCapabilities(help.help,info.version);
+ const models=caps.models?await runCli(file,['models'],7000):null;
+ if(models?.auth)return {...info,state:'login'};
+ info.models=unique((models?.ok?models.out:'').split(/\r?\n/)
+   .map(s=>s.trim().replace(/^[-*]\s*/, '').split(/\t| {2,}/)[0]).filter(x=>!/^models?$|^fetching |^available /i.test(x)));
+ const legacy=!caps.usage&&caps.slash&&models?.ok&&info.models.length;
+ if(!caps.usage&&!legacy)return {...info,state:models?.error||help.error||'unsupported'};
+ if(legacy)info.source='agy /usage';
+ const quota=await runCli(file,legacy?['-p','/usage','--output-format','json']:['usage'],legacy?11500:7600);
+ if(!quota.ok||quota.auth)return {...info,state:quota.auth?'login':quota.error||'unknown'};
+ let text=quota.out;
  if(legacy){
-  let x;try{x=JSON.parse(quota.out)}catch{return {...info,state:'unknown'}}
-  if(x.command?.name!=='usage'||x.status!=='SUCCESS'||x.num_turns!==0||typeof x.response!=='string')return {...info,state:'unknown'};
-  return {...info,source:'agy /usage',...parseAgy(x.response)};
+  let x;try{x=JSON.parse(text)}catch{}
+  if(x?.command?.name!=='usage'||x.status!=='SUCCESS'||x.num_turns!==0||typeof x.response!=='string'){
+   warn('agy','invalid');return {...info,state:'invalid'};
+  }
+  text=x.response;
  }
- if(!supported)return {...info,state:info.version==='1.5.12'?'unknown':'unsupported'};
- return {...info,...parseAgy(quota.ok?quota.out:'')};
+ const parsed=parseAgy(text);
+ if(parsed.state==='unknown'){warn('agy','invalid');parsed.state='invalid'}
+ return {...info,...parsed};
 }
-async function json(url,headers={},timeout=2500){
+async function json(url,headers={},timeout=2500,label,check=x=>x!==null&&typeof x==='object'){
+ let state='invalid';
  try{
   const r=await fetch(url,{headers,redirect:'error',signal:AbortSignal.timeout(timeout)});
-  if(!r.ok)return null;
-  const data=await r.json();return data;
- }catch{return null}
+  if(r.ok){
+   const data=await r.json();
+   if(check(data))return {data};
+  }else state=r.status===401?'login':r.status===429?'limited':'http';
+ }catch(e){state=classify(e)}
+ if(label)warn(label,state);
+ return {error:state};
 }
 function balance(payload){
  if(payload?.is_available===false)return {state:'blocked',cents:0};
  if(payload?.is_available!==true||!Array.isArray(payload.balance_infos))return {state:'unknown'};
- const rows=payload.balance_infos.filter(t=>t.currency==='CNY');
+ const rows=payload.balance_infos.filter(t=>t?.currency==='CNY');
  if(rows.length!==1)return {state:'currency'};
  const m=/^(\d{1,10})(?:\.(\d+))?$/.exec(String(rows[0].total_balance));
  if(!m)return {state:'unknown'};
@@ -149,44 +198,64 @@ async function deepseek(){
  const key=process.env.DEEPSEEK_API_KEY;
  if(!key)return {state:'noKey',models:[]};
  const headers={Authorization:'Bearer '+key};
- const [b,models]=await Promise.all(['user/balance','models'].map(p=>json('https://api.deepseek.com/'+p,headers,4800)));
- return {...balance(b),models:unique((models?.data||[]).map(t=>t.id))};
+ const [b,m]=await Promise.all([
+  json('https://api.deepseek.com/user/balance',headers,4800,'DeepSeek balance'),
+  json('https://api.deepseek.com/models',headers,4800,'DeepSeek models',x=>Array.isArray(x?.data))]);
+ const amount=b.error?{state:b.error}:balance(b.data);
+ if(amount.state==='unknown'){warn('DeepSeek balance','invalid');amount.state='invalid'}
+ return {...amount,models:unique((m.data?.data||[]).map(t=>t?.id)),...(m.error?{catalogError:m.error}:{})};
 }
 async function alma(){
  const base='http://127.0.0.1:23001/api/';
- if((await json(base+'health',{},1100))?.status!=='ok')return {online:false,models:[],usage:[]};
- const [m,u]=await Promise.all([json(base+'models'),json(base+'usage/stats?period=month')]);
- return {online:true,models:unique((m?.data||[]).map(t=>t.id)),
-  usage:(u?.byModel||[]).filter(t=>t.providerId==='deepseek'&&validName(t.modelId)&&count(t.totalTokens)!==null)
+ const health=await json(base+'health',{},1100,undefined,x=>x?.status==='ok');
+ if(!health.data)return {online:false,state:health.error,models:[],usage:[]};
+ const [m,u]=await Promise.all([
+   json(base+'models',{},2500,'Alma models',x=>Array.isArray(x?.data)),
+   json(base+'usage/stats?period=month',{},2500,'Alma usage',x=>Array.isArray(x?.byModel))]);
+ return {online:true,state:m.error||u.error||'ok',models:unique((m.data?.data||[]).map(t=>t?.id)),
+  usage:(u.data?.byModel||[]).filter(t=>t?.providerId==='deepseek'&&validName(t.modelId)&&count(t.totalTokens)!==null)
   .map(t=>({model:t.modelId,tokens:t.totalTokens,cached:count(t.cachedTokens)}))};
 }
 async function scan(){
  const start=Date.now(),{paths,agents}=inventory();
- const safe=(promise,fallback)=>promise.catch(()=>fallback);
+ const safe=(label,promise,fallback)=>promise.catch(e=>{
+   const state=classify(e);warn(label,state);return {...fallback,state};
+ });
  const [codex,agy,ds,host,ollama,lm]=await Promise.all([
-  safe(readCodex(paths.codex),codexResult()),safe(readAgy(paths.agy),{state:'unknown',models:[],windows:[]}),
-  safe(deepseek(),{state:'unknown',models:[]}),safe(alma(),{online:false,models:[],usage:[]}),
-  json('http://127.0.0.1:11434/api/tags',{},850),json('http://127.0.0.1:1234/v1/models',{},850)]);
- const local=unique([...(Array.isArray(ollama?.models)?ollama.models:[]).map(t=>t?.name),
-   ...(Array.isArray(lm?.data)?lm.data:[]).map(t=>t?.id)]);
+  safe('Codex',readCodex(paths.codex),codexResult()),safe('agy',readAgy(paths.agy),{models:[],windows:[],groups:[]}),
+  safe('DeepSeek',deepseek(),{models:[]}),safe('Alma',alma(),{online:false,models:[],usage:[]}),
+  json('http://127.0.0.1:11434/api/tags',{},850,undefined,x=>Array.isArray(x?.models)),
+  json('http://127.0.0.1:1234/v1/models',{},850,undefined,x=>Array.isArray(x?.data))]);
+ const localModels={ollama:unique((ollama.data?.models||[]).map(t=>t?.name)),lms:unique((lm.data?.data||[]).map(t=>t?.id))};
+ const local=unique([...localModels.ollama,...localModels.lms]);
  if(host.online)agents.push('Alma');
- return {at:now(),elapsedMs:Date.now()-start,agents,codex,agy,ds,alma:host,local};
+ return {at:now(),elapsedMs:Date.now()-start,agents,codex,agy,ds,alma:host,local,localModels};
 }
 function collector(read=scan,clock=Date.now){
- let cached,pending;
- return function get(force=false){
-  if(pending)return pending;
-  if(!force&&cached&&clock()<cached.until&&clock()>=cached.start)return Promise.resolve(cached.data);
-  pending=read().then(data=>{
+ let cached,pending,forced;
+ function start(){
+  return Promise.resolve().then(()=>read()).then(data=>{
    const start=clock();
-   const resets=[...data.codex.windows,...data.agy.windows].map(w=>Date.parse(w.reset)).filter(Number.isFinite);
-   cached={start,data,until:Math.min(start+60000,...resets)};
+   const resets=[...(data.codex?.windows||[]),...(data.agy?.groupWindows||data.agy?.windows||[])]
+    .map(w=>Date.parse(w.reset)).filter(n=>n>start);
+   cached={start,data,until:Math.max(start+500,Math.min(start+60000,...resets))};
    return data;
-  }).finally(()=>{pending=null});
+  });
+ }
+ return function get(force=false){
+  if(forced)return forced;
+  if(force){
+   // A forced read must begin after the request. Coalesce other forced reads.
+   forced=(pending?pending.then(start,start):start()).finally(()=>{forced=null});
+   return forced;
+  }
+  if(pending)return pending;
+  if(cached&&clock()<cached.until&&clock()>=cached.start)return Promise.resolve(cached.data);
+  pending=start().finally(()=>{pending=null});
   return pending;
  };
 }
-const labels={missing:'未检测到 CLI',unknown:'查询未成功',login:'CLI 未登录',unsupported:'CLI 不支持额度命令',
+const labels={network:'网络错误',timeout:'查询超时',http:'HTTP 请求失败',invalid:'返回结构异常',limited:'HTTP 429 限流',launch:'CLI 启动失败',missing:'未检测到 CLI',unknown:'查询未成功',login:'鉴权失败或未登录（HTTP 401）',unsupported:'CLI 不支持额度命令',
  partial:'窗口不完整或未选额度组',blocked:'账号不可用',noKey:'未提供独立 API Key',currency:'无可核对的人民币余额',ok:'已读取'};
 function apply(s,t,{strict=false,profile}={}){
  const notes={},seen=Date.now();
@@ -216,9 +285,12 @@ function apply(s,t,{strict=false,profile}={}){
  }else{
   api.enabled=false;api.cash=0;notes.ds=!valid?'数据已过期':labels[r.state]||'无法核实';
  }
- for(const id of R.all(s))if(!R.ids.includes(id))s.pools[id].enabled=false;
+ for(const id of R.all(s))if(!R.ids.includes(id)){
+  if(strict)s.pools[id].enabled=false;
+  notes[id]=strict?'未核验 · 严格模式停用':s.pools[id].enabled?'未核验 · 仅按自定义模拟上限规划':'未核验 · 已手动停用';
+ }
  for(const id of R.ids)if(!s.pools[id].enabled&&notes[id].includes('余 '))notes[id]+=' · 已手动停用';
  s.telemetry=t;s.resourceNotes=notes;s.preset='custom';
  return {s,source:'本机采集 · 仅作规划，消耗与费用为预测'};
 }
-module.exports={inventory,readCodex,parseAgy,codexResult,balance,apply,scan,collector,labels};
+module.exports={inventory,executable,readCodex,readAgy,resetAt,agyCapabilities,deepseek,parseAgy,codexResult,balance,apply,scan,collector,labels};
