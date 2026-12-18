@@ -9,7 +9,7 @@ const help='RouteLab '+version+'\n'+
   '  node cli.cjs [--stdin] [--live | --verified-only] [--profile 文件]\n'+
   '  node cli.cjs --scan | --desktop  [--profile 文件] [--verified-only]\n'+
   '  node cli.cjs --config | --codex | --dsh  [--board] [--demo | --live | --verified-only] [--profile 文件]\n'+
-  '  node cli.cjs --help | --version\n'+
+  '  node cli.cjs --config --execute 已有输出目录 [--profile 文件]\n  node cli.cjs --help | --version\n'+
   '默认采集本机资源。单独指定 --profile 时只读取快照。--scan 和 --desktop 总会采集。\n'+
   '--demo 使用模拟资源，不能与 --profile 合用。接入配置只打印，不写入宿主。';
 
@@ -20,7 +20,7 @@ function options(args){
   parsed=parseArgs({args,strict:true,allowPositionals:false,tokens:true,options:{
    help:{...flag,short:'h'},version:{...flag,short:'v'},demo:flag,live:flag,'verified-only':flag,
    profile:{type:'string'},stdin:flag,scan:flag,desktop:flag,config:flag,codex:flag,dsh:flag,
-   board:flag,autoloop:{type:'string'}
+   board:flag,execute:{type:'string'},autoloop:{type:'string'}
   }});
  }catch{
   // Parser diagnostics may contain an accidentally supplied task or credential.
@@ -41,12 +41,17 @@ function options(args){
   v.profile=path.resolve(v.profile);
  }
  if(v.demo&&(v.profile||v.scan||v.desktop))throw Error('模拟模式与本机采集、配置文件互斥。');
+ if(v.execute!==undefined){
+  if(!(v.config||v.codex||v.dsh)||v.demo||!v.execute.trim())throw Error('--execute 仅用于打印本机执行配置。');
+  v.execute=require('./approve.cjs').rootOf(path.resolve(v.execute));
+ }
  if(v.board&&!(v.config||v.codex||v.dsh))throw Error('--board 仅用于打印 MCP 配置。');
  return v;
 }
 
 function config(v){
  const command=process.execPath,args=[path.join(__dirname,'mcp.cjs')];
+ if(v.execute)args.push('--execute',v.execute);
  if(v.board)args.push('--board');
  if(v.demo)args.push('--demo');
  else if(v['verified-only'])args.push('--verified-only');

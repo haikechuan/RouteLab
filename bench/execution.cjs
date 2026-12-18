@@ -1,0 +1,68 @@
+'use strict';
+// No external calls. Workers and quota probes are injected at the process boundary.
+const assert=require('node:assert/strict'),path=require('node:path'),os=require('node:os'),fs=require('node:fs');
+const {randomUUID}=require('node:crypto');
+const {executor}=require('../execution.cjs'),{approve}=require('../approve.cjs'),{session}=require('../mcp.cjs');
+const W=require('../workers.cjs');
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rl-execution-'));
+const frame=(left=75)=>({state:'ok',windows:[300,10080].map(minutes=>({minutes,remaining:left,reset:new Date(Date.now()+60000).toISOString()}))});
+function scan(left=75){
+ return {at:new Date().toISOString(),codex:{...frame(left),models:['gpt-mini','gpt-codex','gpt-pro']},
+  agy:{...frame(),models:['gemini-low','gemini-medium','gemini-high'],capabilities:{model:true,effort:true,structured:true}},
+  ds:{state:'noKey',models:[]},alma:{models:[],usage:[]}};
+}
+const data={parts:[0,1].map(i=>({text:'build a fixture',role:1,level:'normal',after:i?[1]:[],format:'js'}))};
+const usage={input:40,output:20,cached:5,total:60},success={usage,content:'function split() {return 42}'};
+const open=(extra={})=>executor({dir,scan:async()=>scan(),work:async()=>success,...extra});
+const operators=async(runner,plan=data)=>{
+ const id=randomUUID();
+ assert.equal(runner.begin(id,plan).state,'awaiting_confirmation');
+ approve(dir,id);
+ assert.equal(runner.begin(id,plan).state,'running');
+ runner.begin(id,plan);
+ await runner.wait();
+ return runner.status(id);
+};
+async function main(){
+ const stdout=JSON.stringify({content:'ok'});
+ assert.equal(W.decode('agy',JSON.stringify({event:'result',result:{status:'SUCCESS',num_turns:1,structured_output:{content:'ok'},usage:{input_tokens:4,output_tokens:3}}})).usage.total,7);
+ const events=[{type:'item.completed',item:{type:'agent_message',text:stdout}},{type:'turn.completed',usage:{input_tokens:3,output_tokens:2}}];
+ assert.equal(W.decode('codex',events.map(e=>JSON.stringify(e)).join('\n')).content,'ok');
+ assert.equal(W.decode('ds',{choices:[{message:{content:stdout},finish_reason:'stop'}],usage:{prompt_tokens:5,completion_tokens:2,prompt_cache_hit_tokens:3}}).usage.cached,3);
+ for(const id of ['codex','agy']){
+  const req=W.invocation(id,'safe','PRIVATE');
+  assert(!req.args.join(' ').includes('PRIVATE'));assert(req.stdin.includes('PRIVATE'));
+ }
+ let probes=0;
+ const a=await operators(open({scan:async()=>scan(probes++?0:75),work:async({task})=>{
+  if(task.target==='task2.js')assert.equal(task.dependencies[0].content,success.content);
+  return success;
+ }}));
+ assert.equal(a.state,'completed');assert.equal(a.tokens,120);assert.equal(probes,3);
+ assert.deepEqual(a.receipts.map(x=>x.pool),['codex','agy']);
+ assert.equal(a.decisions[1].changes[0].from,'codex');
+ assert.throws(()=>open().begin(a.planId,data),/不可重复/);
+ const b=await operators(open({limits:{switchAfterTokens:50}}));
+ assert.equal(b.decisions[1].changes[0].reason,'token_threshold');
+ const c=await operators(open({limits:{stopAfterTokens:20000}}));assert.equal(c.state,'budget_stop');assert.equal(c.completed.length,1);
+ let attempt=0;
+ const d=await operators(open({work:async()=>attempt++?success:{usage,error:'invalid_output'}}));
+ assert.equal(d.state,'completed');assert.equal(d.receipts[1].tier,'deep');assert.equal(d.tokens,180);
+ const e=await operators(open({work:async()=>({error:'timeout'})}));assert.equal(e.state,'timeout');assert.equal(e.receipts.length,1);
+ const f=await operators(open(),{parts:[{...data.parts[0],privacy:'local_only'}]});
+ assert.equal(f.state,'paused');assert(!f.executed);
+ const g=open(),id=randomUUID();approve(dir,id);g.begin(id,data);g.cancel(id);await g.wait();assert.equal(g.status(id).state,'cancelled');
+ const r=open(),dispatch=session({runner:r,demo:true});
+ const call=(method,params)=>dispatch({id:1,jsonrpc:'2.0',method,params}).result;
+ call('initialize',{protocolVersion:'2025-11-25'});
+ assert.equal(call('tools/list').tools.length,5);
+ assert.equal(call('resources/list').resources.length,1);assert.equal(call('prompts/list').prompts.length,1);
+ const invoke=(name,args)=>call('tools/call',{name,arguments:args});
+ const plan=invoke('routelab_plan',{tasks:[{text:'write a function',role:'后端开发',level:'常规',after:[],format:'js'}]}).structuredContent;
+ const ref={planId:plan.planId};
+ assert(invoke('routelab_execute',{...ref,apiKey:'x'}).isError);
+ approve(dir,ref.planId);invoke('routelab_execute',ref);await r.wait();
+ assert.equal(invoke('routelab_progress',ref).structuredContent.state,'completed');
+ console.log('隔离执行 · 计划确认、防重、实测反馈模拟、升级、取消、隐私、熔断与 MCP 回执通过。');
+}
+main().finally(()=>fs.rmSync(dir,{force:true,recursive:true}));
