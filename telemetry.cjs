@@ -221,4 +221,4 @@ function apply(s,t,{strict=false,profile}={}){
  s.telemetry=t;s.resourceNotes=notes;s.preset='custom';
  return {s,source:'本机采集 · 仅作规划，消耗与费用为预测'};
 }
-module.exports={inventory,parseAgy,codexResult,balance,apply,scan,collector,labels};
+module.exports={inventory,readCodex,parseAgy,codexResult,balance,apply,scan,collector,labels};
