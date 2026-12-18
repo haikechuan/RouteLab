@@ -16,7 +16,7 @@ function page(snapshot,raw){
  const document={getElementById:element,querySelector:element,querySelectorAll:()=>[],addEventListener(){},createElement:element};
  element('routelab-state').textContent=JSON.stringify(snapshot?{ROUTELAB_ALMA:{state:snapshot}}:{});
  let blob;
- const ctx=vm.createContext({Router:R,document,Blob,URL:{createObjectURL(b){blob=b}},setTimeout(){},clearTimeout(){},clearInterval(){},
+ const ctx=vm.createContext({Router:R,document,Blob,URL:{createObjectURL(b){blob=b}},setTimeout(){},setInterval(){},clearTimeout(){},clearInterval(){},
   FormData:class{constructor(target){return target}},
   localStorage:{getItem(){return raw},setItem(k,v){raw=v}}});
  const run=code=>vm.runInContext(code,ctx);
@@ -42,6 +42,9 @@ async function test(){
   agy:{state:'ok',models:[],windows:[]},ds:{state:'noKey',models:[]},alma:{usage:[],models:[]}};
  data.resourceNotes={codex:'ok',agy:'ok',ds:'unknown'};
  const live=page(data);
+ assert.equal(live.run('reorder([{after:[]},{after:[1]}],0,1)[0].after[0]'),2);
+ live.run("s.telemetry.at='2000-01-01T00:00:00Z';freshness()");
+ assert.match(live.element('freshness').textContent,/过期/);
  live.element('pools').oninput({target:{type:'range',id:'range-codex',value:'52'}});
  assert.equal(live.element('source-codex').textContent,'已手动覆写');
  assert.equal(live.element('source-agy').textContent,'采集快照');

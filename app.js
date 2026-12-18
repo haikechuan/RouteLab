@@ -27,7 +27,7 @@ const paths={
 };
 const icon=name=>`<svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths[name]}</svg>`;
 paths.extra=paths.code;
-const logo=id=>{if(!paths[id])id='extra';return `<span class="logo ${id}">${icon(id)}</span>`;
+const logo=id=>{if(!Object.hasOwn(paths,id))id='extra';return `<span class="logo ${id}">${icon(id)}</span>`;
 };
 // A saved preference has no space for a task, quota reading, or execution history.
 // Do not read legacy keys: v2 persisted the entire session, including user text.
@@ -88,7 +88,7 @@ if(!almaView&&!detected){
  try{s=readPreferences(localStorage.getItem(KEY))||s}catch{/* Invalid preferences never block the demo. */}
 }
 function persist(){
- if(almaView||detected)return;
+ if(almaView||detected||s.roleIds?.length>3||R.all(s).some(id=>!R.ids.includes(id)&&!/^extra[123]$/.test(id)))return;
  try{localStorage.setItem(KEY,JSON.stringify(preferences(s)))}
  catch{document.querySelector('footer').textContent='仅本次页面有效 · 所有数据均为模拟值，不会调用模型或产生费用'}
 }
@@ -103,6 +103,60 @@ function markManual(id){
 function measured(id){
  return s.telemetry&&R.ids.includes(id)&&!s.sources?.[id];
 }
+const rolesFor=()=>R.roleNames?.(s)??R.roles;
+const isLocal=id=>s.pools[id].kind==='local';
+function reorder(parts,i,delta){
+ const j=i+delta;
+ if(!parts[i]||!parts[j])return parts;
+ const next=[...parts];[next[i],next[j]]=[next[j],next[i]];
+ return next.map(p=>({...p,after:(p.after||[]).map(n=>n===i+1?j+1:n===j+1?i+1:n)}));
+}
+function recommendation(row){
+ if(!R.recommend||row.id==='stop')return '';
+ const {tier,model,effort,pool,notes}=R.recommend(s,row);
+ return '<small title="'+esc([pool,...[notes].flat()].filter(Boolean).join(' · '))+'">'+esc([tier,model,effort].filter(Boolean).join(' · '))+'</small>';
+}
+function freshness(){
+ const t=s.telemetry,n=$('freshness');
+ n.hidden=!t;if(!t)return;
+ const left=Math.ceil((Math.min(Date.parse(t.at)+60000,...[...t.codex.windows,...t.agy.windows].map(w=>Date.parse(w.reset)).filter(Number.isFinite))-Date.now())/1000);
+ n.textContent=english?(left>0?'Snapshot expires in '+left+'s':'Expired snapshot · refresh via host. Estimates only.'):(left>0?'采集快照 · '+left+' 秒后过期':'快照已过期 · 请用宿主刷新额度，当前结果仅供试算');
+}
+let english=false;
+const translations={
+ '模型调度台':'Model routing','离线模拟':'Simulation','按难度和角色初选，按剩余额度、成本和重置时间调整。':'Assign by difficulty and role. Adjust for quota, cost and reset time.',
+ '调度说明':'Guide','重置':'Reset','全栈开发项目':'Full stack','均衡':'Balanced','能力优先':'Quality','性价比优先':'Value','模拟执行一轮':'Simulate','项目拆解':'Tasks','外部助手分析':'Ask assistant','项目难度':'Difficulty','自动判断':'Auto','分析并拆分':'Analyze','试一试':'Try','混合项目':'Mixed','简单项目':'Simple','常规开发':'Standard','复杂项目':'Complex','单个小任务':'One task',
+ '模拟场景':'Scenarios','日常开发':'Daily','告急':'low','消耗过快':'spending fast','仅剩几分':'almost empty','耗尽':'empty','月末临期':'Month end','订阅趋紧':'Low quota','订阅临期':'Reset soon','双订阅':'Both subscriptions','全部':'All','可用':'Ready','编辑':'Edit','模拟累计':'Simulated','按量':'Metered','短期额度剩余':'Short quota','剩余预算':'Budget left','总预算':'Budget','周余':'Weekly','小时':'h','分钟':'min','后重置':'to reset','百万':'1M',
+ '模拟时钟':'Clock','自动推进':'Auto advance','推进时间':'Advance','按本机 Agent 匹配':'Detect agents','自定义模型':'Add model','角色与任务':'Assignments','已切换':'switched','分工模板':'Template','自动调度':'Auto route','进阶设置 · 角色偏好与能力':'Advanced · role preferences & skills','子任务 · 点击修改':'Task · click to edit','角色':'Role','难度':'Level','任务初选':'Initial','本轮分配':'Assigned','调度原因':'Reason','前端开发':'Frontend','后端开发':'Backend','通用编码':'Coding','简单':'Easy','常规':'Standard','复杂':'Hard','自动':'Auto','暂停':'Paused','增加子任务':'Add task','对比固定分工':'Compare','导入插件配置':'Import','导出插件配置':'Export','预计消耗':'Estimated','预计 API 费用':'API estimate','模拟记录':'History','清空记录':'Clear','撤销上一轮':'Undo','本轮可执行':'Eligible','全栈均衡':'Balanced','主力':'first','双订阅优先':'Subscriptions','自定义分工':'Custom','保存设置':'Save','取消':'Cancel','知道了':'OK','仅限本地':'Local only','移除此项':'Remove','依赖':'requires','全局':'Global','需复核':'Review','预算偏低':'Low budget','已手动覆写':'Edited','采集快照':'Snapshot','本地规则':'Rules','项任务':'tasks','混合难度':'Mixed','全部按初选':'No changes','按任务定位执行':'Role match','资源充足':'Available','订阅':'subscription','能力':'ability','高':'High','低':'Low',
+ '点击「模拟执行一轮」，查看每个子任务的模拟分配和预计扣减。':'Simulate a round to see task assignments and projected usage.',
+ '所有额度、能力分与费用均为模拟值 · 仅保存资源偏好，任务和记录仅在本页有效 · 不调用模型，不产生真实费用':'Simulation only · Only preferences are saved · No model calls or charges'
+};
+const keys=new RegExp(Object.keys(translations).sort((a,b)=>b.length-a.length).join('|'),'g');
+const original=new WeakMap();
+function localize(){
+ if(!document.createTreeWalker)return;
+ const walk=document.createTreeWalker(document.body,4);
+ for(let n=walk.nextNode();n;n=walk.nextNode()){
+  if(n.parentElement.closest('script,textarea,#project,.task b,#history details,#question,h3'))continue;
+  const old=original.get(n),cn=old?.en===n.data?old.cn:n.data;
+  const en=cn.replace(keys,k=>translations[k]);
+  if(cn!==en){original.set(n,{cn,en});const next=english?en:cn;if(n.data!==next)n.data=next}
+ }
+ freshness();
+}
+$('lang').onclick=()=>{english=!english;document.documentElement.lang=english?'en':'zh-CN';$('lang').textContent=english?'中文':'EN';localize()};
+$('theme').onclick=()=>document.documentElement.classList.toggle('dark');
+$('import').onclick=()=>$('profile').click();
+$('profile').onchange=async e=>{
+ const file=e.target.files?.[0];e.target.value='';if(!file)return;
+ try{
+   if(file.size>64000)throw Error();
+   const data=R.validateProfile(JSON.parse((await file.text()).replace(/^\uFEFF/,'')));
+   const next=Object.assign(R.init(),data,{brief:s.brief,title:s.title,parts:s.parts.map(t=>({...t,role:t.role<data.prefer.length?t.role:2})),preset:'custom'});
+   R.plan(next);stopClock();s=next;cards();update('已导入插件配置，额度仅作模拟');
+ }catch{toast(english?'Invalid profile':'配置无效，已保留当前设置')}
+};
+
 function toast(text){
  $('toast').textContent=text;$('toast').classList.add('show');
  clearTimeout(timer);timer=setTimeout(()=>$('toast').classList.remove('show'),3200);
@@ -123,7 +177,7 @@ function build(){
  cards();
 }
 function cards(){
- $('pools').innerHTML=R.all(s).map(id=>`<article class="card ${R.ids.includes(id)?id:'extra'}" id="card-${id}">
+ $('pools').innerHTML=R.all(s).map(id=>isLocal(id)?`<article class="card extra"><h2>${label(id)}</h2><p>${esc(s.resourceNotes?.[id]||"本地推理")}</p><p>本地 · 0 API</p></article>`:`<article class="card ${R.ids.includes(id)?id:'extra'}" id="card-${id}">
   <div class="between">
     <div class="poolName">${logo(id)}<div><b>${label(id)}</b><small id="source-${id}">${desc[id]||(R.api(s,id)?'自定义 API':'自定义订阅')}</small></div></div>
     <div class="cap"><span id="tag-${id}" class="tag"></span><button class="iconBtn" data-config="${id}" title="${label(id)} 资源设置与启用开关" aria-label="${label(id)} 资源设置与启用开关">${icon('settings')}</button></div>
@@ -134,13 +188,13 @@ function cards(){
   <div class="usage">${icon('token')}<span id="unit-${id}">累计消耗</span><b id="used-${id}"></b> Token</div>
  </article>`).join('');
 
- $('defaults').innerHTML=R.roles.map((title,r)=>`<div class="row roleDefault">
-   <button class="plain" data-ability="${r}" title="调整角色能力分" aria-label="${title}能力分">${title} ${icon('settings')}</button>
+ $('defaults').innerHTML=rolesFor().map((title,r)=>`<div class="row roleDefault">
+   <button class="plain" data-ability="${r}" title="调整角色能力分" aria-label="${esc(title)}能力分">${esc(title)} ${icon('settings')}</button>
    <div class="pref"><select id="prefer-${r}" data-pref="${r}" aria-label="${title}首选模型">${R.all(s).map(id=>`<option value="${id}">${label(id)}</option>`).join('')}</select>
    <button data-lock="${r}" class="iconBtn" id="lock-${r}" aria-label="锁定${title}首选模型"></button></div>
    </div>`).join('');
 }
-const options=(values,key)=>Object.entries(values).map(([id,v])=>`<option value="${id}" ${String(id)===String(key)?'selected':''}>${v}</option>`).join('');
+const options=(values,key)=>Object.entries(values).map(([id,v])=>`<option value="${id}" ${String(id)===String(key)?'selected':''}>${esc(v)}</option>`).join('');
 const dirty=()=>$('brief').value.trim()!==s.brief;
 function analysisStatus(){
  const pending=dirty();
@@ -183,6 +237,7 @@ function render(){
    b.innerHTML=(active?icon('check'):'')+R.presets[key][0];
  });
  for(const id of R.all(s)){
+   if(isLocal(id))continue;
    const p=s.pools[id], ds=R.api(s,id), [kind,label]=R.status(s,id);
    $('card-'+id).classList.toggle('off',!p.enabled);
    $('tag-'+id).className='tag '+kind;
@@ -239,7 +294,7 @@ function render(){
  if(paused)badges.push(paused+' 项暂停');
  $('badge').className='pill '+(paused||review?'warn':changed?'':'ok');
  $('badge').textContent=badges.join(' · ')||'全部按初选';
- for(let r=0;r<R.roles.length;r++){
+ for(let r=0;r<rolesFor().length;r++){
    const pick=$('prefer-'+r);
    pick.value=s.prefer[r];
    [...pick.options].forEach(o=>o.textContent=R.name(s,o.value)+(s.pools[o.value].enabled?'':' · 已停用'));
@@ -252,13 +307,13 @@ function render(){
  $('roles').innerHTML=rows.map(({index:i,role,level,position,id,reason,changed:swap,review,n,text,why})=>{
   const t=s.parts[i],deps=t.after?.length?' · 依赖 '+t.after.join('、'):'';
   return `<div class="rolegrid">
-   <button class="task" data-task="${i}" title="编辑任务、依赖和 Token"><span><b>${i+1}. ${esc(text)} ${icon('edit')}</b><small>${fmt(n)} Token${deps}</small></span></button>
-   <select data-role="${i}" class="selectRole" aria-label="第 ${i+1} 项角色">${options(R.roles,role)}</select>
+   <button class="task" data-task="${i}" title="编辑任务、依赖和 Token"><span><b>${i+1}. ${esc(text)} ${icon('edit')}</b><small>${fmt(n)} Token${deps}${t.privacy==='local_only'?' · 仅限本地':''}</small></span></button>
+   <select data-role="${i}" class="selectRole" aria-label="第 ${i+1} 项角色">${options(rolesFor(),role)}</select>
    <select data-level="${i}" class="selectLevel ${level}" aria-label="第 ${i+1} 项难度" title="${esc(why)}">${options({auto:'自动'+(t.level==='auto'?' · '+R.levels[level]:''),...R.levels},t.level)}</select>
    <div class="position"><span class="inlineCaption">初选</span>${label(position)}</div>
    <span class="arrow ${swap?'swapped':''}">${icon(swap?'flow':'right')}</span>
-   <div class="choice" id="choice-${i}">${logo(id)}<span>${label(id)}</span></div>
-   <div class="reason">${swap?'<b>已切换</b>':id==='stop'?'<b class="halt">暂停</b>':''}${review?'<b class="halt">需复核</b>':''}${esc(reason)}</div>
+   <div class="choice" id="choice-${i}">${logo(id)}<span>${label(id)}${recommendation(rows[i])}</span></div>
+   <div class="reason">${swap?'<b>已切换</b>':id==='stop'?'<b class="halt">暂停</b>':''}${review?'<b class="halt">需复核</b>':''}${esc(reason)}<span class="order"><button data-up="${i}" aria-label="↑ ${i+1}" ${i?'':'disabled'}>↑</button><button data-down="${i}" aria-label="↓ ${i+1}" ${i===rows.length-1?'disabled':''}>↓</button></span></div>
    <button class="iconBtn" data-detail="${i}" aria-label="第 ${i+1} 项调度明细" title="查看判断依据与候选评分">${icon('detail')}</button>
   </div>`;
  }).join('');
@@ -267,7 +322,7 @@ function render(){
  analysisStatus();
  $('undo').disabled=!undo;$('clear').disabled=!logs.length;
  $('historyCount').textContent=logs.length?'· '+logs.length:'';
- persist();
+ persist();localize();
 }
 function renderHistory(){
  $('history').innerHTML=logs.length?logs.map(l=>`<details><summary>${esc(l.head)}</summary>${l.lines.map(line=>`<p>${esc(line)}</p>`).join('')}</details>`).join(''):'<p class="empty">点击「模拟执行一轮」，查看每个子任务的模拟分配和预计扣减。</p>';
@@ -282,12 +337,12 @@ function execute(){
  const result=R.run(s);
  const label=R.presets[prev.preset]?.[0]||'自定义环境';
  const when=new Date().toLocaleTimeString('zh-CN',{hour12:false});
- const lines=result.rows.map(x=>`${x.index+1}. ${x.text} · ${R.roles[x.role]} · ${R.levels[x.level]}　${R.name(s,x.position)} → ${R.name(s,x.id)}　${x.reason}`);
+ const lines=result.rows.map(x=>`${x.index+1}. ${x.text} · ${rolesFor()[x.role]} · ${R.levels[x.level]}　${R.name(s,x.position)} → ${R.name(s,x.id)}　${x.reason}`);
  for(const id of R.all(s)){
    const a=result.allocation[id],p=prev.pools[id],v=s.pools[id];
    if(!a.tokens)continue;
    mark(id,'模拟扣减');
-   const diff=R.api(s,id)?`预算 ${yuan(p.cash)} → ${yuan(v.cash)}`:`短期 ${p.left}% → ${v.left}% · 周余量 ${p.week}% → ${v.week}%${p.monthly?` · 月余量 ${p.month}% → ${v.month}%`:""}`;
+   const diff=isLocal(id)?'本地':R.api(s,id)?`预算 ${yuan(p.cash)} → ${yuan(v.cash)}`:`短期 ${p.left}% → ${v.left}% · 周余量 ${p.week}% → ${v.week}%${p.monthly?` · 月余量 ${p.month}% → ${v.month}%`:""}`;
    lines.push(`${R.name(s,id)}　+${fmt(a.tokens)} Token　${diff}`);
  }
  const head=`${when}　${prev.title} · ${label}　${result.rows.length-result.paused} 项 · ${fmt(result.tokens)} Token · ${yuan(result.cash)}`;
@@ -308,7 +363,7 @@ function modal(title,body,callback,button='保存设置'){
    }
    $('modal').close();
  };
- $('modal').showModal();$('modal').scrollTop=0;
+ localize();$('modal').showModal();$('modal').scrollTop=0;
 }
 function field(key,title,value,min,max,step='any'){
  return `<label class="field">${title}<input required type="number" name="${key}" value="${value}" min="${min}" max="${max}" step="${step}"></label>`;
@@ -341,7 +396,7 @@ function configure(id){
   </div>
   ${field('used','累计消耗 Token',p.used,0,1e14)}
   <p class="hint">短期剩余 ≤ 10% 或周剩余 ≤ 5% 时暂停分配。设置短期 18 分钟后重置、短期和周余量都在 50% 以上，可观察临期优先。</p>`;
- if(!R.ids.includes(id))form+='<button type="button" class="textbtn danger" id="removeModel">移除此模型</button>';
+ if(/^extra[123]$/.test(id))form+='<button type="button" class="textbtn danger" id="removeModel">移除此模型</button>';
  form+='<p id="err" role="alert" class="err"></p>';
  modal(R.name(s,id)+' · 资源设置',form,f=>{
     const values={enabled:f.has('enabled'),used:numeric(f,'used',0,1e14)};
@@ -361,7 +416,7 @@ function configure(id){
  };
 }
 function ability(r){
- modal(R.roles[r]+' · 角色偏好',`
+ modal(rolesFor()[r]+' · 角色偏好',`
    ${field('tokens','常规任务默认 Token',s.tokens[r],1,1e6)}
    <h3>模型能力分</h3>
    <p>按你对此角色的判断打分，范围 0–100。分数越高表示越适合，0 分直接排除该模型。</p>
@@ -378,19 +433,22 @@ function editTask(i){
  const old=s.parts[i],t=old||{text:'',role:2,level:'auto',tokens:null};
  modal(old?'编辑子任务 '+(i+1):'增加子任务',`
  <label class="field">子任务<textarea name="text" required rows="3" maxlength="1800">${esc(t.text)}</textarea></label>
- <div class="pair"><label class="field">角色<select name="role">${options(R.roles,t.role)}</select></label>
+ <div class="pair"><label class="field">角色<select name="role">${options(rolesFor(),t.role)}</select></label>
  <label class="field">难度<select name="level">${options({auto:'自动判断',...R.levels},t.level)}</select></label></div>
  <label class="field">预计 Token，留空自动估算<input name="tokens" type="number" placeholder="自动估算" value="${t.tokens??''}" min="1" max="1000000" step="1"></label>
- ${i?`<label class="field">前置任务编号，用逗号分隔<input name="after" type="text" maxlength="24" placeholder="无依赖" value="${(t.after||[]).join(',')}"></label>`:''}
+ ${toggle('private','仅限本地',t.privacy==='local_only')}
+ ${s.parts.length?`<label class="field">前置任务编号，用逗号分隔<input name="after" type="text" maxlength="24" placeholder="无依赖" value="${(t.after||[]).join(',')}"></label>`:''}
  ${old?`<p class="hint">当前判断依据 · ${esc(current.rows[i].why)}</p>`:''}
  ${old&&s.parts.length>1?'<button id="removeTask" type="button" class="textbtn danger">移除此项</button>':''}
  <p id="err" class="err"></p>`,f=>{
    const text=f.get('text').trim(),role=Number(f.get('role')),level=f.get('level');
    if(!text)throw Error('请输入任务内容。');
    const after=[...new Set((f.get('after')||'').split(/[\s,，、]+/).filter(Boolean).map(Number))];
-   if(after.some(n=>!Number.isInteger(n)||n<1||n>i))throw Error('依赖只能引用前面的任务编号。');
-   s.parts[i]={text,role,level,after,tokens:Number(f.get('tokens'))||null,
+   if(after.some(n=>!Number.isInteger(n)||n<1||n>s.parts.length||n===i+1))throw Error('请检查依赖编号');
+   const parts=[...s.parts];
+   parts[i]={text,role,level,after,privacy:f.has('private')?'local_only':'any',tokens:Number(f.get('tokens'))||null,
      advice:text===t.text&&role===t.role&&level===t.level?t.advice:''};
+   R.topology(parts);s.parts=parts;
    s.origin='人工调整';update('已按新任务重新分配');
  });
  if($('removeTask'))$('removeTask').onclick=()=>{
@@ -403,12 +461,12 @@ function editTask(i){
 function inspect(i){
  const row=current.rows[i];
  modal('任务 '+(i+1)+' · 调度明细',`<h3>${esc(row.text)}</h3>
- <p>${R.roles[row.role]} · ${R.levels[row.level]} · ${esc(row.why)}</p>
+ <p>${esc(rolesFor()[row.role])} · ${R.levels[row.level]} · ${esc(row.why)}</p>
  <p>角色首选 ${label(row.original)} → 任务初选 ${label(row.position)} → 本轮 <b>${label(row.id)}</b></p>
  <p>${esc(row.reason)}。预计 ${fmt(row.n)} Token，目标能力 ${row.target} 分。</p>
  ${R.all(s).map(id=>{
    const q=current.quotes[i][id],api=R.api(s,id);
-   const use=api?'预算 −'+yuan(q.req.cash):`短期 −${q.req.left}% · 周 −${q.req.week}%${q.req.month?' · 月 −'+q.req.month+'%':''}`;
+   const use=isLocal(id)?'本地':api?'预算 −'+yuan(q.req.cash):`短期 −${q.req.left}% · 周 −${q.req.week}%${q.req.month?' · 月 −'+q.req.month+'%':''}`;
    return `<div class="candidate ${row.id===id?'selected':''}">
     <div class="between"><div class="choice">${logo(id)}<span>${label(id)}</span></div><b>${q.block?'不可选':(row.id===id?'选中 · ':'')+q.score+' 分'}</b></div>
     <p>能力 ${q.q} · ${use}</p>
@@ -418,6 +476,7 @@ function inspect(i){
  <p class="hint">先满足固定分工，再比较可执行数、复杂任务数和能力达标数，最后比较组合总分。共享额度可能要留给其他任务。</p>`);
 }
 function ask(){
+ if(s.parts.some(t=>t.privacy==='local_only'))return toast(english?'Private tasks cannot be exported':'含仅限本地任务，已禁止导出分析提示词');
  const text=$('brief').value.trim();
  if(!text)return toast('请先填写项目需求');
  modal('外部助手分析 · 可选',`
@@ -438,7 +497,7 @@ function ask(){
  $('reply').oninput=()=>{
   try{
    const d=R.parseAdvice($('reply').value);
-   $('preview').innerHTML=d.parts.map((p,i)=>`<p class="advice">${i+1}. ${esc(p.text)} · ${R.roles[p.role]} · ${R.levels[p.level]}${p.after.length?' · 依赖 '+p.after.join('、'):''}<br>${esc(p.advice)}</p>`).join('')+esc(d.question);
+   $('preview').innerHTML=d.parts.map((p,i)=>`<p class="advice">${i+1}. ${esc(p.text)} · ${esc(rolesFor()[p.role])} · ${R.levels[p.level]}${p.after.length?' · 依赖 '+p.after.join('、'):''}<br>${esc(p.advice)}</p>`).join('')+esc(d.question);
    $('save').disabled=false;
   }catch(err){$('save').disabled=true;$('preview').textContent=err.message}
  };
@@ -458,7 +517,7 @@ function analyze(text,level){
 function stopClock(){clearInterval(ticker);ticker=null}
 function advance(){
  const resets=R.advance(s,Number($('step').value));
- for(const id of R.all(s))if(!R.api(s,id))mark(id,'模拟时间');
+ for(const id of R.all(s))if(!isLocal(id)&&!R.api(s,id))mark(id,'模拟时间');
  update(resets.length?resets.join('、')+' 已重置':'');
 }
 $('close').onclick=$('cancel').onclick=()=>$('modal').close();
@@ -481,7 +540,7 @@ $('clear').onclick=()=>modal('清空模拟记录','<p>仅清空本页的模拟�
 $('template').onchange=e=>{
  const k=e.target.value;
  if(R.templates[k]){
-   s.prefer=[...R.templates[k][1]];s.locked=[false,false,false];
+   s.prefer=[...R.templates[k][1],...s.prefer.slice(3)];s.locked=s.prefer.map(()=>false);
    update('已应用模板并解除角色锁定');
  }
 };
@@ -490,7 +549,7 @@ document.addEventListener('change',e=>{
  const {pref:r,role,level}=e.target.dataset;
  if(role!==undefined){s.parts[role].role=Number(e.target.value);s.origin='人工调整';update()}
  if(level!==undefined){s.parts[level].level=e.target.value;s.parts[level].advice='';s.origin='人工调整';update()}
- if(r!==undefined){s.prefer[r]=e.target.value;update('已保存 '+R.roles[r]+' 的首选模型')}
+ if(r!==undefined){s.prefer[r]=e.target.value;update('已保存 '+rolesFor()[r]+' 的首选模型')}
 });
 $('pools').oninput=e=>{
  if(e.target.type!=='range')return;
@@ -502,6 +561,9 @@ document.addEventListener('click',e=>{
  const b=e.target.closest('button');
  if(!b)return;
  const d=b.dataset;
+ if(d.up!==undefined||d.down!==undefined){
+   s.parts=reorder(s.parts,Number(d.up??d.down),d.up!==undefined?-1:1);update();
+ }
  if(d.scene){R.applyPreset(s,d.scene);for(const id of R.ids)mark(id,'模拟场景');update('已载入「'+R.presets[d.scene][0]+'」的模拟额度和 Token 基线')}
  if(d.mode){s.mode=d.mode;update()}
  if(d.config)configure(d.config);
@@ -510,7 +572,7 @@ document.addEventListener('click',e=>{
  if(d.example)analyze(R.examples[d.example][1],'auto');
  if(d.detail!==undefined)inspect(Number(d.detail));
  if(d.lock!==undefined){
-   const r=Number(d.lock);s.locked[r]=!s.locked[r];update(R.roles[r]+(s.locked[r]?'已锁定，额度不足时暂停':'已允许自动切换'));
+   const r=Number(d.lock);s.locked[r]=!s.locked[r];update(rolesFor()[r]+(s.locked[r]?'已锁定，额度不足时暂停':'已允许自动切换'));
  }
 });
 
@@ -576,6 +638,7 @@ if(almaView){
    $('reset').onclick=()=>{stopClock();s=fresh();logs=[];$('brief').value=s.brief;cards();renderHistory();update('已恢复本机快照')};
  }
  if(s.telemetry){
+  setInterval(freshness,1000);
   $('local').textContent='查看本机检测';
   $('local').onclick=()=>{$('detected').querySelector('details').open=true;$('detected').scrollIntoView({block:'center'})};
  }
