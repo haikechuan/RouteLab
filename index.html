@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>RouteLab · 模型调度台</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div class="wrap bar">
+  <div class="brand"><span id="mark"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M6 16h5c6 0 3-9 10-9h5M10 16c6 0 4 9 11 9h5M13 16h11"/><circle cx="6" cy="16" r="2.5" fill="currentColor"/><path d="M23 4l3 3-3 3m0 12 3 3-3 3"/></svg></span>RouteLab</div>
+  <span class="divider"></span><button id="project" class="plain" title="修改项目名称"></button>
+  <div class="right"><span class="offline"><i></i>离线模拟</span><button class="plain" id="help">调度说明</button><button class="plain" id="reset">重置</button></div>
+</div></header>
+<main class="wrap">
+  <div class="titlebar between">
+    <div><h1>模型调度台</h1><p class="subtitle">按难度和角色初选，按剩余额度、成本和重置时间调整。</p></div>
+    <div class="runbar">
+      <div id="strategy" class="segments" role="group" aria-label="调度策略"></div>
+      <button class="primary" id="run">模拟执行一轮</button>
+    </div>
+  </div>
+  <section class="panel intake" aria-label="项目分析">
+    <div class="between projectHead"><div class="row"><h2>项目拆解</h2><span id="grade" class="pill"></span></div>
+      <div class="actions"><button id="ask" class="plain">外部助手分析</button><span class="divider"></span><label class="template">项目难度<select id="projectLevel" aria-label="项目难度"><option value="auto">自动判断</option><option value="easy">简单</option><option value="normal">常规</option><option value="hard">复杂</option></select></label></div>
+    </div>
+    <div class="briefLine"><textarea id="brief" rows="2" maxlength="1800" placeholder="输入一项或多项需求，可用分号或换行分隔" aria-label="项目需求"></textarea><button id="analyze" class="secondary">分析并拆分</button></div>
+    <div class="between exampleLine"><div class="examples" id="examples"><span>试一试</span></div><span id="analysisStatus" aria-live="polite"></span></div>
+    <div id="question" class="notice" hidden></div>
+  </section>
+  <section aria-labelledby="sceneTitle">
+    <div id="scenes" class="scenes"><h2 id="sceneTitle">模拟场景</h2></div>
+    <div class="resources" id="pools"></div>
+    <div class="between timebar"><div class="row"><span id="timeInfo"></span><select id="step" aria-label="模拟时间步长"><option value="5">5 分钟</option><option value="30" selected>30 分钟</option><option value="60">1 小时</option><option value="360">6 小时</option><option value="1440">1 天</option></select><button id="advance" class="plain">推进时间</button><button class="plain" id="tick">自动推进</button></div>
+    <div class="row"><button class="plain" id="local">按本机 Agent 匹配</button><button class="plain" id="newModel">＋ 自定义模型</button></div></div>
+    <div id="alert" class="notice" role="status" hidden></div>
+  </section>
+  <section class="panel" aria-labelledby="dispatchTitle">
+    <div class="panelHead between">
+      <div class="row"><h2 id="dispatchTitle">角色与任务</h2><span id="badge" aria-live="polite"></span></div>
+      <div class="actions"><label class="template">分工模板<select id="template" aria-label="分工模板"></select></label>
+        <span class="divider"></span>
+        <label class="switchbar">自动调度<input class="switch" type="checkbox" id="auto"></label>
+      </div>
+    </div>
+    <div class="defaults" id="defaults"></div>
+    <div class="rolegrid labels"><div>子任务 · 点击修改</div><div>角色</div><div>难度</div><div>任务初选</div><div></div><div>本轮分配</div><div>调度原因</div><div></div></div>
+    <div id="roles"></div>
+    <div class="addline"><button id="addTask" class="plain">＋ 增加子任务</button><button id="compare" class="plain">对比固定分工</button><button id="export" class="plain">导出插件配置</button></div>
+    <div class="summary between" id="summary"></div>
+  </section>
+  <section class="panel history" aria-labelledby="historyTitle">
+    <div class="panelHead between"><h2 id="historyTitle">执行记录 <small id="historyCount"></small></h2><div class="actions"><button id="undo" class="plain">撤销上一轮</button><button id="clear" class="plain">清空记录</button></div></div>
+    <div id="history"></div>
+  </section>
+  <footer>所有额度、能力分与费用均为模拟值 · 设置保存在当前浏览器 · 不调用模型，不产生真实费用</footer>
+</main>
+<dialog id="modal"><form id="editor"><div class="between dlgHead"><h2 id="dialogTitle"></h2><button type="button" aria-label="关闭" id="close" class="iconBtn">×</button></div><div id="body"></div><div class="dlgFoot"><button type="button" class="secondary" id="cancel">取消</button><button class="primary" id="save">保存设置</button></div></form></dialog>
+<div id="toast" role="status"></div>
+<script src="router.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
