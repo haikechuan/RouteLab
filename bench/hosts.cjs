@@ -41,7 +41,7 @@ async function codex(){
  }
  createInterface({input:proc.stdout}).on('line',l=>{try{const m=JSON.parse(l);if(!m.method)waiting.get(m.id)?.(m)}catch{}});
  try{
-  await request('initialize',{clientInfo:{name:'routelab_check',version:'0.3.0'},capabilities:{experimentalApi:true}});
+  await request('initialize',{clientInfo:{name:'routelab_check',version:require('../package.json').version},capabilities:{experimentalApi:true}});
   proc.stdin.write('{"method":"initialized"}\n');
   const {thread}=await request('thread/start',{ephemeral:true,sandbox:'read-only',cwd:root});
   const server=await request('mcpServerStatus/list',{threadId:thread.id,serverName:'routelab',detail:'toolsAndAuthOnly'});

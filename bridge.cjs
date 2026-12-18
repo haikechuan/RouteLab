@@ -1,23 +1,10 @@
 'use strict';
 const fs=require('node:fs');
-const path=require('node:path');
+const {executable}=require('./probes.cjs');
 const R=require('./router.js');
 
-// Only stat fixed executable names on PATH. No shell, process launches or credentials.
-function discover(dirs=(process.env.PATH||'').split(path.delimiter)){
- const extensions=process.platform==='win32'?['.exe','.cmd','.bat','.ps1']:[''];
- return Object.keys(R.catalog).filter(k=>dirs.some(dir=>{
-  dir=dir.trim().replace(/^"|"$/g,'');
-  if(!path.isAbsolute(dir)||/^[\\/]{2}/.test(dir))return false;
-  return extensions.some(ext=>{
-   try{
-    const file=path.join(dir,R.catalog[k].cli+ext);
-    if(!fs.statSync(file).isFile())return false;
-    fs.accessSync(file,fs.constants.X_OK);
-    return true;
-   }catch{return false}
-  });
- }));
+function discover(dirs){
+ return Object.keys(R.catalog).filter(k=>executable(R.catalog[k].cli,dirs));
 }
 const number=(n,min,max)=>Number.isInteger(n)&&n>=min&&n<=max;
 const triple=(a,fn)=>Array.isArray(a)&&a.length===3&&a.every(fn);

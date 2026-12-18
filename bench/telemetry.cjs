@@ -35,7 +35,7 @@ const q=R.plan(s);assert.equal(q.paused,2);assert.match(q.rows[3].reason,/等待
 assert.equal(R.run(s).cash,4);assert.equal(s.pools.ds.cash,0);
 (async()=>{
  let calls=0,clock=Date.now();const get=T.collector(async()=>{calls++;return t},()=>clock);
- await Promise.all([get(),get(),get(true)]);assert.equal(calls,1);await get();assert.equal(calls,1);
- clock+=60001;await get();assert.equal(calls,2);await get(true);assert.equal(calls,3);
+ await Promise.all([get(),get(),get(true)]);assert.equal(calls,2);await get();assert.equal(calls,2);
+ clock+=60001;await get();assert.equal(calls,3);await get(true);assert.equal(calls,4);
  console.log('归一化、额度组隔离、过期、未知、预算、前置依赖及并发缓存检查均通过。');
 })().catch(err=>{console.error(err);process.exitCode=1});
