@@ -1,0 +1,151 @@
+'use strict';
+const fs=require('node:fs'),path=require('node:path');
+const {createHash}=require('node:crypto');
+const {permit,rootOf}=require('./approve.cjs');
+const R=require('./router.js'),B=require('./bridge.cjs'),T=require('./telemetry.cjs');
+const formats=['js','html','json','css','md','txt','py'];
+const defaultPolicy={maxCalls:4,timeoutSeconds:90,stopAfterTokens:80000,switchAfterTokens:24000,apiCents:0};
+function policy(values={}){
+ const p={...defaultPolicy,...values};
+ for(const [key,max] of Object.entries({maxCalls:8,timeoutSeconds:300,stopAfterTokens:500000,switchAfterTokens:500000,apiCents:10000})){
+  if(!Number.isInteger(p[key])||p[key]<(key==='apiCents'?0:1)||p[key]>max)throw Error('无效执行上限。');
+ }
+ return p;
+}
+function readings(t){
+ const window=id=>t[id]?.windows?.map(({minutes,remaining,reset,group})=>({minutes,remaining,reset,group}));
+ return {at:t.at,codex:window('codex'),agy:window('agy'),dsCents:t.ds?.state==='ok'?t.ds.cents:null};
+}
+function files(parts){
+ const seen=new Set();
+ return parts.map((t,i)=>{
+  const ext=t.format??'md';
+  if(!formats.includes(ext))throw Error('文件格式不受支持。');
+  const name=(ext==='html'&&!seen.has(ext)?'index':'task'+(i+1))+'.'+ext;
+  seen.add(ext);return name;
+ });
+}
+function valid(name,content){
+ if(typeof content!=='string'||!content.trim()||content.includes('\0')||Buffer.byteLength(content)>65536)return false;
+ try{
+  if(name.endsWith('.json'))JSON.parse(content);
+  if(name.endsWith('.html')&&!/<(?:html|body|main)\b/i.test(content))return false;
+  if(name.endsWith('.js'))new (require('node:vm').Script)(content); // parse only
+  return true;
+ }catch{return false}
+}
+function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').work}){
+ const root=rootOf(dir),p=policy(limits);
+ let current,controller,completion;
+ function status(id){
+  if(!current||id!==current.planId)throw Error('本进程没有这项执行。');
+  return structuredClone(current);
+ }
+ function cancel(id){
+  status(id);controller.abort();return status(id);
+ }
+ function begin(planId,data){
+  if(current?.planId===planId)return status(planId);
+  if(current?.state==='running')throw Error('已有执行进行中。');
+  if(!data?.parts?.length||data.question||data.restored)throw Error('须先澄清需求并在当前会话新建计划。');
+  const parts=structuredClone(data.parts),targets=files(parts),ticket=permit(root,planId),out=path.join(root,planId);
+  if(rootOf(root)!==root||fs.existsSync(out))throw Error('目录已改变或计划已经启动，不可重复执行。');
+  if(!fs.existsSync(ticket))return {planId,state:'awaiting_confirmation',executed:false,limits:p,targets};
+  const st=fs.lstatSync(ticket),age=Date.now()-st.mtimeMs;
+  if(!st.isFile()||st.size!==0||age< -1000||age>300000)throw Error('本地确认已失效。');
+  fs.mkdirSync(out,{mode:0o700});
+  fs.unlinkSync(ticket);
+  controller=new AbortController();
+  current={planId,state:'running',executed:false,limits:p,targets,receipts:[],decisions:[],tokens:0,estimatedCents:0,completed:[]};
+  completion=run(current,controller.signal,parts,out).catch(()=>{current.state='interrupted'});
+  return status(planId);
+ }
+ async function run(job,signal,parts,out){
+  const done=new Map(),spent={},avoid=new Set(),attempts={},order=R.topology(parts);
+  let t=await scan(),last={},cost=0;
+  const stop=state=>{job.state=state};
+  while(done.size<parts.length){
+   if(signal.aborted)return stop('cancelled');
+   if(job.receipts.length>=p.maxCalls||job.tokens>=p.stopAfterTokens)return stop('budget_stop');
+   const {s}=B.resources({profile,telemetry:t,strict:true});
+   if(t.codex?.windows?.some(w=>w.minutes===300&&w.remaining<=1))s.pools.codex.enabled=false;
+   const original=order.filter(i=>!done.has(i));
+   const pending=original.map(i=>({...parts[i],after:parts[i].after.filter(n=>!done.has(n-1)).map(n=>original.indexOf(n-1)+1)}));
+   s.parts=pending;
+   for(const id of R.all(s)){
+    const r=s.pools[id];
+    // Local-only jobs never go to a cloud worker. Local executors are planning-only in this release.
+    if(!R.ids.includes(id)||avoid.has(id)||!r.models?.length)r.enabled=false;
+    if(id==='agy'&&(!t.agy.capabilities?.model||!t.agy.capabilities?.structured||!r.models?.every(m=>/^gemini[-. ]/i.test(m))))r.enabled=false;
+    if(id==='ds'){
+     r.cash=Math.max(0,Math.min(r.cash,p.apiCents-cost));
+     r.models=(r.models||[]).filter(x=>/^(deepseek-flash|deepseek-v4-pro)$/.test(x));
+     if(!r.models.length||!r.cash||!r.pricing||!profile)r.enabled=false;
+    }
+   }
+   const pressured=R.ids.filter(id=>(spent[id]||0)>=p.switchAfterTokens);
+   const first=R.plan(s);
+   // Soft token threshold changes choices only if coverage and quality are preserved.
+   const reduced=R.copy(s);
+   for(const id of pressured)reduced.pools[id].enabled=false;
+   const alt=pressured.length?R.plan(reduced):first;
+   const useAlt=alt!==first&&alt.rows.every((r,k)=>first.rows[k].id==='stop'||r.id!=='stop'&&(!r.review||first.rows[k].review));
+   const result=useAlt?alt:first;
+   const next={},changes=[];
+   result.rows.forEach((r,k)=>{
+    const n=original[k]+1;next[n]=r.id;
+    if(last[n]&&last[n]!==r.id)changes.push({task:n,from:last[n],to:r.id,reason:avoid.has(last[n])?'worker_unavailable':useAlt&&pressured.includes(last[n])?'token_threshold':'fresh_quota_or_reservation'});
+   });
+   job.decisions.push({at:t.at,assigned:next,changes});last=next;
+   const k=result.rows.findIndex((r,j)=>r.id!=='stop'&&!pending[j].after.length);
+   if(k<0)return stop('paused');
+   const row=result.rows[k],i=original[k],id=row.id,part=parts[i];
+   if(part.privacy==='local_only')return stop('privacy_stop');
+   const route=R.recommend(s,row,{automatic:true,escalate:attempts[i]||0});
+   if(!route.model||!/^[a-z0-9][a-z0-9_.-]{0,90}$/i.test(route.model))return stop('unsupported');
+   const target=job.targets[i];
+   const task={target,request:part.text,role:R.roleNames(s)[part.role],
+    dependencies:part.after.map(n=>({file:job.targets[n-1],content:done.get(n-1)}))};
+   if(id==='ds'){
+    const price=s.pools.ds.pricing;
+    const upper=R.apiCost({pricing:price},{input:Buffer.byteLength(JSON.stringify(task))+2048,cached:0,output:4096});
+    if(upper>s.pools.ds.cash||price.hit>price.miss||price.miss<=0||price.output<=0){avoid.add('ds');continue}
+   }
+   if(job.tokens+row.n>p.stopAfterTokens)return stop('budget_stop');
+   const rec={task:i+1,target,...route,attempt:(attempts[i]||0)+1,before:readings(t),state:'running'};
+   job.receipts.push(rec);
+   const response=await work({id,model:route.model,effort:route.effort,task,signal,timeoutSeconds:p.timeoutSeconds});
+   rec.usage=response.usage||null;rec.state=response.error||'returned';
+   job.attempted=true;
+   if(rec.usage){
+    spent[id]=(spent[id]||0)+rec.usage.total;job.tokens+=rec.usage.total;
+    if(id==='ds'){
+     if(rec.usage.input===null||rec.usage.output===null){rec.usage=null}
+     else {
+     rec.estimatedCents=R.apiCost(s.pools.ds,{...rec.usage,cached:rec.usage.cached??0});
+     job.estimatedCents+=rec.estimatedCents;}
+    }
+   }
+   if(signal.aborted)return stop('cancelled');
+   t=await scan();rec.after=readings(t);
+   if(signal.aborted)return stop('cancelled');
+   if(id==='ds')cost+=Math.max(rec.estimatedCents||0,rec.after.dsCents===null?0:rec.before.dsCents-rec.after.dsCents);
+   if(response.error||!valid(target,response.content)){
+    rec.state=response.error||'invalid_output';
+    if(rec.attempt>=2||!['invalid_output','provider_limit','missing','launch'].includes(rec.state))return stop(rec.state);
+    if(rec.state==='invalid_output'&&!rec.usage)return stop('missing_usage');
+    attempts[i]=rec.attempt;
+    if(rec.state!=='invalid_output'||route.tier==='deep')avoid.add(id);
+    continue;
+   }
+   if(rootOf(out)!==out)return stop('directory_changed');
+   fs.writeFileSync(path.join(out,target),response.content,{flag:'wx',mode:0o600});
+   rec.sha256=createHash('sha256').update(response.content).digest('hex');
+   rec.state='written';job.executed=true;done.set(i,response.content);job.completed.push(i+1);
+   if(!rec.usage)return stop('missing_usage');
+  }
+  stop('completed');
+ }
+ return {begin,status,cancel,wait:()=>completion,close:()=>controller?.abort()};
+}
+module.exports={executor,formats,files,policy};
