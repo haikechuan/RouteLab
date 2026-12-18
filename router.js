@@ -46,6 +46,7 @@
     warning:16,apiWarning:55,apiGuard:.2,opportunityRate:1.25,hardCost:.35,marginal:true});
   function settings(s){
     const c={...defaults};
+    if(s.rules!==undefined&&(!s.rules||typeof s.rules!=='object'||Array.isArray(s.rules)))throw Error('无效规则');
     for(const [key,v] of Object.entries(s.rules||{})){
       if(!Object.hasOwn(c,key)||(key==='marginal'?typeof v!=='boolean':!Number.isFinite(v)||v<0||v>1000))throw Error('无效调度参数 '+key);
       c[key]=v;
@@ -97,7 +98,7 @@
       const keys=d.roleIds=Object.keys(d.roles);
       if(keys.length>32||!defaultRoles.every((key,i)=>keys[i]===key)||keys.some(key=>!/^[a-z][a-z0-9_-]{0,31}$/.test(key)))fail();
       const rows=Object.values(d.roles);
-      if(rows.some(r=>!r||typeof r.label!=='string'||!r.label.trim()||r.label.length>32)||new Set(rows.map(r=>r.label)).size!==keys.length)fail();
+      if(rows.some(r=>!r||typeof r.label!=='string'||!r.label.trim()||/[<>\r\n]/.test(r.label)||r.label.length>32)||new Set(rows.map(r=>r.label)).size!==keys.length)fail();
       d.roleLabels=Object.fromEntries(keys.map(key=>[key,d.roles[key].label]));
       for(const k of ['prefer','locked','tokens'])d[k]=rows.map(r=>r[k]);
       d.abilities=Object.fromEntries(models.map(id=>[id,rows.map(r=>r.abilities?.[id])]));
