@@ -5,7 +5,7 @@ const R=require('./router.js');
 const {bundle,marker}=require('./build.cjs');
 function create(output){
  function preview(s,source,planId,time){
-  const parts=R.describe(s).map(t=>({role:t.role,level:t.level,after:s.parts[t.index].after||[],tokens:t.n,text:'任务 '+(t.index+1)}));
+  const parts=R.describe(s).map(t=>({role:t.role,level:t.level,privacy:s.parts[t.index].privacy,after:s.parts[t.index].after||[],tokens:t.n,text:'任务 '+(t.index+1)}));
   const state={...s,title:'Alma · 项目分工',origin:'Alma 主模型',preset:'custom',parts,brief:parts.map(p=>p.text).join('；')};
   const view={state,time:time||new Date().toLocaleString('zh-CN',{hour12:false}),source,planId};
   const tmp=output+'.'+randomUUID()+'.tmp';
@@ -28,8 +28,8 @@ function create(output){
    if(j<0)return;
    const {state,planId}=JSON.parse(html.slice(i+marker.length,j)).ROUTELAB_ALMA;
    if(typeof planId!=='string'||!/^[0-9a-f-]{36}$/.test(planId))return;
-   const tasks=state.parts.map(t=>({text:t.text,role:R.roles[t.role],level:R.levels[t.level],after:t.after}));
-   const data=R.parseAdvice(JSON.stringify({tasks,question:state.question}));
+   const tasks=state.parts.map(t=>({text:t.text,privacy:t.privacy,role:R.roleNames(state)[t.role],level:R.levels[t.level],after:t.after}));
+   const data=R.parseAdvice(JSON.stringify({tasks,question:state.question}),R.roleNames(state));
    data.parts.forEach((p,index)=>{if(state.parts[index].tokens===500)p.tokens=500});
    return {planId,data};
   }catch{return}

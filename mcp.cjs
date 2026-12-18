@@ -10,7 +10,7 @@ const object=(properties,required=[])=>({type:'object',properties,required,addit
 const string=(maxLength,minLength=1)=>({type:'string',minLength,maxLength});
 const task=object({
  text:string(500),role:{type:'string',enum:R.roles},level:{type:'string',enum:Object.values(R.levels)},
- why:string(80,0),after:{type:'array',items:{type:'integer',minimum:1,maximum:5},maxItems:5,uniqueItems:true,description:'仅填写前置任务编号，从 1 开始'}
+ privacy:{type:'string',enum:['local_only','any']},why:string(80,0),after:{type:'array',items:{type:'integer',minimum:1,maximum:R.cap},maxItems:5,uniqueItems:true,description:'填写无环依赖编号，从 1 开始'}
 },['text','role','level','after']);
 const tools=[
  {name:'routelab_plan',description:'用户提出项目或分工需求时，先用当前会话模型判断难度。请为每项显式填写 after 数组，无前序依赖填 []。一次性提交全部 1–6 个子任务，覆盖所有实际工作。仅在单一需求时提交一项。每项给出角色、难度和前序依赖。插件只按本地资源返回分配建议，不调用模型或执行工作。请按编号解释建议与复核项。',
@@ -28,6 +28,7 @@ const result=(id,value)=>({jsonrpc:'2.0',id,result:value});
 const error=(id,code,message)=>({jsonrpc:'2.0',id,error:{code,message}});
 function session(opts={}){
  const saved=new Map();
+ const labels=opts.profile?R.roleNames(B.resources({profile:opts.profile}).s):R.roles;
  const last=opts.preview?.restore?.();
  if(last)saved.set(last.planId,last.data);
  const advertised=opts.live?[...tools,{
@@ -46,11 +47,11 @@ function session(opts={}){
   let data,planId;
   if(name==='routelab_plan'){
    if(!fields(args,['tasks','question'])||!Array.isArray(args.tasks)||
-      args.tasks.some(t=>!fields(t,['text','role','level','why','after'])||
+      args.tasks.some(t=>!fields(t,['text','role','level','why','after','privacy'])||
         (t.why!==undefined&&(typeof t.why!=='string'||t.why.length>80))||
         (t.after!==undefined&&(!Array.isArray(t.after)||new Set(t.after).size!==t.after.length)))||
       (args.question!==undefined&&(typeof args.question!=='string'||args.question.length>200)))throw Error('只接受任务、角色、难度、依据、依赖和待确认问题。');
-   data=R.parseAdvice(JSON.stringify(args));
+   data=R.parseAdvice(JSON.stringify(args),labels);
    if([data.question,...data.parts.flatMap(t=>[t.text,t.advice])].some(x=>/(?:\b(?:sk-|ghp_|github_pat_)[a-z0-9_-]{12,}|[a-z]+:\/\/|[a-z]:[\\/]|\\\\|(?:^|\s)\.{0,2}\/\S|\b(?:powershell|cmd\.exe|bash|sh)\s+-?\/??[ce]\b)/i.test(x)))throw Error('请移除密钥、路径、URL 和命令，仅描述工作目标。');
    planId=randomUUID();
   }else{
@@ -63,7 +64,7 @@ function session(opts={}){
    if(!opts.preview){
    // Replanning only needs role, level, dependency and the token estimate derived from text.
    data.parts=R.describe({...R.init(),parts:data.parts}).map((t,i)=>({
-    role:t.role,level:t.level,after:data.parts[i].after,text:'',tokens:t.n===500?500:null
+    role:t.role,level:t.level,privacy:data.parts[i].privacy,after:data.parts[i].after,text:'',tokens:t.n===500?500:null
    }));
 
    }
@@ -89,6 +90,9 @@ function session(opts={}){
   if(!initialized)return error(id,-32002,'Initialize first');
   if(method==='tools/list')return result(id,{tools:advertised.map(t=>{
     if(t.name==='routelab_status')return t;
+    if(t.name==='routelab_plan'){
+     t=structuredClone(t);t.inputSchema.properties.tasks.items.properties.role.enum=labels;
+    }
     return {...t,description:t.description+(opts.preview?' 自动更新本机分工快照。':''),
      annotations:{...t.annotations,openWorldHint:!!opts.live,readOnlyHint:!opts.preview}};
   })});
