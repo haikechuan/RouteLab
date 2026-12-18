@@ -17,3 +17,7 @@ node_modules/
 *.bundle
 *.local.cjs
 *.local.ps1
+*.local.*
+.routelab-runs/
+*.bak
+*.tmp

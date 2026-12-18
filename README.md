@@ -2,7 +2,7 @@
 
 RouteLab 把同一批子任务分配给 Codex、Antigravity 和 DeepSeek。当前会话模型只负责拆解和判断难度，资源计算留在本地。可读取支持的额度窗口，比较固定分工与动态调度，并在预算变化后复用同一份计划。当前只规划，未派发真实编码任务。
 
-**v0.3.2**　[版本变化与回档](CHANGELOG.md) · [下阶段清单](NEXT.md) · [测试数据和下一步](验证报告.md) · [基准原始数据](bench/results.json)
+[运行版本](package.json) · [许可状态](LICENSE)　[版本变化与回档](CHANGELOG.md) · [下阶段清单](NEXT.md) · [测试数据和下一步](验证报告.md) · [基准原始数据](bench/results.json)
 
 开发前和阶段切换时运行 `node checkpoint.cjs`，只读检查 Codex 的 5 小时窗口。剩余不超过 1% 时提示收尾。它不常驻、不自动提交，也不会替你调用模型。
 
@@ -12,9 +12,9 @@ RouteLab 把同一批子任务分配给 Codex、Antigravity 和 DeepSeek。当�
 | 只用本机检测到的命令试分工 | Windows 双击 [本机匹配.cmd](本机匹配.cmd)，或运行 `node cli.cjs --desktop` 后打开生成的本机调度台 |
 | 由当前会话模型拆分，再按本地规则调度 | 在支持本地 stdio 的 MCP 客户端配置 [mcp.cjs](mcp.cjs) |
 | 从 Agent Autoloop 接受需求 | [agent.ts](agent.ts) 提供只读分工建议 |
-| 了解论文方案和比较方法 | [插件定位与论文验证](插件定位与论文验证.md) |
+| 理解决策依据 | [调度规则说明](调度规则说明.md) |
 
-单文件页面只用浏览器。以下命令和插件建议使用 Node.js 24 或更新版本，在当前目录执行，无需 npm install。通用单文件只模拟。本机版会生成带时间戳的快照，真实读数与项目预算、模拟消耗分开显示。
+单文件页面只用浏览器。以下命令和插件建议使用 Node.js 24 或更新版本，在当前目录执行，无需 npm install。任务正文通过 UTF-8 标准输入传递，不能放在命令行参数里。运行 `node cli.cjs --help` 查看参数。通用单文件只模拟。本机版会生成带时间戳的快照，真实读数与项目预算、模拟消耗分开显示。
 
 ![混合项目在 API 仅剩五分钱时的分工](调度预览.png)
 
@@ -40,8 +40,8 @@ node cli.cjs --desktop
 默认启用本机探测。检查固定命令、Alma 的本地模型与本月统计、Ollama 和 LM Studio 默认的本机端口。会启动 Codex 和 agy 的只读查询，可能访问对应厂商服务。它不会遍历硬盘、导出对话或提取其他应用密钥。仅在信任本机 PATH 和对应工具时启用。命令存在不代表已登录，模型目录也不等于本地已下载权重。
 
 - Codex 使用 [App Server](https://developers.openai.com/codex/app-server/) 的模型、额度、用量接口。仅自动采用已验证的 300 和 10080 分钟窗口，缺少数据、过期或不支持的组合不派单。
-- Antigravity 优先用 [agy usage](https://antigravity.google/docs/cli/commands/usage/)，已验证的 1.5.12 可走 `-p /usage --output-format json`。仅读取 Gemini 共享组。可用环境变量 `ROUTELAB_AGY_GROUP` 精确选择一个其他组。遇到多个未匹配的组时暂停。
-- DeepSeek 只在进程环境提供 `DEEPSEEK_API_KEY` 时访问官方 [余额接口](https://api-docs.deepseek.com/api/get-user-balance/) 和模型列表。不接受由模型传入密钥。当前只比较人民币金额，向下取整到分，按账户余额和项目上限取小值。没有独立密钥时，Alma 的月度 Token 只能反映该宿主的历史用量。
+- Antigravity 优先用 [agy usage](https://antigravity.google/docs/cli/commands/usage/)，兼容的旧版本可走 `-p /usage --output-format json`。仅读取 Gemini 共享组。可用环境变量 `ROUTELAB_AGY_GROUP` 精确选择一个其他组。遇到多个未匹配的组时暂停。
+- DeepSeek 只在进程环境提供 `DEEPSEEK_API_KEY` 时访问官方 [余额接口](https://api-docs.deepseek.com/api/get-user-balance/) 和模型列表。不接受由模型传入密钥。本版按人民币金额比较，向下取整到分，按账户余额和项目上限取小值。没有独立密钥时，Alma 的月度 Token 只能反映该宿主的历史用量。
 
 ## 两分钟演示
 
@@ -59,7 +59,7 @@ node cli.cjs --desktop
 - 项目难度是最终子任务难度的最高等级。指定项目难度会覆盖所有选择「自动」的子任务。子任务单独指定的等级优先。再次分析会替换原拆分。依赖只能引用前面的编号，前序暂停时后续也暂停，真实完成情况尚未跟踪。
 - 点角色名可调整按能力分排序的候选，0 分表示禁止。角色下拉框设置首选，锁定后严格遵守。关闭自动调度后所有任务只能使用首选。切换模板会重设首选并解除锁定。
 - 资源卡可以设置启用开关、余量、重置倒计时、累计 Token 和模拟价格。场景仅重置三个内置资源的模拟用量与时钟，保留启用状态、策略、角色、能力分、API 总预算与单价。自定义资源不随内置场景重置。最多增加三个模型。
-- 页面保留当前项目和最近 30 轮模拟记录，依赖浏览器允许本地存储。需求和记录可能以明文保存在本机。执行后修改环境或刷新会失去上一轮的快捷撤销。
+- 页面只在内存中保留项目和模拟记录，仅将偏好存到浏览器。旧版数据未自动删除，可在浏览器中清除。执行后修改环境或刷新会失去上一轮的快捷撤销。
 - 「外部助手分析」支持手动复制提示词、粘贴 JSON、检查后采用。请先移除敏感信息。外部服务按其规则计费。页面本身没有网络请求，不需要平台密钥。
 
 ## 接入当前会话的模型
@@ -79,7 +79,7 @@ node cli.cjs --config --profile "D:\RouteLab\routelab.profile.json"
 | `--demo` | 内置三模型和模拟余量，适合首次体验 |
 | 不加参数或 `--live` | 启动即采集，按需刷新。无项目配置时不使用余额未知的 API |
 | `--live --profile 文件路径` | 实测窗口与用户偏好结合。若 Alma 配有 DeepSeek 但未提供独立密钥，可用明确设置的项目预算试算，结果标示余额未知 |
-| `--verified-only` | 只让已核实资源参与规划，可结合 `--profile` 使用 |
+| `--verified-only` | 排除自定义模拟上限，只让已核实资源参与规划，可结合 `--profile` 使用 |
 | `--profile 文件路径` | 使用「导出插件配置」下载的 JSON。将命令示例路径改为实际绝对路径。每次规划或重算都会重新读取文件，错误时停止规划 |
 
 离线演示和本机采集互斥。配置快照包含首选、能力分、估计用量参数和模拟余量，不包含项目正文、拆分内容或历史记录。页面改动后须把新快照保存到同一路径，插件才会读到新值。没有安装后台服务，也没有监控账号。自动识别只能覆盖当前进程 PATH 中的已知命令，部分图形应用需要手动添加。多个命令若共用订阅，本版尚不能自动归并。
@@ -104,20 +104,20 @@ node cli.cjs --config --profile "D:\RouteLab\routelab.profile.json"
 - `routelab_plan` 的输入只允许子任务、角色、难度、判断依据、依赖和待确认问题。返回任务编号、初选、分配、复核、模拟 API 分币和 planId。模型没有设置预算、修改配置或执行命令的工具。
 - `routelab_replan` 只接收 `{"planId":"上次返回的编号"}`。进程内最多缓存 16 份任务结构。仅启用快照时可在重启后恢复最近一份。缓存省去了再次分析，宿主侧对话或工具调用仍可能计费。插件无需另配模型密钥。
 - 本机模式另提供 `routelab_status`，参数 `{"refresh":true}` 可跳过 60 秒读数缓存。越过重置点会提前失效。插件默认不写分工快照。若需要持续自动调整，打开演示页模拟推进时钟。MCP 模式由宿主发起重算，没有常驻轮询。工具输出中的 `executed` 恒为 false。
-- 单独试命令可运行 `node cli.cjs --demo "改按钮文案；设计并发库存控制"`。去掉 `--demo` 按本机检测结果试算。`node cli.cjs --scan` 输出本地采集 JSON。
+- 单独试命令可运行 `"改按钮文案；设计并发库存控制" | node cli.cjs --demo`。去掉 `--demo` 按本机检测结果试算。`node cli.cjs --scan` 输出本地采集 JSON。
 
 ### 可选的 Alma 分工快照
 
 在 MCP 启动参数的资源选项前加 `--board`，例如 `node mcp.cjs --board --live --profile "D:\RouteLab\Alma调度.profile.json"`。也可以用 `node cli.cjs --config --board --demo` 生成配置片段。启用后两项工具会额外更新项目目录内的 `Alma分工台.local.html`，保留最近一份分工，重启可恢复这一份计划的编号。对话与页面使用同一个本地调度器。请勿将包含项目描述的本机快照公开。
 
-- 任务和分析理由会明文写入这份本地文件。页面已打开时刷新即可读取最新计划。多个会话共用同一个插件时会覆盖上一份快照。页面调整仅供模拟，导出并替换插件配置后，才会影响后续会话重算。
+- 快照用编号替代任务正文和分析理由，包含资源读数及澄清问题。不要公开此文件。再次生成时覆盖。重启只恢复本版格式的结构化分工，旧版快照可单独打开。
 - 未启用 `--board` 时保持原来的只读模式。启用此模式需要同时保留 `preview.cjs`、`build.cjs`、页面源文件与路由模块。使用 [Alma 的工具输出设置](https://alma.now/docs/settings/mcp)中定义的 `exact` 标记保留结构化回执。
 
 ## 作为 AutoLoop 的规划插件
 
 按 [Agent Autoloop 插件约定](https://github.com/KKKKhazix/agent-autoloop/blob/main/docs/plugins.md)实现 `command` 和 `read`。宿主把一轮工作派给本插件，插件返回分配摘要和逐项原因。它不会再次向 AutoLoop 派单，避免循环触发，也不会自动启动 Codex 等执行器。
 
-需要启用时，可将 `agent.ts`、`cli.cjs`、`bridge.cjs`、`router.js`、`telemetry.cjs` 一起放进独立的 `plugins/routelab/` 目录。若将本目录单独作为 Git 仓库发布，可用 `routelab` 作为仓库名。以下片段供在隔离的规则草稿中合并，worker 应使用本机已注册的名字。
+需要启用时，可将 `agent.ts`、`cli.cjs`、`bridge.cjs`、`router.js`、`telemetry.cjs`、`probes.cjs`、`package.json` 一起放进独立的 `plugins/routelab/` 目录。若将本目录单独作为 Git 仓库发布，可用 `routelab` 作为仓库名。以下片段供在隔离的规则草稿中合并，worker 应使用本机已注册的名字。
 
 ```json
 {
@@ -133,13 +133,12 @@ node cli.cjs --config --profile "D:\RouteLab\routelab.profile.json"
 
 ```powershell
 node build.cjs
-node test.cjs
-node bench/telemetry.cjs
+node build.cjs --check
+node bench/check.cjs
 node bench/measure.cjs
-node integration.cjs
 ```
 
 - `router.js` 实现任务拆解、能力分配、组合调度和模拟扣减。`app.js`、`index.html` 和 `style.css` 实现页面。修改后重新构建单文件。`bridge.cjs` 负责本机命令检测、配置校验和只读输出。
 - `test.cjs` 覆盖 11 个场景、27 种首选组合、难度与依赖、锁定与降级、MCP 约束和 3,000 组随机检查。
 - `integration.cjs` 使用临时配置启动本地 MCP 子进程，验证同一 planId 复算，并测试 AutoLoop 适配器。可额外传入已安装的、可信的 AutoLoop app 源码目录作为参数，以隔离模式测试其加载器、提示构造和回执解析。无需实际启动模型。
-- GitHub 分享时只打包本目录的通用代码、文档与演示页面。本机匹配页、机器路径配置、导出的资源快照、账号资料和个人研究数据不应放进公开包。
+- GitHub 分享时只打包本目录的通用代码、文档与演示页面。本机匹配页、机器路径配置、导出的资源快照、账号资料和个人数据不应放进公开包。
