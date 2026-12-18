@@ -12,6 +12,16 @@ const task=object({
  text:string(500),role:{type:'string',enum:R.roles},level:{type:'string',enum:Object.values(R.levels)},
  privacy:{type:'string',enum:['local_only','any']},why:string(80,0),after:{type:'array',items:{type:'integer',minimum:1,maximum:R.cap},maxItems:5,uniqueItems:true,description:'填写无环依赖编号，从 1 开始'}
 },['text','role','level','after']);
+const E=require('./execution.cjs');
+const typed=value=>({structuredContent:value,content:[{type:'text',text:JSON.stringify(value)}]});
+const actions=['execute','progress','cancel'].map((action,i)=>({
+ name:'routelab_'+action,description:[
+ '仅在用户要求实际执行且已在宿主之外对指定 planId 授权后调用。未授权时请展示计划与 planId 等待人工确认。每次只启动一个项目。结果须再查进度。',
+ '查看任务产物和实际 Token、额度前后读数、未完成任务的改派。可等待最多 15 秒。',
+ '取消当前执行并停止后续派单，已发出的调用可能已计费。'][i],
+ inputSchema:object({planId:string(36,36),...(i===1?{waitSeconds:{type:'integer',minimum:0,maximum:15}}:{})},['planId']),
+ annotations:{readOnlyHint:i===1,destructiveHint:false,openWorldHint:i===0},_meta:{'alma/outputSafetyMode':'exact'}
+}));
 const tools=[
  {name:'routelab_plan',description:'用户提出项目或分工需求时，先用当前会话模型判断难度。请为每项显式填写 after 数组，无前序依赖填 []。一次性提交全部 1–6 个子任务，覆盖所有实际工作。仅在单一需求时提交一项。每项给出角色、难度和前序依赖。插件只按本地资源返回分配建议，不调用模型或执行工作。请按编号解释建议与复核项。',
   inputSchema:object({tasks:{type:'array',minItems:1,maxItems:R.cap,items:task},question:{...string(200,0),description:'仅填必须由用户澄清的一个疑问，不能填项目原文。没有问题请省略。'}},['tasks'])},
@@ -30,29 +40,48 @@ function session(opts={}){
  const saved=new Map();
  const labels=opts.profile?R.roleNames(B.resources({profile:opts.profile}).s):R.roles;
  const last=opts.preview?.restore?.();
- if(last)saved.set(last.planId,last.data);
+ if(last)saved.set(last.planId,{...last.data,restored:true});
  const advertised=opts.live?[...tools,{
    name:'routelab_status',description:'查看检测到的 Agent、模型清单、额度和用量来源。只有用户询问用量时才需要调用，规划工具自己会取数。refresh 为 true 时刷新。',
    annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:true},_meta:{'alma/outputSafetyMode':'exact'},
    inputSchema:object({refresh:{type:'boolean'}})
- }]:tools;
+ }]:[...tools];
+ if(opts.runner)advertised.push(...actions);
  let initialized=false;
  function call(name,args,telemetry){
+  if(opts.runner&&actions.some(t=>t.name===name)){
+   const id=args?.planId;
+   const progress=name==='routelab_progress',wait=args?.waitSeconds??0;
+   if(!fields(args,progress?['planId','waitSeconds']:['planId'])||typeof id!=='string'||!Number.isInteger(wait)||wait<0||wait>15)throw Error('执行参数无效。');
+   if(name==='routelab_execute')return typed(opts.runner.begin(id,saved.get(id)));
+   if(name==='routelab_cancel')return typed(opts.runner.cancel(id));
+   if(wait&&opts.runner.status(id).state==='running'){
+    let timer;
+    return Promise.race([opts.runner.wait(),new Promise(resolve=>{timer=setTimeout(resolve,wait*1000)})])
+     .finally(()=>clearTimeout(timer)).then(()=>typed(opts.runner.status(id)));
+   }
+   return typed(opts.runner.status(id));
+  }
   const current={...opts,telemetry};
   if(name==='routelab_status'){
    if(!fields(args??{},['refresh'])||(args?.refresh!==undefined&&typeof args.refresh!=='boolean'))throw Error('只能设置 refresh 布尔值。');
    const {s}=B.resources(current);
-   return {content:[{type:'text',text:JSON.stringify({...telemetry,notes:s.resourceNotes})}]};
+   return typed({...telemetry,notes:s.resourceNotes});
   }
   let data,planId;
   if(name==='routelab_plan'){
    if(!fields(args,['tasks','question'])||!Array.isArray(args.tasks)||
-      args.tasks.some(t=>!fields(t,['text','role','level','why','after','privacy'])||
+      args.tasks.some(t=>!fields(t,['text','role','level','why','after','privacy',...(opts.runner?['format']:[])])||
         (t.why!==undefined&&(typeof t.why!=='string'||t.why.length>80))||
         (t.after!==undefined&&(!Array.isArray(t.after)||new Set(t.after).size!==t.after.length)))||
       (args.question!==undefined&&(typeof args.question!=='string'||args.question.length>200)))throw Error('只接受任务、角色、难度、依据、依赖和待确认问题。');
    data=R.parseAdvice(JSON.stringify(args),labels);
    if([data.question,...data.parts.flatMap(t=>[t.text,t.advice])].some(x=>/(?:\b(?:sk-|ghp_|github_pat_)[a-z0-9_-]{12,}|[a-z]+:\/\/|[a-z]:[\\/]|\\\\|(?:^|\s)\.{0,2}\/\S|\b(?:powershell|cmd\.exe|bash|sh)\s+-?\/??[ce]\b)/i.test(x)))throw Error('请移除密钥、路径、URL 和命令，仅描述工作目标。');
+   if(opts.runner)data.parts.forEach((p,i)=>{
+     const fmt=args.tasks[i].format??'md';
+     if(!E.formats.includes(fmt))throw Error('不支持的文件类型。');
+     p.format=fmt;
+   });
    planId=randomUUID();
   }else{
    planId=args?.planId;
@@ -61,7 +90,7 @@ function session(opts={}){
   }
   const answer=B.advise(data,{...current,planId});
   if(!saved.has(planId)){
-   if(!opts.preview){
+   if(!opts.preview&&!opts.runner){
    // Replanning only needs role, level, dependency and the token estimate derived from text.
    data.parts=R.describe({...R.init(),parts:data.parts}).map((t,i)=>({
     role:t.role,level:t.level,privacy:data.parts[i].privacy,after:data.parts[i].after,text:'',tokens:t.n===500?500:null
@@ -71,7 +100,7 @@ function session(opts={}){
    saved.set(planId,data);
    if(saved.size>16)saved.delete(saved.keys().next().value);
   }
-  return {content:[{type:'text',text:JSON.stringify({planId,...answer})}]};
+  return typed({planId,...answer,...(opts.runner?{targets:E.files(data.parts),confirmation:'需要计划专属本地确认'}:{})});
  }
  return (message,telemetry=opts.telemetry)=>{
   if(!record(message)||message.jsonrpc!=='2.0'||typeof message.method!=='string')return error(null,-32600,'Invalid Request');
@@ -84,26 +113,41 @@ function session(opts={}){
    if(initialized)return error(id,-32600,'Already initialized');
    initialized=true;
    return result(id,{protocolVersion:versions.includes(params.protocolVersion)?params.protocolVersion:versions[0],
-    capabilities:{tools:{}},serverInfo:{name:'routelab',version},
-    instructions:'用户要求分工时，由你分析难度并调用 routelab_plan。资源变化用 routelab_replan。只返回计划，禁止声称已调用或完成任务。'});
+    capabilities:{tools:{},resources:{},prompts:{}},serverInfo:{name:'routelab',version},
+    instructions:opts.runner?'先 plan 拆分。每项明确文件 format。实际执行须用户要求及本机确认。用 progress 确认结果。':'用户要求分工时，由你分析难度并调用 routelab_plan。资源变化用 routelab_replan。只返回计划，禁止声称已调用或完成任务。'});
   }
   if(!initialized)return error(id,-32002,'Initialize first');
+  const uri='routelab://rules';
+  if(method==='resources/list')return result(id,{resources:[{uri,name:'RouteLab rules',mimeType:'text/markdown'}]});
+  if(method==='resources/read')return params?.uri===uri?result(id,{contents:[{uri,mimeType:'text/markdown',text:require('node:fs').readFileSync(require('node:path').join(__dirname,'调度规则说明.md'),'utf8')}]}):error(id,-32602,'Unknown resource');
+  if(method==='prompts/list')return result(id,{prompts:[{name:'plan',description:'按需求拆分，默认只规划'}]});
+  if(method==='prompts/get')return params?.name==='plan'?result(id,{messages:[{role:'user',content:{type:'text',text:R.promptFor('请先询问需求。分析后调用 routelab_plan，不要执行。')}}]}):error(id,-32602,'Unknown prompt');
   if(method==='tools/list')return result(id,{tools:advertised.map(t=>{
-    if(t.name==='routelab_status')return t;
+    if(t.name==='routelab_status'||actions.includes(t))return t;
     if(t.name==='routelab_plan'){
      t=structuredClone(t);t.inputSchema.properties.tasks.items.properties.role.enum=labels;
+     if(opts.runner)t.inputSchema.properties.tasks.items.properties.format={type:"string",enum:E.formats};
     }
     return {...t,description:t.description+(opts.preview?' 自动更新本机分工快照。':''),
      annotations:{...t.annotations,openWorldHint:!!opts.live,readOnlyHint:!opts.preview}};
   })});
   if(method!=='tools/call')return error(id,-32601,'Method not found');
   if(!advertised.some(t=>t.name===params?.name))return error(id,-32602,'Unknown tool');
-  try{return result(id,call(params.name,params.arguments,telemetry))}
+  try{
+   const out=call(params.name,params.arguments,telemetry);
+   return out?.then?out.then(x=>result(id,x)):result(id,out)
+  }
   catch(e){return result(id,{isError:true,content:[{type:'text',text:e.message}]})}
  };
 }
 function main(args){
  const options={};
+ let dir;
+ if(args[0]==='--execute'){
+  args.shift();dir=args.shift();
+  if(!dir||process.env.ROUTELAB_IN_WORKER)throw Error('须在宿主指定独立输出根目录。');
+  options.live=true;options.strict=true;
+ }
  while(['--board','--live','--verified-only'].includes(args[0])){
    const key=args.shift();
    if(key==='--board')options.preview=require('./preview.cjs');
@@ -114,10 +158,17 @@ function main(args){
  if(args[0]==='--profile'&&args.length===2&&args[1])options.profile=args[1];
  else if(!options.live&&args[0]==='--demo'&&args.length===1)options.demo=true;
  else if(args.length){console.error('Usage: node mcp.cjs [--board] [--live | --verified-only] [--demo | --profile path]');process.exitCode=1;return}
- const dispatch=session(options);
  const collect=options.live?require('./telemetry.cjs').collector():null;
+ if(dir)options.runner=E.executor({dir,scan:()=>collect(true),profile:options.profile,limits:{
+   maxCalls:Number(process.env.ROUTELAB_MAX_CALLS??4),
+   switchAfterTokens:Number(process.env.ROUTELAB_SWITCH_TOKENS??24000),
+   stopAfterTokens:Number(process.env.ROUTELAB_STOP_TOKENS??80000),
+   apiCents:Number(process.env.ROUTELAB_API_CENTS??0)
+ }});
+ const dispatch=session(options);
  if(collect)collect().catch(()=>{}); // Warm in background without delaying the MCP handshake.
  const input=readline.createInterface({input:process.stdin,crlfDelay:Infinity});
+ input.on('close',()=>options.runner?.close());
  input.on('line',queue(dispatch,collect,reply=>process.stdout.write(JSON.stringify(reply)+'\n')));
 }
 function queue(dispatch,collect,send){
@@ -129,7 +180,7 @@ function queue(dispatch,collect,send){
   try{
    const tool=request?.method==='tools/call'?request.params:null;
    const fresh=tool?.name==='routelab_status'&&tool.arguments?.refresh===true;
-   const telemetry=collect&&tool?await collect(fresh):undefined;
+   const telemetry=collect&&['routelab_plan','routelab_replan','routelab_status'].includes(tool?.name)?await collect(fresh):undefined;
    const reply=await dispatch(request,telemetry);
    if(reply)send(reply);
   }catch{send(error(request?.id??null,-32603,'Local request failed'))}
