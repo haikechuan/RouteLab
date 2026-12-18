@@ -3,7 +3,7 @@ const old=require('./previous.cjs'), R=require('../router.js'),assert=require('n
 let seed=4117;
 const rand=n=>(seed=seed*16807%2147483647)%n;
 const sample=(n,m,scene='daily')=>{
- const s=R.init();R.applyPreset(s,scene);
+ const s=R.init();s.rules={marginal:false};R.applyPreset(s,scene);
  for(let j=3;j<m;j++)R.addModel(s,'Extra'+j,j%2?'api':'subscription');
  s.parts=Array.from({length:n},(_,i)=>({...s.parts[i%3],level:['easy','hard','normal'][i%3]}));return s;
 };
