@@ -1,0 +1,57 @@
+'use strict';
+// No model turns. Both real client transports run exactly the same fixed fixture.
+const path=require('node:path'),assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
+const {spawn}=require('node:child_process'),{createInterface}=require('node:readline');
+const root=path.resolve(__dirname,'..');
+const args=[path.join(root,'mcp.cjs'),'--demo'];
+const sample={tasks:[{text:'改按钮文案',level:'简单',role:'前端开发',after:[]},{text:'库存并发控制',level:'复杂',role:'后端开发',after:[]}]};
+async function verify(label,invoke){
+ const plan=JSON.parse((await invoke('routelab_plan',sample)).content[0].text);
+ assert.deepEqual(plan.items.map(t=>t.assigned),['DeepSeek','Codex']);
+ const again=JSON.parse((await invoke('routelab_replan',{planId:plan.planId})).content[0].text);
+ assert.deepEqual(plan.items,again.items);assert.equal(again.executed,false);
+ console.log(label,'OK · plan + replan',plan.items.map(t=>t.assigned));
+}
+async function dsh(){
+ const dir=path.join(root,'.local-tools/dsh/node_modules/@deepseek-ai/dsh-mcp-client');
+ const bridge=await import(pathToFileURL(path.join(dir,'lib/index.js')).href);
+ const defs=new Map(),dispose=[];
+ // Supply just the host registry and lifetime hooks; the transport and tool executors are the shipped plugin.
+ const ctx={root:{},logger:console,tools:{register(def){defs.set(def.name,def);return ()=>defs.delete(def.name)}},
+  effect(f){dispose.push(f())}};
+ try{
+  await bridge.apply(ctx,{transport:'stdio',serverName:'routelab',command:process.execPath,args,cwd:root,env:{},
+    toolCallTimeoutMs:12000,failOnStartupError:true});
+  await verify('DeepSeek Harness MCP client '+require(path.join(dir,'package.json')).version,
+   (k,a)=>defs.get('mcp__routelab__'+k).execute(a,{signal:AbortSignal.timeout(12000)}));
+ }finally{for(const close of dispose.reverse())await close()}
+}
+async function codex(){
+ const bin=require('../telemetry.cjs').inventory().paths.codex;
+ assert(bin,'Codex executable not detected');
+ const config=['-c','mcp_servers.routelab.command='+JSON.stringify(process.execPath),'-c','mcp_servers.routelab.args='+JSON.stringify(args)];
+ const proc=spawn(bin,['app-server','--stdio',...config],{windowsHide:true,stdio:['pipe','pipe','ignore']});
+ let seq=0;const waiting=new Map();
+ function request(method,params){
+  return new Promise((resolve,reject)=>{
+   const id=++seq,t=setTimeout(()=>reject(Error(method+' timed out')),22000);
+   waiting.set(id,m=>{clearTimeout(t);if(m.error)reject(Error(method+' '+m.error.message));else resolve(m.result)});
+   proc.stdin.write(JSON.stringify({id,method,params})+'\n');
+  });
+ }
+ createInterface({input:proc.stdout}).on('line',l=>{try{const m=JSON.parse(l);if(!m.method)waiting.get(m.id)?.(m)}catch{}});
+ try{
+  await request('initialize',{clientInfo:{name:'routelab_check',version:'0.3.0'},capabilities:{experimentalApi:true}});
+  proc.stdin.write('{"method":"initialized"}\n');
+  const {thread}=await request('thread/start',{ephemeral:true,sandbox:'read-only',cwd:root});
+  const server=await request('mcpServerStatus/list',{threadId:thread.id,serverName:'routelab',detail:'toolsAndAuthOnly'});
+  assert(server.data.some(x=>x.name==='routelab'&&x.tools.routelab_plan),'tools missing');
+  await verify('Codex app-server',(tool,a)=>request('mcpServer/tool/call',{threadId:thread.id,server:'routelab',tool,arguments:a}));
+ }finally{proc.stdin.end();proc.kill()}
+}
+(async()=>{
+ for(const [key,fn]of Object.entries({dsh,codex})){
+  if(process.argv[2]&&process.argv[2]!==key)continue;
+  try{await fn()}catch(e){console.error(key,e.message.slice(0,260));process.exitCode=1}
+ }
+})();

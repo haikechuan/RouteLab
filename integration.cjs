@@ -49,7 +49,7 @@ async function autoloop(){
  if(host){
   const dir=path.join(temp,'plugins','routelab');
   fs.mkdirSync(dir,{recursive:true});
-  for(const name of ['agent.ts','cli.cjs','router.js','bridge.cjs'])fs.copyFileSync(path.join(__dirname,name),path.join(dir,name));
+  for(const name of ['agent.ts','cli.cjs','router.js','bridge.cjs','telemetry.cjs'])fs.copyFileSync(path.join(__dirname,name),path.join(dir,name));
   process.env.AGENT_AUTOLOOP_HOME=temp;
   const loader=await import(pathToFileURL(path.join(host,'host','plugins.ts')).href);
   plugin=await loader.loadPlugin('routelab','agent');
@@ -63,7 +63,7 @@ async function autoloop(){
   const prompt=contract?contract.promptFor({rule,askFirst:[],context:{events,answers:[],timers:[],waiting:[],open:[],decided:[]}},contextFile):rule.prompt;
   const [file,...args]=plugin.command({prompt,contextFile});
   assert.equal(file,process.execPath);
-  const raw=child.spawnSync(file,args,{cwd:temp,encoding:'utf8',timeout:5000,windowsHide:true,env:{...process.env,ROUTELAB_PROFILE:profile}});
+  const raw=child.spawnSync(file,args,{cwd:temp,encoding:'utf8',timeout:5000,windowsHide:true,env:{...process.env,ROUTELAB_PROFILE:profile,ROUTELAB_LIVE:'0'}});
   if(raw.error)throw raw.error;
   assert.equal(raw.status,0,raw.stderr);assert(!plugin.read(raw.stdout,null,'').text);
   const msg=plugin.read(raw.stdout,raw.status,raw.stderr);

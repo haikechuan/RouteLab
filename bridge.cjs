@@ -41,7 +41,7 @@ function validate(data){
  if(new Set(models.map(id=>R.name(d,id).toLowerCase())).size!==models.length)fail();
  return d;
 }
-function resources({profile,demo=false,found}={}){
+function resources({profile,demo=false,found,telemetry,strict}={}){
  const s=R.init();
  if(profile){
   if(demo)throw Error('请只选择一种资源来源。');
@@ -49,12 +49,14 @@ function resources({profile,demo=false,found}={}){
    if(fs.statSync(profile).size>64000)throw Error();
    Object.assign(s,validate(JSON.parse(fs.readFileSync(profile,'utf8').replace(/^\uFEFF/,''))));
   }catch{throw Error('资源配置无法读取或格式错误，已停止规划。')}
+  if(telemetry)return require('./telemetry.cjs').apply(s,telemetry,{profile,strict});
   return {s,source:'本地配置快照'};
  }
  if(demo){
   if(typeof demo==='string')R.applyPreset(s,demo);
   return {s,source:'三模型模拟'};
  }
+ if(telemetry)return require('./telemetry.cjs').apply(s,telemetry,{strict});
  R.fit(s,found??discover());
  return {s,source:'本机命令检测，余量为模拟值'};
 }
@@ -62,7 +64,10 @@ function advise({parts,question=''},opts){
  const {s,source}=resources(opts);
  s.parts=parts;
  const p=R.plan(s);
+ const board=opts?.preview?.({...s,question},source,opts.planId);
  return {
+  ...(board?{board}:{}),
+  ...(s.telemetry?{observedAt:s.telemetry.at,resources:s.resourceNotes}:{}),
   source,simulation:true,executed:false,project:R.levels[p.project],question,
   candidates:R.all(s).filter(k=>s.pools[k].enabled).map(k=>R.name(s,k)),
   items:p.rows.map(t=>({task:t.index+1,role:R.roles[t.role],level:R.levels[t.level],
