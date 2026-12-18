@@ -39,3 +39,19 @@ assert.equal(R.run(s).cash,4);assert.equal(s.pools.ds.cash,0);
  clock+=60001;await get();assert.equal(calls,3);await get(true);assert.equal(calls,4);
  console.log('归一化、额度组隔离、过期、未知、预算、前置依赖及并发缓存检查均通过。');
 })().catch(err=>{console.error(err);process.exitCode=1});
+{
+ const ds=T.balance({is_available:true,balance_infos:[{currency:'CNY',total_balance:'1.10'},{currency:'USD',total_balance:'2.34'}]});
+ assert.equal(ds.cents,110);assert.equal(ds.balances[1].cents,234);
+ const agy={...T.parseAgy(agyData),models:['gemini-fast','claude-pro']};
+ const host={...snapshot(),agy,ollama:{models:['offline']},lmstudio:{models:['studio']}};
+ const live=use(host);
+ assert.deepEqual(live.pools.agy.models,['gemini-fast']);
+ assert.deepEqual(live.pools.agyPartner.models,['claude-pro']);
+ assert.equal(live.pools.agyPartner.week,0);
+ assert.equal(live.pools.ollama.kind,'local');
+ assert.equal(live.abilities.lmstudio.length,live.prefer.length);
+ for(const plan of ['team','payg']){
+  const s=use({...host,agy:{...agy,plan}});
+  assert.equal(s.pools.agy.enabled,false);assert(!s.pools.agyPartner);
+ }
+}
