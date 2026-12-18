@@ -190,8 +190,8 @@ function cards(){
 
  $('defaults').innerHTML=rolesFor().map((title,r)=>`<div class="row roleDefault">
    <button class="plain" data-ability="${r}" title="调整角色能力分" aria-label="${esc(title)}能力分">${esc(title)} ${icon('settings')}</button>
-   <div class="pref"><select id="prefer-${r}" data-pref="${r}" aria-label="${title}首选模型">${R.all(s).map(id=>`<option value="${id}">${label(id)}</option>`).join('')}</select>
-   <button data-lock="${r}" class="iconBtn" id="lock-${r}" aria-label="锁定${title}首选模型"></button></div>
+   <div class="pref"><select id="prefer-${r}" data-pref="${r}" aria-label="${esc(title)}首选模型">${R.all(s).map(id=>`<option value="${id}">${label(id)}</option>`).join('')}</select>
+   <button data-lock="${r}" class="iconBtn" id="lock-${r}" aria-label="锁定${esc(title)}首选模型"></button></div>
    </div>`).join('');
 }
 const options=(values,key)=>Object.entries(values).map(([id,v])=>`<option value="${id}" ${String(id)===String(key)?'selected':''}>${esc(v)}</option>`).join('');

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-QZH36ZBQ38eylO/77B7nUZ5gMHIHG5JdpB3BBT4p/7A=' 'sha256-cQWNSuNleMGTqvCtKu8foRrvYPO0GZTWwu3ZfVjhTJc='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-CaThYD3nhZ0Pk4ChrL09YFAZbJymBk+cluzt1jlrWlc=' 'sha256-sNsoLc43TpKctq/gE7Hcw2XqmPxr+j/YZ1b1XxmKYU0='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>RouteLab · 模型调度台</title>
 <style>
 *{box-sizing:border-box}
@@ -373,6 +373,7 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
     warning:16,apiWarning:55,apiGuard:.2,opportunityRate:1.25,hardCost:.35,marginal:true});
   function settings(s){
     const c={...defaults};
+    if(s.rules!==undefined&&(!s.rules||typeof s.rules!=='object'||Array.isArray(s.rules)))throw Error('无效规则');
     for(const [key,v] of Object.entries(s.rules||{})){
       if(!Object.hasOwn(c,key)||(key==='marginal'?typeof v!=='boolean':!Number.isFinite(v)||v<0||v>1000))throw Error('无效调度参数 '+key);
       c[key]=v;
@@ -424,7 +425,7 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
       const keys=d.roleIds=Object.keys(d.roles);
       if(keys.length>32||!defaultRoles.every((key,i)=>keys[i]===key)||keys.some(key=>!/^[a-z][a-z0-9_-]{0,31}$/.test(key)))fail();
       const rows=Object.values(d.roles);
-      if(rows.some(r=>!r||typeof r.label!=='string'||!r.label.trim()||r.label.length>32)||new Set(rows.map(r=>r.label)).size!==keys.length)fail();
+      if(rows.some(r=>!r||typeof r.label!=='string'||!r.label.trim()||/[<>\r\n]/.test(r.label)||r.label.length>32)||new Set(rows.map(r=>r.label)).size!==keys.length)fail();
       d.roleLabels=Object.fromEntries(keys.map(key=>[key,d.roles[key].label]));
       for(const k of ['prefer','locked','tokens'])d[k]=rows.map(r=>r[k]);
       d.abilities=Object.fromEntries(models.map(id=>[id,rows.map(r=>r.abilities?.[id])]));
@@ -1101,8 +1102,8 @@ function cards(){
 
  $('defaults').innerHTML=rolesFor().map((title,r)=>`<div class="row roleDefault">
    <button class="plain" data-ability="${r}" title="调整角色能力分" aria-label="${esc(title)}能力分">${esc(title)} ${icon('settings')}</button>
-   <div class="pref"><select id="prefer-${r}" data-pref="${r}" aria-label="${title}首选模型">${R.all(s).map(id=>`<option value="${id}">${label(id)}</option>`).join('')}</select>
-   <button data-lock="${r}" class="iconBtn" id="lock-${r}" aria-label="锁定${title}首选模型"></button></div>
+   <div class="pref"><select id="prefer-${r}" data-pref="${r}" aria-label="${esc(title)}首选模型">${R.all(s).map(id=>`<option value="${id}">${label(id)}</option>`).join('')}</select>
+   <button data-lock="${r}" class="iconBtn" id="lock-${r}" aria-label="锁定${esc(title)}首选模型"></button></div>
    </div>`).join('');
 }
 const options=(values,key)=>Object.entries(values).map(([id,v])=>`<option value="${id}" ${String(id)===String(key)?'selected':''}>${esc(v)}</option>`).join('');
