@@ -1,6 +1,8 @@
 # RouteLab · 本地多 Agent 调度插件
 
-RouteLab 根据任务难度、角色能力、订阅重置时间和按量预算给出可解释的分配建议。可以让当前会话的模型一次性提供结构化拆分，也可以完全离线试用。首版只做规划、复算和模拟扣减，未连接真实额度，未委派代码执行。
+RouteLab 把同一批子任务分配给 Codex、Antigravity 和 DeepSeek。当前会话模型只负责拆解和判断难度，资源计算留在本地。可读取支持的额度窗口，比较固定分工与动态调度，并在预算变化后复用同一份计划。当前只规划，未派发真实编码任务。
+
+**v0.3.0**　[版本变化与回档](CHANGELOG.md) · [测试数据和下一步](验证报告.md) · [基准原始数据](bench/results.json)
 
 | 我想做什么 | 入口 |
 | --- | --- |
@@ -10,9 +12,34 @@ RouteLab 根据任务难度、角色能力、订阅重置时间和按量预算�
 | 从 Agent Autoloop 接受需求 | [agent.ts](agent.ts) 提供只读分工建议 |
 | 了解论文方案和比较方法 | [插件定位与论文验证](插件定位与论文验证.md) |
 
-单文件页面只用浏览器。以下命令和插件建议使用 Node.js 24 或更新版本，在当前目录执行，无需 npm install。单文件和本机版使用独立存储。所有金额、能力分、Token 和重置规则都是实验参数。
+单文件页面只用浏览器。以下命令和插件建议使用 Node.js 24 或更新版本，在当前目录执行，无需 npm install。通用单文件只模拟。本机版会生成带时间戳的快照，真实读数与项目预算、模拟消耗分开显示。
 
 ![混合项目在 API 仅剩五分钱时的分工](调度预览.png)
+
+## 本机接入
+
+在解压后的项目目录运行下列命令。前三个配置命令只打印适合当前目录的片段，不会修改宿主设置。
+
+```powershell
+node cli.cjs --config --live
+node cli.cjs --codex --live
+node cli.cjs --dsh --live
+node cli.cjs --scan
+node cli.cjs --desktop
+```
+
+| 宿主 | 操作 |
+| --- | --- |
+| Alma 和通用 MCP 客户端 | 合并 `--config` 打印的 JSON。要保存最新一次分工的本地页面可使用 `--config --live --board` |
+| Codex | 将 `--codex` 生成的 TOML 放入该用户的 Codex MCP 配置，重新加载后启用 routelab。[官方配置文档](https://developers.openai.com/codex/mcp/) |
+| DeepSeek Harness | 用 `--dsh` 生成 Cordis 组件行，加入所选 profile 的 MCP 客户端配置。[官方客户端说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md) |
+| 其他 Agent | 使用标准 MCP stdio。命令是 Node 的绝对路径，参数为 mcp.cjs 的绝对路径及 `--live`。未接 MCP 时可直接调用 cli.cjs |
+
+默认启用本机探测。检查固定命令、Alma 的本地模型与本月统计、Ollama 和 LM Studio 默认的本机端口。会启动 Codex 和 agy 的只读查询，可能访问对应厂商服务。它不会遍历硬盘、导出对话或提取其他应用密钥。仅在信任本机 PATH 和对应工具时启用。命令存在不代表已登录，模型目录也不等于本地已下载权重。
+
+- Codex 使用 [App Server](https://developers.openai.com/codex/app-server/) 的模型、额度、用量接口。仅自动采用已验证的 300 和 10080 分钟窗口，缺少数据、过期或不支持的组合不派单。
+- Antigravity 优先用 [agy usage](https://antigravity.google/docs/cli/commands/usage/)，已验证的 1.5.12 可走 `-p /usage --output-format json`。仅读取 Gemini 共享组。可用环境变量 `ROUTELAB_AGY_GROUP` 精确选择一个其他组。遇到多个未匹配的组时暂停。
+- DeepSeek 只在进程环境提供 `DEEPSEEK_API_KEY` 时访问官方 [余额接口](https://api-docs.deepseek.com/api/get-user-balance/) 和模型列表。不接受由模型传入密钥。当前只比较人民币金额，向下取整到分，按账户余额和项目上限取小值。没有独立密钥时，Alma 的月度 Token 只能反映该宿主的历史用量。
 
 ## 两分钟演示
 
@@ -48,10 +75,12 @@ node cli.cjs --config --profile "D:\RouteLab\routelab.profile.json"
 | 启动方式 | 资源来源 |
 | --- | --- |
 | `--demo` | 内置三模型和模拟余量，适合首次体验 |
-| 不加参数 | 检查 PATH 中的 codex、agy、claude、gemini、opencode 命令。只统计命令存在性。默认关闭 DeepSeek API |
+| 不加参数或 `--live` | 启动即采集，按需刷新。无项目配置时不使用余额未知的 API |
+| `--live --profile 文件路径` | 实测窗口与用户偏好结合。若 Alma 配有 DeepSeek 但未提供独立密钥，可用明确设置的项目预算试算，结果标示余额未知 |
+| `--verified-only` | 只让已核实资源参与规划，可结合 `--profile` 使用 |
 | `--profile 文件路径` | 使用「导出插件配置」下载的 JSON。将命令示例路径改为实际绝对路径。每次规划或重算都会重新读取文件，错误时停止规划 |
 
-资源来源三选一。配置快照包含首选、能力分、估计用量参数和模拟余量，不包含项目正文、拆分内容或历史记录。页面改动后须把新快照保存到同一路径，插件才会读到新值。没有安装后台服务，也没有监控账号。自动识别只能覆盖当前进程 PATH 中的已知命令，部分图形应用需要手动添加。多个命令若共用订阅，本版尚不能自动归并。
+离线演示和本机采集互斥。配置快照包含首选、能力分、估计用量参数和模拟余量，不包含项目正文、拆分内容或历史记录。页面改动后须把新快照保存到同一路径，插件才会读到新值。没有安装后台服务，也没有监控账号。自动识别只能覆盖当前进程 PATH 中的已知命令，部分图形应用需要手动添加。多个命令若共用订阅，本版尚不能自动归并。
 
 对宿主模型可以这样说
 
@@ -71,15 +100,22 @@ node cli.cjs --config --profile "D:\RouteLab\routelab.profile.json"
 ```
 
 - `routelab_plan` 的输入只允许子任务、角色、难度、判断依据、依赖和待确认问题。返回任务编号、初选、分配、复核、模拟 API 分币和 planId。模型没有设置预算、修改配置或执行命令的工具。
-- `routelab_replan` 只接收 `{"planId":"上次返回的编号"}`。进程内最多缓存 16 份任务结构，重启后失效。缓存省去了再次分析，宿主侧对话或工具调用仍可能计费。插件无需另配模型密钥。
-- 两个工具均为只读。若需要持续自动调整，打开演示页模拟推进时钟。MCP 模式由宿主发起重算，没有常驻轮询。工具输出中的 `executed` 恒为 false。
-- 单独试命令可运行 `node cli.cjs --demo "改按钮文案；设计并发库存控制"`。去掉 `--demo` 按本机检测结果试算。`node cli.cjs --scan` 仅列出命令名称。
+- `routelab_replan` 只接收 `{"planId":"上次返回的编号"}`。进程内最多缓存 16 份任务结构。仅启用快照时可在重启后恢复最近一份。缓存省去了再次分析，宿主侧对话或工具调用仍可能计费。插件无需另配模型密钥。
+- 本机模式另提供 `routelab_status`，参数 `{"refresh":true}` 可跳过 60 秒读数缓存。越过重置点会提前失效。插件默认不写分工快照。若需要持续自动调整，打开演示页模拟推进时钟。MCP 模式由宿主发起重算，没有常驻轮询。工具输出中的 `executed` 恒为 false。
+- 单独试命令可运行 `node cli.cjs --demo "改按钮文案；设计并发库存控制"`。去掉 `--demo` 按本机检测结果试算。`node cli.cjs --scan` 输出本地采集 JSON。
+
+### 可选的 Alma 分工快照
+
+在 MCP 启动参数的资源选项前加 `--board`，例如 `node mcp.cjs --board --live --profile "D:\RouteLab\Alma调度.profile.json"`。也可以用 `node cli.cjs --config --board --demo` 生成配置片段。启用后两项工具会额外更新项目目录内的 `Alma分工台.local.html`，保留最近一份分工，重启可恢复这一份计划的编号。对话与页面使用同一个本地调度器。请勿将包含项目描述的本机快照公开。
+
+- 任务和分析理由会明文写入这份本地文件。页面已打开时刷新即可读取最新计划。多个会话共用同一个插件时会覆盖上一份快照。页面调整仅供模拟，导出并替换插件配置后，才会影响后续会话重算。
+- 未启用 `--board` 时保持原来的只读模式。启用此模式需要同时保留 `preview.cjs`、`build.cjs`、页面源文件与路由模块。使用 [Alma 的工具输出设置](https://alma.now/docs/settings/mcp)中定义的 `exact` 标记保留结构化回执。
 
 ## 作为 AutoLoop 的规划插件
 
 按 [Agent Autoloop 插件约定](https://github.com/KKKKhazix/agent-autoloop/blob/main/docs/plugins.md)实现 `command` 和 `read`。宿主把一轮工作派给本插件，插件返回分配摘要和逐项原因。它不会再次向 AutoLoop 派单，避免循环触发，也不会自动启动 Codex 等执行器。
 
-需要启用时，可将 `agent.ts`、`cli.cjs`、`bridge.cjs`、`router.js` 一起放进独立的 `plugins/routelab/` 目录。若将本目录单独作为 Git 仓库发布，可用 `routelab` 作为仓库名。以下片段供在隔离的规则草稿中合并，worker 应使用本机已注册的名字。
+需要启用时，可将 `agent.ts`、`cli.cjs`、`bridge.cjs`、`router.js`、`telemetry.cjs` 一起放进独立的 `plugins/routelab/` 目录。若将本目录单独作为 Git 仓库发布，可用 `routelab` 作为仓库名。以下片段供在隔离的规则草稿中合并，worker 应使用本机已注册的名字。
 
 ```json
 {
@@ -89,13 +125,15 @@ node cli.cjs --config --profile "D:\RouteLab\routelab.profile.json"
 }
 ```
 
-在一条测试规则中设置 `"to": "planner"`，并把 prompt 设为单独一行 `ROUTELAB 修改前端文案；设计并发控制`，或设为 `ROUTELAB @event` 读取当轮 context.json 的事件摘要，缺失时用 subject。固定需求上限 1800 字。默认按本机命令预演，也可以在工作进程的环境变量 `ROUTELAB_PROFILE` 指定用户导出的资源配置路径。先用 `agent-autoloop check 规则草稿路径` 校验，勿覆盖原有规则。真实规则的通知行为由宿主配置决定。
+在一条测试规则中设置 `"to": "planner"`，并把 prompt 设为单独一行 `ROUTELAB 修改前端文案；设计并发控制`，或设为 `ROUTELAB @event` 读取当轮 context.json 的事件摘要，缺失时用 subject。固定需求上限 1800 字。默认按本机命令预演，也可以在工作进程的环境变量 `ROUTELAB_PROFILE` 指定用户导出的资源配置路径。配置了文件时用 `ROUTELAB_LIVE=1` 启用采集。先用 `agent-autoloop check 规则草稿路径` 校验，勿覆盖原有规则。真实规则的通知行为由宿主配置决定。
 
 ## 构建与测试
 
 ```powershell
 node build.cjs
 node test.cjs
+node bench/telemetry.cjs
+node bench/measure.cjs
 node integration.cjs
 ```
 

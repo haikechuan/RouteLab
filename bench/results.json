@@ -1,0 +1,60 @@
+{
+  "node": "v26.15.0",
+  "at": "2026-12-18T13:18:37.523Z",
+  "count": 4000,
+  "paths": {
+    "independent": 1782,
+    "bounded": 2218
+  },
+  "unit": "microseconds / plan, median of 11 batches",
+  "results": [
+    {
+      "n": 3,
+      "m": 3,
+      "scene": "daily",
+      "before": 17.355,
+      "after": 5.197,
+      "speedup": 3.34
+    },
+    {
+      "n": 4,
+      "m": 3,
+      "scene": "apiTiny",
+      "before": 30.937,
+      "after": 5.636,
+      "speedup": 5.49
+    },
+    {
+      "n": 6,
+      "m": 3,
+      "scene": "daily",
+      "before": 537.644,
+      "after": 7.893,
+      "speedup": 68.12
+    },
+    {
+      "n": 6,
+      "m": 6,
+      "scene": "daily",
+      "before": 14032.167,
+      "after": 14.528,
+      "speedup": 965.87
+    },
+    {
+      "n": 6,
+      "m": 6,
+      "scene": "tight",
+      "before": 13591.433,
+      "after": 30.132,
+      "speedup": 451.06
+    },
+    {
+      "n": 6,
+      "m": 3,
+      "scene": "zero",
+      "before": 14.251,
+      "after": 6.223,
+      "speedup": 2.29
+    }
+  ]
+}
