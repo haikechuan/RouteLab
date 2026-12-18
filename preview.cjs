@@ -1,41 +1,39 @@
 'use strict';
-// Optional local snapshot. The tool caller never chooses a destination or executable.
-const fs=require('node:fs'),path=require('node:path');
+// An explicitly requested view, never an execution authority.
+const fs=require('node:fs'),path=require('node:path'),{randomUUID}=require('node:crypto');
 const R=require('./router.js');
-const {bundle}=require('./build.cjs');
-const output=path.join(__dirname,'Alma分工台.local.html');
-module.exports=function preview(s,source,planId,time){
- const state={...s,title:'Alma · 项目分工',origin:'Alma 主模型',preset:'custom',
-  brief:s.parts.map(p=>p.text).join('；')};
- if(state.question&&!/[?？]|是否|哪种|哪一|如何|需要确认/.test(state.question)){
-  state.brief=state.question;
-  state.question='';
+const {bundle,marker}=require('./build.cjs');
+function create(output){
+ function preview(s,source,planId,time){
+  const parts=R.describe(s).map(t=>({role:t.role,level:t.level,after:s.parts[t.index].after||[],tokens:t.n,text:'任务 '+(t.index+1)}));
+  const state={...s,title:'Alma · 项目分工',origin:'Alma 主模型',preset:'custom',parts,brief:parts.map(p=>p.text).join('；')};
+  const view={state,time:time||new Date().toLocaleString('zh-CN',{hour12:false}),source,planId};
+  const tmp=output+'.'+randomUUID()+'.tmp';
+  let created=false;
+  try{
+   const html=bundle({ROUTELAB_ALMA:view});
+   const fd=fs.openSync(tmp,'wx',0o600);created=true;
+   try{fs.writeFileSync(fd,html)}finally{fs.closeSync(fd)}
+   fs.renameSync(tmp,output);created=false;
+   return '已更新 Alma分工台.local.html，按编号显示。';
+  }catch{return '本地分工快照更新失败，请以本轮工具返回值为准。'}
+  finally{if(created)try{fs.unlinkSync(tmp)}catch{}}
  }
- const view={state,time:time||new Date().toLocaleString('zh-CN',{hour12:false}),source,planId};
- const json=JSON.stringify(view).replaceAll('<','\\u003c').replaceAll('\u2028','\\u2028').replaceAll('\u2029','\\u2029');
- const page=bundle().replace('<script>',()=>'<script>globalThis.ROUTELAB_ALMA='+json+';');
- try{
-   const tmp=output+'.'+process.pid+'.tmp';
-   fs.writeFileSync(tmp,page,{encoding:'utf8',flag:'wx'});
-   fs.renameSync(tmp,output);
-   return '已更新本机项目目录中的 Alma分工台.local.html。';
- }catch{return '本地分工快照更新失败，请以本轮工具返回值为准。'}
-};
-// The only durable plan is the visible snapshot. Recover just its validated task data, never scripts or settings.
-module.exports.restore=function(){
- try{
-  if(fs.statSync(output).size>500000)return;
-  const html=fs.readFileSync(output,'utf8');
-  const line=html.match(/<script>globalThis\.ROUTELAB_ALMA=([^\n]+);\r?\n/);
-  if(!line)return;
-  const {state,planId}=JSON.parse(line[1]);
-  if(typeof planId!=='string'||!/^[0-9a-f-]{36}$/.test(planId))return;
-  const tasks=state.parts.map(t=>({text:t.text,role:R.roles[t.role],level:R.levels[t.level],after:t.after,why:t.advice}));
-  return {planId,data:R.parseAdvice(JSON.stringify({tasks,question:state.question}))};
- }catch{return}
-};
-// Local diagnostics contain only connection state, not credentials, prompts or balances.
-module.exports.health=t=>{
- const data={at:t.at,elapsedMs:t.elapsedMs,codex:t.codex.state,agy:t.agy.state,ds:t.ds.state,alma:t.alma.online};
- try{fs.writeFileSync(path.join(__dirname,'Alma采集状态.local.json'),JSON.stringify(data,null,2))}catch{}
-};
+ preview.restore=function(){
+  try{
+   if(fs.statSync(output).size>1500000)return;
+   const html=fs.readFileSync(output,'utf8'),i=html.indexOf(marker);
+   if(i<0)return;
+   const j=html.indexOf('</script>',i+marker.length);
+   if(j<0)return;
+   const {state,planId}=JSON.parse(html.slice(i+marker.length,j)).ROUTELAB_ALMA;
+   if(typeof planId!=='string'||!/^[0-9a-f-]{36}$/.test(planId))return;
+   const tasks=state.parts.map(t=>({text:t.text,role:R.roles[t.role],level:R.levels[t.level],after:t.after}));
+   const data=R.parseAdvice(JSON.stringify({tasks,question:state.question}));
+   data.parts.forEach((p,index)=>{if(state.parts[index].tokens===500)p.tokens=500});
+   return {planId,data};
+  }catch{return}
+ };
+ return preview;
+}
+module.exports=Object.assign(create(path.join(__dirname,'Alma分工台.local.html')),{create});

@@ -1,0 +1,62 @@
+'use strict';
+// Exercise the same event handlers as the offline dashboard with Node's built-in VM.
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const R=require('../router.js'),B=require('../bridge.cjs');
+const read=f=>fs.readFileSync(path.resolve(__dirname,'..',f),'utf8');
+function page(snapshot,raw){
+ const nodes=new Map();
+ function element(id){
+  if(!nodes.has(id))nodes.set(id,{
+   id,dataset:{},options:[],style:{setProperty(){}},classList:{add(){},remove(){},toggle(){}},
+   addEventListener(){},setAttribute(){},insertAdjacentHTML(){},showModal(){},close(){},
+   click(){},scrollIntoView(){},firstElementChild:{},lastChild:{}
+  });
+  return nodes.get(id);
+ }
+ const document={getElementById:element,querySelector:element,querySelectorAll:()=>[],addEventListener(){},createElement:element};
+ element('routelab-state').textContent=JSON.stringify(snapshot?{ROUTELAB_ALMA:{state:snapshot}}:{});
+ let blob;
+ const ctx=vm.createContext({Router:R,document,Blob,URL:{createObjectURL(b){blob=b}},setTimeout(){},clearTimeout(){},clearInterval(){},
+  FormData:class{constructor(target){return target}},
+  localStorage:{getItem(){return raw},setItem(k,v){raw=v}}});
+ const run=code=>vm.runInContext(code,ctx);
+ run(read('app.js'));
+ return {run,element,saved:()=>JSON.parse(raw),exported:async()=>{
+  element('export').onclick();
+  return JSON.parse(await blob.text());
+ }};
+}
+async function test(){
+ const a=page(null,'{"version":3,"logs":[{}]}');
+ a.run('s.parts[0].text="PRIVATE_PROJECT"; s.title="PRIVATE_TITLE"; execute()');
+ const saved=a.saved();
+ assert(!/PRIVATE|logs|parts|telemetry|"used"/.test(JSON.stringify(saved)));
+ for(const invalid of [{logs:'bad'},{logs:[]},{models:[null]},{tokens:[0,2,3]},{prefer:['fake','fake','fake']},{mode:['value']}])
+  assert.equal(a.run('readPreferences('+JSON.stringify(JSON.stringify({...saved,...invalid}))+')'),null);
+ a.run("R.addModel(s,'Example','api'); s.mode='quality';persist()");
+ const reload=page(null,JSON.stringify(a.saved()));
+ assert.equal(reload.run('s.mode'),'quality');assert.equal(reload.run('logs.length'),0);
+ B.validate(await reload.exported());
+ const data=R.init();
+ data.telemetry={at:new Date().toISOString(),agents:[],codex:{state:'ok',models:[],windows:[],lifetimeTokens:15},
+  agy:{state:'ok',models:[],windows:[]},ds:{state:'noKey',models:[]},alma:{usage:[],models:[]}};
+ data.resourceNotes={codex:'ok',agy:'ok',ds:'unknown'};
+ const live=page(data);
+ live.element('pools').oninput({target:{type:'range',id:'range-codex',value:'52'}});
+ assert.equal(live.element('source-codex').textContent,'已手动覆写');
+ assert.equal(live.element('source-agy').textContent,'采集快照');
+ assert.equal(live.run('s.telemetry.agy.state'),'ok');
+ live.run("configure('codex')");
+ const form=new Map(Object.entries({left:'43.17',minutes:'43.81',week:'70.2',weekMinutes:'321.3',month:'54.9',monthMinutes:'1001.7',used:'112.7',enabled:'on'}));
+ live.element('editor').onsubmit({preventDefault(){},target:form});
+ const profile=B.validate(await live.exported()),pool=profile.pools.codex;
+ assert.equal(pool.left,43);assert.equal(pool.minutes,44);assert.equal(pool.month,55);
+ assert.equal(live.run('s.pools.codex.used'),113);assert.equal(pool.used,0);
+ form.set('left','Infinity');live.element('editor').onsubmit({preventDefault(){},target:form});
+ assert.equal(live.run('s.pools.codex.left'),43);
+ const css=read('style.css');
+ assert.doesNotMatch(css,/\.(?:roleIcon|mobileLabel|taskTools)\b/);
+ assert.match(read('index.html'),/connect-src 'none'/);
+ console.log('调度台 · 偏好白名单、单卡改写、数值取整和插件配置校验通过。');
+}
+test().catch(e=>{console.error(e);process.exitCode=1});
