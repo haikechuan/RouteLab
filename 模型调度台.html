@@ -256,6 +256,11 @@ dialog{overflow-wrap:anywhere}
   .runbar{flex-wrap:wrap}.segments{max-width:100%}
   #body .pair select,#body .pair input{min-width:0}
 }
+.readings{padding:15px 20px;color:#455675;font-size:13px;line-height:1.7;overflow-wrap:anywhere}
+.readings h2{font-size:15px;color:#223453}.readings p{margin:5px 0}
+.readings details{padding:7px 0 0}.readings summary{color:#414fc2}
+.readings .between{gap:6px;flex-wrap:wrap}.readings .between span{color:#68738b;font-size:12px}
+#alert{line-height:1.7}
 
 </style>
 </head>
@@ -281,6 +286,7 @@ dialog{overflow-wrap:anywhere}
     <div class="between exampleLine"><div class="examples" id="examples"><span>试一试</span></div><span id="analysisStatus" aria-live="polite"></span></div>
     <div id="question" class="notice" hidden></div>
   </section>
+  <section id="detected" class="panel readings" hidden></section>
   <section aria-labelledby="sceneTitle">
     <div id="scenes" class="scenes"><h2 id="sceneTitle">模拟场景</h2></div>
     <div class="resources" id="pools"></div>
@@ -771,9 +777,11 @@ paths.extra=paths.code;
 const logo=id=>{if(!paths[id])id='extra';return `<span class="logo ${id}">${icon(id)}</span>`;
 };
 const detected=globalThis.ROUTELAB_AGENTS;
+const almaView=globalThis.ROUTELAB_ALMA;
 const key=KEY+(detected?'.local':'');
 const label=id=>esc(R.name(s,id));
 function fresh(){
+ if(almaView)return R.copy(almaView.state);
  const state=R.init();
  R.setProject(state,R.examples.mixed[1]);
  if(detected)R.fit(state,detected);
@@ -781,7 +789,7 @@ function fresh(){
 }
 let s=fresh(),logs=[],undo=null,current,timer,durable=true,ticker=null;
 try{
- const data=JSON.parse(localStorage.getItem(key));
+ const data=almaView?null:JSON.parse(localStorage.getItem(key));
  if(data?.state&&data.version===2){
    const saved=data.state;
    if(saved.parts.length>R.cap||R.all(saved).length>6||!R.all(saved).every(id=>/^(codex|agy|ds|extra[123])$/.test(id)))throw Error('bad data');
@@ -790,6 +798,7 @@ try{
  }
 }catch{durable=false}
 function persist(){
+ if(almaView)return;
  try{localStorage.setItem(key,JSON.stringify({version:2,state:s,logs}));durable=true}catch{durable=false}
  if(!durable) document.querySelector('footer').textContent='仅本次页面有效 · 所有数据均为模拟值，不会调用模型或产生费用';
 }
@@ -821,7 +830,7 @@ function cards(){
   <div class="metric"><b class="big" id="amount-${id}"></b><span>${R.api(s,id)?'剩余预算':'短期额度剩余'}</span><button class="edit" data-config="${id}" aria-label="编辑 ${label(id)} 额度">编辑 ${icon('edit')}</button></div>
   <input type="range" min="0" step="1" id="range-${id}" aria-label="${label(id)} ${R.api(s,id)?'剩余预算':'短期额度剩余百分比'}">
   <div class="resourceMeta" id="meta-${id}"></div>
-  <div class="usage">${icon('token')}累计消耗<b id="used-${id}"></b> Token</div>
+  <div class="usage">${icon('token')}<span id="unit-${id}">累计消耗</span><b id="used-${id}"></b> Token</div>
  </article>`).join('');
 
  $('defaults').innerHTML=R.roles.map((title,r)=>`<div class="row roleDefault">
@@ -840,6 +849,29 @@ function analysisStatus(){
  $('analyze').disabled=!$('brief').value.trim();
  document.querySelectorAll('[data-example]').forEach(b=>b.setAttribute('aria-pressed',!pending&&R.examples[b.dataset.example][1]===s.brief));
 }
+
+function liveReadings(){
+ const t=almaView?.state?.telemetry;
+ if(!t)return;
+ const node=$('detected'),stamp=new Date(t.at).toLocaleString('zh-CN',{hour12:false});
+ node.hidden=false;
+ const summary=(list)=>list?.map(esc).join('、')||'未检出';
+ const reset=(t.codex.windows||[]).map(w=>(w.minutes===300?'短期':w.minutes===10080?'周':w.minutes+' 分钟')+'余 '+w.remaining+'%'+(w.reset?'，'+new Date(w.reset).toLocaleString('zh-CN',{hour12:false})+' 重置':'')).join(' · ');
+ const resetAgy=t.agy.windows.map(w=>(w.minutes===300?'短期':'周')+'余 '+w.remaining+'%'+(w.reset?'，'+new Date(w.reset).toLocaleString('zh-CN',{hour12:false})+' 重置':'')).join(' · ');
+ const usage=t.alma.usage.map(m=>esc(m.model)+' '+fmt(m.tokens)+' Token').join(' · ');
+ node.innerHTML=`<div class="between"><h2>本机资源快照</h2><span>${stamp} · 采集 ${t.elapsedMs} ms</span></div>
+  <p>${summary(t.agents)}　·　Codex 返回 ${t.codex.models.length} 个模型　·　Alma 配置 ${t.alma.models.length} 个模型</p>
+  <details><summary>查看模型、重置时间和用量来源</summary>
+   <p><b>Codex</b>　${summary(t.codex.models)}</p>
+   <p>${esc(reset||s.resourceNotes.codex)}　·　累计 ${t.codex.lifetimeTokens===null?'未知':fmt(t.codex.lifetimeTokens)+' Token'}</p>
+   <p><b>Antigravity CLI ${esc(t.agy.version||'')}</b>　${esc(resetAgy||s.resourceNotes.agy)}　${summary(t.agy.models)}</p>
+   <p><b>Alma 已配置</b>　${summary(t.alma.models)}</p>
+   <p><b>DeepSeek 本月 · 仅 Alma</b>　${usage||'未读取'}　·　账户余额 ${t.ds.state==='ok'?yuan(t.ds.cents):'未知'}</p>
+   <p><b>本地推理服务</b>　${summary(t.local)}　·　<b>DeepSeek API 目录</b>　${summary(t.ds.models)}</p>
+   <p>仅展示已知入口。命令存在不代表已登录。窗口剩余量来自采集，单次用量、价格和能力分均为估算。</p>
+  </details>`;
+}
+
 function render(){
  current=R.plan(s);
  $('project').innerHTML=`<span>${esc(s.title)}</span>${icon('edit')}`;
@@ -862,6 +894,16 @@ function render(){
    $('meta-'+id).innerHTML=ds?`<span>总预算 ${yuan(p.budget)}</span><span>¥${p.rate} / 百万 Token</span>`:
       `<span>${duration(p.minutes)}后重置</span><span>周余 ${p.week}%${p.monthly?` · 月余 ${p.month}% (${duration(p.monthMinutes)})`:""}</span>`;
    $('used-'+id).textContent=fmt(p.used);
+   $('unit-'+id).textContent='模拟累计';
+   if(s.telemetry&&R.ids.includes(id)){
+     const t=s.telemetry;
+     $('unit-'+id).textContent=id==='ds'?'本月 · Alma':'账户累计';
+     if(id==='agy'||(id==='ds'&&!t.alma.usage.length)||(id==='codex'&&t.codex.lifetimeTokens===null))$('used-'+id).textContent='未知';
+     const verified=ds?t.ds.state==='ok':t[id].state==='ok';
+     if(!verified&&!p.enabled)$('amount-'+id).textContent='未知';
+     if(!verified&&!p.enabled)$('meta-'+id).textContent=s.resourceNotes[id];
+     if(ds&&t.ds.state!=='ok'&&p.enabled)$('meta-'+id).textContent='项目上限 · 账户余额未知 · 模拟单价 ¥'+p.rate+'/百万';
+   }
  }
  $('template').value=Object.keys(R.templates).find(k=>R.templates[k][1].join()===s.prefer.join())||'custom';
  $('auto').checked=s.auto;
@@ -878,11 +920,13 @@ function render(){
  $('newModel').disabled=R.all(s).length>=6;
  $('addTask').disabled=rows.length>=R.cap;
  $('local').textContent=detected?'本机匹配 · '+detected.length+' 个命令':'按本机 Agent 匹配';
+ if(almaView?.state?.telemetry)document.querySelector('.offline').lastChild.textContent=s.telemetry?'本机快照 · 试算':'已切换模拟';
  const notices=[];
+ if(s.telemetry)notices.push('采集结果　'+R.ids.map(id=>R.name(s,id)+' '+s.resourceNotes[id]).join('　/　'));
  const ds=s.pools.ds;
  if(ds.enabled&&!ds.cash)notices.push('DeepSeek 预算已用尽，已从可用候选中移除。补充预算后会重新参与。');
  else if(ds.enabled&&ds.fast)notices.push('DeepSeek 模拟消耗过快，优先使用可用订阅。');
- else if(ds.enabled&&ds.cash<=ds.budget*.2&&rows.some(t=>t.level==='easy'))notices.push('DeepSeek 预算偏低。可负担的简单任务仍优先使用低价 API。');
+ else if(ds.enabled&&!s.telemetry&&ds.cash<=ds.budget*.2&&rows.some(t=>t.level==='easy'))notices.push('DeepSeek 预算偏低。可负担的简单任务仍优先使用低价 API。');
  if(review)notices.push(review+' 项能力分低于目标，建议人工复核。');
  if(paused)notices.push(paused+' 项暂停，点击行末详情查看限制。');
  $('alert').textContent=notices.join(' ');$('alert').hidden=!notices.length;
@@ -932,6 +976,7 @@ function execute(){
  if(current.paused===s.parts.length||dirty())return;
  stopClock();const prev=R.copy(s);
  undo={prev,logs:[...logs]};
+ delete s.telemetry;
  const result=R.run(s);
  const label=R.presets[prev.preset]?.[0]||'自定义环境';
  const when=new Date().toLocaleTimeString('zh-CN',{hour12:false});
@@ -996,7 +1041,7 @@ function configure(id){
     const values={enabled:f.has('enabled'),used:get('used')};
     if(api)Object.assign(values,{budget:Math.round(get('budget')*100),cash:Math.round(get('cash')*100),rate:get('rate'),fast:f.has('fast')});
     else {values.monthly=f.has('monthly');for(const k of ['left','minutes','week','weekMinutes','month','monthMinutes'])values[k]=get(k)}
-    Object.assign(p,values);s.preset='custom';update('已更新 '+R.name(s,id)+' 的可用资源');
+    delete s.telemetry;Object.assign(p,values);s.preset='custom';update('已更新 '+R.name(s,id)+' 的可用资源');
  });
  if($('removeModel'))$('removeModel').onclick=()=>{
    try{R.removeModel(s,id);$('modal').close();cards();update('已移除自定义模型')}catch(err){$('err').textContent=err.message}
@@ -1098,7 +1143,7 @@ function analyze(text,level){
 }
 function stopClock(){clearInterval(ticker);ticker=null}
 function advance(){
- const resets=R.advance(s,Number($('step').value));update(resets.length?resets.join('、')+' 已重置':'');
+ delete s.telemetry;const resets=R.advance(s,Number($('step').value));update(resets.length?resets.join('、')+' 已重置':'');
 }
 $('close').onclick=$('cancel').onclick=()=>$('modal').close();
 $('modal').addEventListener('click',e=>{if(e.target===$('modal'))$('modal').close()});
@@ -1135,13 +1180,13 @@ $('pools').oninput=e=>{
  if(e.target.type!=='range')return;
  const id=e.target.id.slice(6);
  s.pools[id][R.api(s,id)?'cash':'left']=Number(e.target.value);
- s.preset='custom';update();
+ delete s.telemetry;s.preset='custom';update();
 };
 document.addEventListener('click',e=>{
  const b=e.target.closest('button');
  if(!b)return;
  const d=b.dataset;
- if(d.scene){R.applyPreset(s,d.scene);update('已载入「'+R.presets[d.scene][0]+'」的模拟额度和 Token 基线')}
+ if(d.scene){delete s.telemetry;R.applyPreset(s,d.scene);update('已载入「'+R.presets[d.scene][0]+'」的模拟额度和 Token 基线')}
  if(d.mode){s.mode=d.mode;update()}
  if(d.config)configure(d.config);
  if(d.task!==undefined)editTask(Number(d.task));
@@ -1197,6 +1242,24 @@ $('export').onclick=()=>{
  setTimeout(()=>URL.revokeObjectURL(url),10000);toast('已导出资源与分工设置，不包含任务、密钥或执行记录');
 };
 build();renderHistory();render();
+if(almaView){
+ liveReadings();
+ document.title='RouteLab · Alma 分工台';
+ $('reset').lastChild.textContent='恢复本次分工';
+ $('reset').onclick=()=>{stopClock();s=fresh();logs=[];$('brief').value=s.brief;cards();renderHistory();update('已恢复 Alma 本次分工')};
+ document.querySelector('.subtitle').textContent='Alma 生成于 '+almaView.time+' · 刷新可读取最新分工，页面调整只用于本次模拟。';
+ document.querySelector('footer').textContent='本地分工预览 · 消耗按模拟参数预测 · 页面调整不影响真实账户或插件配置';
+ if(almaView.local){
+   document.title='RouteLab · 本机调度台';
+   document.querySelector('.subtitle').textContent='重新运行本机匹配可刷新采集数据，页面改动仅供试算。';
+   $('reset').lastChild.textContent='恢复本机快照';
+   $('reset').onclick=()=>{stopClock();s=fresh();logs=[];$('brief').value=s.brief;cards();renderHistory();update('已恢复本机快照')};
+ }
+ if(s.telemetry){
+  $('local').textContent='查看本机检测';
+  $('local').onclick=()=>{$('detected').querySelector('details').open=true;$('detected').scrollIntoView({block:'center'})};
+ }
+}
 
 </script>
 </body>

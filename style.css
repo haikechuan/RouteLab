@@ -248,3 +248,8 @@ dialog{overflow-wrap:anywhere}
   .runbar{flex-wrap:wrap}.segments{max-width:100%}
   #body .pair select,#body .pair input{min-width:0}
 }
+.readings{padding:15px 20px;color:#455675;font-size:13px;line-height:1.7;overflow-wrap:anywhere}
+.readings h2{font-size:15px;color:#223453}.readings p{margin:5px 0}
+.readings details{padding:7px 0 0}.readings summary{color:#414fc2}
+.readings .between{gap:6px;flex-wrap:wrap}.readings .between span{color:#68738b;font-size:12px}
+#alert{line-height:1.7}
