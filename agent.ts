@@ -1,14 +1,23 @@
-// Read-only Agent Autoloop adapter. Only the trusted host supplies contextFile.
-import { fileURLToPath } from "node:url";
+// AutoLoop starts child processes with stdin ignored. Classify fixed directives in
+// memory. Only enum values leave this process. @event uses the host's context.
+const path = require("node:path");
+const R = require("./router.js");
 
 type Turn = { prompt: string; contextFile: string };
-export default {
+module.exports = {
   command(turn: Turn) {
-    const lines = turn.prompt.split(/\r?\n/).filter(line => /^ROUTELAB[ \t]+/.test(line));
-    const request = lines.length === 1 ? lines[0].replace(/^ROUTELAB[ \t]+/, "").trim() : "";
-    const input = Buffer.from(request.length <= 1800 ? request : "").toString("base64url");
-    const cli = fileURLToPath(new URL("./cli.cjs", import.meta.url));
-    return [process.execPath, cli, "--autoloop", input, ...(request === "@event" ? [turn.contextFile] : [])];
+    const lines = turn.prompt.split(/\r\n?|\n/).filter(line => /^[ \t]*ROUTELAB(?:[ \t]|$)/.test(line));
+    if (lines.length > 1) throw Error("发现多行 ROUTELAB 指令，每轮只允许一行。");
+    const request = lines[0]?.trim().slice("ROUTELAB".length).trim();
+    if (!request || request.length > 1800) throw Error("请提供一行 ROUTELAB 指令，正文为 1 至 1800 字。");
+    const cli = path.join(__dirname, "cli.cjs");
+    let mode = "event";
+    if (request !== "@event") {
+      const tasks = R.describe({ ...R.init(), parts: R.split(request) });
+      mode = tasks.map(({ role, level, n }: { role: number; level: string; n: number }) =>
+        [role, level, n === 500 ? "tiny" : "auto"].join("-")).join(",");
+    }
+    return [process.execPath, cli, "--autoloop", mode];
   },
   read(stdout: string, code: number | null, _stderr: string) {
     if (code === null) return {};
@@ -16,6 +25,7 @@ export default {
     try {
       const result = JSON.parse(stdout);
       if (typeof result.text === "string" && result.text) return { text: result.text };
+      if (typeof result.error === "string" && result.error) return { error: result.error };
     } catch {}
     return { error: "未收到有效的本地调度结果" };
   },
