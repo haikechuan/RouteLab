@@ -135,7 +135,9 @@ function parseAgy(text,group=process.env.ROUTELAB_AGY_GROUP,now=Date.now()){
  const selectedGroup=aliases.length?aliases.map(g=>groups.find(x=>x.toLowerCase()===g)).find(Boolean):
    groups.find(g=>/^gemini models$/i.test(g))||(gemini.length===1?gemini[0]:groups.length===1?groups[0]:null);
  const windows=rows.filter(w=>w.group===selectedGroup);
- return {groups,selectedGroup:selectedGroup||null,windows,groupWindows:rows,
+ const plan=/\bPAYG\b|pay[- ]as[- ]you[- ]go/i.test(text)?'payg':/workspace team|(?:plan|tier)\s*:\s*team\b/i.test(text)?'team':
+  windows.length===2?'personal-window':'unknown';
+ return {groups,plan,selectedGroup:selectedGroup||null,windows,groupWindows:rows,
    state:windows.length===2&&new Set(windows.map(w=>w.minutes)).size===2?'ok':rows.length?'partial':'unknown'};
 }
 function agyCapabilities(help,version){
@@ -147,6 +149,14 @@ function agyCapabilities(help,version){
  return {usage:command('usage'),models:command('models'),slash,model:/--model\b/.test(help),effort:/--effort\b/.test(help)};
 }
 async function readAgy(file,runCli=run){
+ const r=await queryAgy(file,runCli);
+ const account=r.state==='login'?'login-required':r.models.length||r.state==='ok'?'signed-in':'unknown';
+ const hints=[];
+ if(r.state==='login')hints.push('请核对 agy 登录账号与桌面端是否一致。');
+ else if(r.source==='agy /usage'||r.state==='unsupported')hints.push('额度命令兼容模式，可升级到支持 agy usage 的版本。');
+ return {plan:'unknown',...r,account,hints};
+}
+async function queryAgy(file,runCli){
  const info={state:'missing',models:[],groups:[],windows:[],source:'agy CLI'};
  if(!file)return info;
  const [ver,help]=await Promise.all([runCli(file,['--version']),runCli(file,['--help'])]);
@@ -188,11 +198,15 @@ async function json(url,headers={},timeout=2500,label,check=x=>x!==null&&typeof 
 function balance(payload){
  if(payload?.is_available===false)return {state:'blocked',cents:0};
  if(payload?.is_available!==true||!Array.isArray(payload.balance_infos))return {state:'unknown'};
- const rows=payload.balance_infos.filter(t=>t?.currency==='CNY');
- if(rows.length!==1)return {state:'currency'};
- const m=/^(\d{1,10})(?:\.(\d+))?$/.exec(String(rows[0].total_balance));
- if(!m)return {state:'unknown'};
- return {state:'ok',cents:Number(m[1])*100+Number(((m[2]||'')+'00').slice(0,2))};
+ const balances=[];
+ for(const row of payload.balance_infos){
+  if(!['CNY','USD'].includes(row?.currency))continue;
+  const m=/^(\d{1,10})(?:\.(\d+))?$/.exec(String(row.total_balance));
+  if(!m||balances.some(b=>b.currency===row.currency))return {state:'unknown'};
+  balances.push({currency:row.currency,cents:Number(m[1])*100+Number(((m[2]||'')+'00').slice(0,2))});
+ }
+ const cny=balances.find(b=>b.currency==='CNY');
+ return cny?{state:'ok',balances,cents:cny.cents}:{state:'currency',balances};
 }
 async function deepseek(){
  const key=process.env.DEEPSEEK_API_KEY;
@@ -229,7 +243,7 @@ async function scan(){
  const localModels={ollama:unique((ollama.data?.models||[]).map(t=>t?.name)),lms:unique((lm.data?.data||[]).map(t=>t?.id))};
  const local=unique([...localModels.ollama,...localModels.lms]);
  if(host.online)agents.push('Alma');
- return {at:now(),elapsedMs:Date.now()-start,agents,codex,agy,ds,alma:host,local,localModels};
+ return {at:now(),elapsedMs:Date.now()-start,agents,codex,agy,ds,alma:host,local,localModels,ollama:{models:localModels.ollama},lmstudio:{models:localModels.lms}};
 }
 function collector(read=scan,clock=Date.now){
  let cached,pending,forced;
@@ -260,11 +274,28 @@ const labels={network:'网络错误',timeout:'查询超时',http:'HTTP 请求失
 function apply(s,t,{strict=false,profile}={}){
  const notes={},seen=Date.now();
  const valid=seen-Date.parse(t.at)<75000&&seen>=Date.parse(t.at);
- for(const id of ['codex','agy']){
-  const p=s.pools[id],r=t[id];
+ const grant=(id,pool,scores)=>{
+  const old=s.pools[id];
+  s.pools[id]={...pool,enabled:pool.enabled&&(old?.enabled??true)};
+  s.abilities[id]??=Array.from({length:s.prefer.length},(_,i)=>scores[i]??scores[2]);
+ };
+ const partner=g=>/claude|gpt|partner/i.test(g)||!!g&&g===process.env.ROUTELAB_AGY_PARTNER_GROUP;
+ const grouped=t.agy.groupWindows||[];
+ const personal=!['team','payg'].includes(t.agy.plan);
+ const groups=(t.agy.groups||[]).filter(g=>partner(g)&&g!==t.agy.selectedGroup);
+ const windows=grouped.filter(w=>groups.length===1&&w.group===groups[0]);
+ const subs={codex:t.codex,agy:t.agy};
+ if(valid&&personal&&windows.length===2&&[300,10080].every(m=>windows.some(w=>w.minutes===m&&pct(w.remaining)&&(!w.reset||Date.parse(w.reset)>seen)))){
+  grant('agyPartner',{...s.pools.agy,name:'Antigravity · Partner'},[94,93,94]);
+  subs.agyPartner={state:'ok',windows,models:t.agy.models};
+ }
+ for(const [id,r] of Object.entries(subs)){
+  const p=s.pools[id];
+  const isPartner=partner(r.windows[0]?.group);
+  p.models=(r.models||[]).filter(m=>id==='codex'||(isPartner?/^(claude|gpt)[- .]/i:/^gemini[- .]/i).test(m));
   const a=r.windows.find(w=>w.minutes===300),b=r.windows.find(w=>w.minutes===10080);
   const fresh=w=>w&&pct(w.remaining)&&(!w.reset||Date.parse(w.reset)>seen);
-  const ready=valid&&r.state==='ok'&&fresh(a)&&fresh(b);
+  const ready=valid&&(id==='codex'||personal)&&r.state==='ok'&&fresh(a)&&fresh(b);
   p.used=id==='codex'?r.lifetimeTokens??0:0;
   p.left=ready?Math.floor(a.remaining):0;p.week=ready?Math.floor(b.remaining):0;
   p.monthly=false;
@@ -272,24 +303,32 @@ function apply(s,t,{strict=false,profile}={}){
   p.minutes=ready?timer(a):300;p.weekMinutes=ready?timer(b):10080;
   if(!ready){
    p.enabled=false;
-   notes[id]=r.state==='ok'?'数据超过有效期，待重读':labels[r.state]||'未知';
+   notes[id]=id==='agy'&&!personal?'Team / PAYG 套餐没有已核验的个人窗口':r.state==='ok'?'数据超过有效期，待重读':labels[r.state]||'未知';
   }else notes[id]=(a.group?a.group+' · ':'')+'短期余 '+p.left+'% · 周余 '+p.week+'%';
  }
  const api=s.pools.ds,r=t.ds,hasModel=t.alma.models.some(m=>/^deepseek[-.]/i.test(m))||r.models.length>0;
+ api.models=r.models;
  api.used=t.alma.usage.reduce((n,m)=>n+m.tokens,0);
  if(valid&&r.state==='ok'){
   api.cash=profile?Math.min(api.cash,r.cents):Math.min(api.budget,r.cents);
-  notes.ds='账户余额已核对 · 受项目预算限制';
+  notes.ds='人民币余额已核对 · 受项目预算限制'+(r.balances?.some(b=>b.currency==='USD')?' · 美元单列不换算':'');
  }else if(valid&&r.state==='noKey'&&!strict&&profile&&hasModel&&api.enabled){
   notes.ds='仅按项目预算试算，账户余额未知';
  }else{
   api.enabled=false;api.cash=0;notes.ds=!valid?'数据已过期':labels[r.state]||'无法核实';
  }
- for(const id of R.all(s))if(!R.ids.includes(id)){
-  if(strict)s.pools[id].enabled=false;
+ for(const id of R.all(s))if(!R.ids.includes(id)&&!Object.hasOwn(subs,id)){
+  if(strict||!/^extra[123]$/.test(id))s.pools[id].enabled=false;
   notes[id]=strict?'未核验 · 严格模式停用':s.pools[id].enabled?'未核验 · 仅按自定义模拟上限规划':'未核验 · 已手动停用';
  }
  for(const id of R.ids)if(!s.pools[id].enabled&&notes[id].includes('余 '))notes[id]+=' · 已手动停用';
+ for(const [id,name] of [['ollama','Ollama'],['lmstudio','LM Studio']]){
+  const models=t[id]?.models||t.localModels?.[id==='ollama'?'ollama':'lms'];
+  if(valid&&models?.length){
+   grant(id,{kind:'local',name,models,enabled:true,used:0},[75,75,78]);
+   notes[id]='已读取本机模型目录 · 不计云端费用';
+  }
+ }
  s.telemetry=t;s.resourceNotes=notes;s.preset='custom';
  return {s,source:'本机采集 · 仅作规划，消耗与费用为预测'};
 }
