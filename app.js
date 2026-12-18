@@ -1,5 +1,5 @@
 'use strict';
-const R=Router, $=id=>document.getElementById(id), KEY='routelab.offline.v2';
+const R=Router, $=id=>document.getElementById(id), KEY='routelab.preferences.v3';
 const fmt=n=>Number(n).toLocaleString('en-US'), yuan=n=>'¥'+(n/100).toFixed(2);
 const esc=t=>String(t).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const paths={
@@ -29,9 +29,11 @@ const icon=name=>`<svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke
 paths.extra=paths.code;
 const logo=id=>{if(!paths[id])id='extra';return `<span class="logo ${id}">${icon(id)}</span>`;
 };
-const detected=globalThis.ROUTELAB_AGENTS;
-const almaView=globalThis.ROUTELAB_ALMA;
-const key=KEY+(detected?'.local':'');
+// A saved preference has no space for a task, quota reading, or execution history.
+// Do not read legacy keys: v2 persisted the entire session, including user text.
+const boot=JSON.parse($('routelab-state')?.textContent||'{}');
+const detected=boot.ROUTELAB_AGENTS??globalThis.ROUTELAB_AGENTS;
+const almaView=boot.ROUTELAB_ALMA??globalThis.ROUTELAB_ALMA;
 const label=id=>esc(R.name(s,id));
 function fresh(){
  if(almaView)return R.copy(almaView.state);
@@ -40,20 +42,66 @@ function fresh(){
  if(detected)R.fit(state,detected);
  return state;
 }
-let s=fresh(),logs=[],undo=null,current,timer,durable=true,ticker=null;
-try{
- const data=almaView?null:JSON.parse(localStorage.getItem(key));
- if(data?.state&&data.version===2){
-   const saved=data.state;
-   if(saved.parts.length>R.cap||R.all(saved).length>6||!R.all(saved).every(id=>/^(codex|agy|ds|extra[123])$/.test(id)))throw Error('bad data');
-   R.plan(saved);s=saved;logs=data.logs||[];
-   if(detected&&JSON.stringify(s.inventory)!==JSON.stringify(detected))R.fit(s,detected);
+function preferences(state){
+ const {mode,auto,locked,prefer,tokens,abilities}=state;
+ const models=R.all(state).map(id=>{
+   const {kind,name,enabled,rate,budget}=state.pools[id];
+   return {id,kind,name,enabled,rate,budget,scores:abilities[id]};
+ });
+ return {version:3,mode,auto,locked,prefer,tokens,models};
+}
+function readPreferences(raw){
+ if(!raw||raw.length>8192)return null;
+ const d=JSON.parse(raw);
+ const keys=(obj,allowed)=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&Object.keys(obj).every(k=>allowed.includes(k));
+ const integer=(n,min,max)=>Number.isInteger(n)&&n>=min&&n<=max;
+ const roles=(list,test)=>Array.isArray(list)&&list.length===R.roles.length&&list.every(test);
+ if(!keys(d,['version','mode','auto','locked','prefer','tokens','models'])||d.version!==3||
+    typeof d.mode!=='string'||!Object.hasOwn(R.policies,d.mode)||typeof d.auto!=='boolean'||
+    !roles(d.locked,x=>typeof x==='boolean')||!roles(d.tokens,x=>integer(x,1,1e6))||
+    !Array.isArray(d.models)||d.models.length<3||d.models.length>6)return null;
+ const state=fresh(),seen=new Set();
+ for(const model of d.models){
+   if(!keys(model,['id','kind','name','enabled','rate','budget','scores']))return null;
+   const {id,kind,name,enabled,rate,budget,scores}=model;
+   if(typeof id!=='string'||seen.has(id)||typeof enabled!=='boolean'||!roles(scores,x=>integer(x,0,100)))return null;
+   seen.add(id);
+   if(R.ids.includes(id)){
+     if(name!==undefined||kind!==state.pools[id].kind)return null;
+   }else{
+     if(!/^extra[123]$/.test(id)||typeof name!=='string'||/[\r\n\x60]/.test(name))return null;
+     const tmp=R.addModel(state,name,kind);
+     if(id!==tmp){state.pools[id]=state.pools[tmp];delete state.pools[tmp];delete state.abilities[tmp]}
+   }
+   const p=state.pools[id];
+   if(kind==='api'){
+     if(!integer(budget,1,1e7)||!Number.isFinite(rate)||rate<.01||rate>10000)return null;
+     Object.assign(p,{rate,budget,cash:Math.min(budget,p.cash)});
+   }else if(rate!==undefined||budget!==undefined)return null;
+   p.enabled=enabled;state.abilities[id]=scores;
  }
-}catch{durable=false}
+ if(!R.ids.every(k=>seen.has(k))||!roles(d.prefer,id=>seen.has(id)))return null;
+ return Object.assign(state,{mode:d.mode,auto:d.auto,locked:d.locked,prefer:d.prefer,tokens:d.tokens});
+}
+let s=fresh(),logs=[],undo=null,current,timer,ticker=null;
+if(!almaView&&!detected){
+ try{s=readPreferences(localStorage.getItem(KEY))||s}catch{/* Invalid preferences never block the demo. */}
+}
 function persist(){
- if(almaView)return;
- try{localStorage.setItem(key,JSON.stringify({version:2,state:s,logs}));durable=true}catch{durable=false}
- if(!durable) document.querySelector('footer').textContent='仅本次页面有效 · 所有数据均为模拟值，不会调用模型或产生费用';
+ if(almaView||detected)return;
+ try{localStorage.setItem(KEY,JSON.stringify(preferences(s)))}
+ catch{document.querySelector('footer').textContent='仅本次页面有效 · 所有数据均为模拟值，不会调用模型或产生费用'}
+}
+function mark(id,source){
+ (s.sources??={})[id]=source;
+ if(s.telemetry)(s.resourceNotes??={})[id]=source;
+}
+function markManual(id){
+ mark(id,'已手动覆写');
+ s.preset='custom';
+}
+function measured(id){
+ return s.telemetry&&R.ids.includes(id)&&!s.sources?.[id];
 }
 function toast(text){
  $('toast').textContent=text;$('toast').classList.add('show');
@@ -77,7 +125,7 @@ function build(){
 function cards(){
  $('pools').innerHTML=R.all(s).map(id=>`<article class="card ${R.ids.includes(id)?id:'extra'}" id="card-${id}">
   <div class="between">
-    <div class="poolName">${logo(id)}<div><b>${label(id)}</b><small>${desc[id]||(R.api(s,id)?'自定义 API':'自定义订阅')}</small></div></div>
+    <div class="poolName">${logo(id)}<div><b>${label(id)}</b><small id="source-${id}">${desc[id]||(R.api(s,id)?'自定义 API':'自定义订阅')}</small></div></div>
     <div class="cap"><span id="tag-${id}" class="tag"></span><button class="iconBtn" data-config="${id}" title="${label(id)} 资源设置与启用开关" aria-label="${label(id)} 资源设置与启用开关">${icon('settings')}</button></div>
   </div>
   <div class="metric"><b class="big" id="amount-${id}"></b><span>${R.api(s,id)?'剩余预算':'短期额度剩余'}</span><button class="edit" data-config="${id}" aria-label="编辑 ${label(id)} 额度">编辑 ${icon('edit')}</button></div>
@@ -148,7 +196,9 @@ function render(){
       `<span>${duration(p.minutes)}后重置</span><span>周余 ${p.week}%${p.monthly?` · 月余 ${p.month}% (${duration(p.monthMinutes)})`:""}</span>`;
    $('used-'+id).textContent=fmt(p.used);
    $('unit-'+id).textContent='模拟累计';
-   if(s.telemetry&&R.ids.includes(id)){
+   const source=s.sources?.[id];
+   $('source-'+id).textContent=source||(measured(id)?(s.telemetry[id].state==='ok'?'采集快照':'未核验'):(desc[id]||(ds?'自定义 API':'自定义订阅')));
+   if(measured(id)){
      const t=s.telemetry;
      $('unit-'+id).textContent=id==='ds'?'本月 · Alma':'账户累计';
      if(id==='agy'||(id==='ds'&&!t.alma.usage.length)||(id==='codex'&&t.codex.lifetimeTokens===null))$('used-'+id).textContent='未知';
@@ -173,13 +223,13 @@ function render(){
  $('newModel').disabled=R.all(s).length>=6;
  $('addTask').disabled=rows.length>=R.cap;
  $('local').textContent=detected?'本机匹配 · '+detected.length+' 个命令':'按本机 Agent 匹配';
- if(almaView?.state?.telemetry)document.querySelector('.offline').lastChild.textContent=s.telemetry?'本机快照 · 试算':'已切换模拟';
+ if(almaView?.state?.telemetry)document.querySelector('.offline').lastChild.textContent=R.ids.some(measured)?'本机快照 · 试算':'已切换模拟';
  const notices=[];
- if(s.telemetry)notices.push('采集结果　'+R.ids.map(id=>R.name(s,id)+' '+s.resourceNotes[id]).join('　/　'));
+ if(s.telemetry)notices.push('资源来源　'+R.all(s).map(id=>R.name(s,id)+' '+(s.resourceNotes[id]||'未核验 · 模拟上限')).join('　/　'));
  const ds=s.pools.ds;
  if(ds.enabled&&!ds.cash)notices.push('DeepSeek 预算已用尽，已从可用候选中移除。补充预算后会重新参与。');
  else if(ds.enabled&&ds.fast)notices.push('DeepSeek 模拟消耗过快，优先使用可用订阅。');
- else if(ds.enabled&&!s.telemetry&&ds.cash<=ds.budget*.2&&rows.some(t=>t.level==='easy'))notices.push('DeepSeek 预算偏低。可负担的简单任务仍优先使用低价 API。');
+ else if(ds.enabled&&!measured('ds')&&ds.cash<=ds.budget*.2&&rows.some(t=>t.level==='easy'))notices.push('DeepSeek 预算偏低。可负担的简单任务仍优先使用低价 API。');
  if(review)notices.push(review+' 项能力分低于目标，建议人工复核。');
  if(paused)notices.push(paused+' 项暂停，点击行末详情查看限制。');
  $('alert').textContent=notices.join(' ');$('alert').hidden=!notices.length;
@@ -220,7 +270,7 @@ function render(){
  persist();
 }
 function renderHistory(){
- $('history').innerHTML=logs.length?logs.map(l=>`<details><summary>${esc(l.head)}</summary>${l.lines.map(line=>`<p>${esc(line)}</p>`).join('')}</details>`).join(''):'<p class="empty">点击「模拟执行一轮」，查看每个子任务的实际分配和模拟扣减。</p>';
+ $('history').innerHTML=logs.length?logs.map(l=>`<details><summary>${esc(l.head)}</summary>${l.lines.map(line=>`<p>${esc(line)}</p>`).join('')}</details>`).join(''):'<p class="empty">点击「模拟执行一轮」，查看每个子任务的模拟分配和预计扣减。</p>';
 }
 function update(message){
  undo=null;render();if(message)toast(message);
@@ -229,7 +279,6 @@ function execute(){
  if(current.paused===s.parts.length||dirty())return;
  stopClock();const prev=R.copy(s);
  undo={prev,logs:[...logs]};
- delete s.telemetry;
  const result=R.run(s);
  const label=R.presets[prev.preset]?.[0]||'自定义环境';
  const when=new Date().toLocaleTimeString('zh-CN',{hour12:false});
@@ -237,6 +286,7 @@ function execute(){
  for(const id of R.all(s)){
    const a=result.allocation[id],p=prev.pools[id],v=s.pools[id];
    if(!a.tokens)continue;
+   mark(id,'模拟扣减');
    const diff=R.api(s,id)?`预算 ${yuan(p.cash)} → ${yuan(v.cash)}`:`短期 ${p.left}% → ${v.left}% · 周余量 ${p.week}% → ${v.week}%${p.monthly?` · 月余量 ${p.month}% → ${v.month}%`:""}`;
    lines.push(`${R.name(s,id)}　+${fmt(a.tokens)} Token　${diff}`);
  }
@@ -260,10 +310,15 @@ function modal(title,body,callback,button='保存设置'){
  };
  $('modal').showModal();$('modal').scrollTop=0;
 }
-function field(key,title,value,min,max,step=1){
+function field(key,title,value,min,max,step='any'){
  return `<label class="field">${title}<input required type="number" name="${key}" value="${value}" min="${min}" max="${max}" step="${step}"></label>`;
 }
 const toggle=(key,label,value)=>`<label class="switchbar">${label}<input class="switch" name="${key}" type="checkbox" ${value?'checked':''}></label>`;
+function numeric(form,key,min,max,scale=1){
+ const raw=form.get(key),n=Number(raw);
+ if(raw===null||!String(raw).trim()||!Number.isFinite(n)||n<min||n>max)throw Error('请输入有效数值，范围 '+min+'–'+max);
+ return Math.round(n*scale);
+}
 function configure(id){
  const p=s.pools[id],api=R.api(s,id);
  let form=toggle('enabled','将 '+label(id)+' 加入可用模型',p.enabled);
@@ -271,7 +326,7 @@ function configure(id){
   ${field('budget','本月项目预算（元）',(p.budget/100).toFixed(2),.01,100000,.01)}
   ${field('cash','剩余预算（元）',(p.cash/100).toFixed(2),0,100000,.01)}
   ${field('rate','每百万 Token（元）',p.rate,.01,10000,.01)}
-  ${field('used','累计消耗 Token',p.used,0,1e12)}
+  ${field('used','累计消耗 Token',p.used,0,1e14)}
   </div>${toggle('fast','模拟 API 消耗过快',p.fast)}
   <p class="hint">按综合单价模拟，每个子任务的费用向上取整到分。消耗过快时优先使用订阅。仅预算偏低时，仍为可负担的简单任务保留 API。</p>`:
   `<div class="pair">
@@ -284,31 +339,37 @@ function configure(id){
   ${field('month','月额度剩余（%）',p.month,0,100)}
   ${field('monthMinutes','月重置倒计时（分钟）',p.monthMinutes,1,43200)}
   </div>
-  ${field('used','累计消耗 Token',p.used,0,1e12)}
+  ${field('used','累计消耗 Token',p.used,0,1e14)}
   <p class="hint">短期剩余 ≤ 10% 或周剩余 ≤ 5% 时暂停分配。设置短期 18 分钟后重置、短期和周余量都在 50% 以上，可观察临期优先。</p>`;
  if(!R.ids.includes(id))form+='<button type="button" class="textbtn danger" id="removeModel">移除此模型</button>';
- form+='<p id="err" role="alert" style="color:#b3470a"></p>';
+ form+='<p id="err" role="alert" class="err"></p>';
  modal(R.name(s,id)+' · 资源设置',form,f=>{
-    const get=k=>Number(f.get(k));
-    if(api&&get('cash')>get('budget')){$('err').textContent='剩余预算不能超过本月总预算。';return false}
-    const values={enabled:f.has('enabled'),used:get('used')};
-    if(api)Object.assign(values,{budget:Math.round(get('budget')*100),cash:Math.round(get('cash')*100),rate:get('rate'),fast:f.has('fast')});
-    else {values.monthly=f.has('monthly');for(const k of ['left','minutes','week','weekMinutes','month','monthMinutes'])values[k]=get(k)}
-    delete s.telemetry;Object.assign(p,values);s.preset='custom';update('已更新 '+R.name(s,id)+' 的可用资源');
+    const values={enabled:f.has('enabled'),used:numeric(f,'used',0,1e14)};
+    if(api){
+      const budget=numeric(f,'budget',.01,1e5,100),cash=numeric(f,'cash',0,1e5,100);
+      if(cash>budget)throw Error('剩余预算不能超过本月总预算。');
+      Object.assign(values,{budget,cash,rate:numeric(f,'rate',.01,10000,100)/100,fast:f.has('fast')});
+    }else{
+      values.monthly=f.has('monthly');
+      for(const k of ['left','week','month'])values[k]=numeric(f,k,0,100);
+      for(const [k,max] of [['minutes',300],['weekMinutes',10080],['monthMinutes',43200]])values[k]=numeric(f,k,1,max);
+    }
+    Object.assign(p,values);markManual(id);update('已更新 '+R.name(s,id)+' 的可用资源');
  });
  if($('removeModel'))$('removeModel').onclick=()=>{
-   try{R.removeModel(s,id);$('modal').close();cards();update('已移除自定义模型')}catch(err){$('err').textContent=err.message}
+   try{R.removeModel(s,id);delete s.sources?.[id];delete s.resourceNotes?.[id];$('modal').close();cards();update('已移除自定义模型')}catch(err){$('err').textContent=err.message}
  };
 }
 function ability(r){
  modal(R.roles[r]+' · 角色偏好',`
-   ${field('tokens','常规任务默认 Token',s.tokens[r],1000,200000,1000)}
+   ${field('tokens','常规任务默认 Token',s.tokens[r],1,1e6)}
    <h3>模型能力分</h3>
    <p>按你对此角色的判断打分，范围 0–100。分数越高表示越适合，0 分直接排除该模型。</p>
    <div class="pair">${R.all(s).sort((a,b)=>s.abilities[b][r]-s.abilities[a][r]).map(id=>field(id,label(id),s.abilities[id][r],0,100)).join('')}</div>
    <p class="hint">能力分是演示假设，可自由更改。锁定首选仍受额度、启用状态和 0 分限制。</p>`,f=>{
-   s.tokens[r]=Number(f.get('tokens'));
-   for(const id of R.all(s))s.abilities[id][r]=Number(f.get(id));
+   const scores=R.all(s).map(id=>numeric(f,id,0,100));
+   s.tokens[r]=numeric(f,'tokens',1,1e6);
+   R.all(s).forEach((id,i)=>s.abilities[id][r]=scores[i]);
    update('已更新任务量和能力分');
  });
 }
@@ -388,7 +449,7 @@ function help(){
  <p>目标分依次为 70、80、90。简单任务在达标后优先省订阅，复杂任务更看重能力，常规任务更看重首选。点击角色名称可修改能力分。锁定或关闭自动调度后严格按首选，不可用即暂停。</p>
  <h3>本地重算</h3><p>选场景重置三种预设资源的模拟余量与累计 Token。保留启用状态、自定模型、能力分、单价和偏好。切换策略可调整费用权重。短期余量 ≤ 10% 或周、月余量 ≤ 5% 时保护对应订阅。余量充足且临近重置时优先使用。</p>
  <p>只有模拟执行会扣量，执行后立即显示下一轮建议。自动推进每 3 秒走一个选定步长，弹窗期间暂停。每项 API 成本向上取整到分。助手只需提供拆分。</p>
- <p class="hint">所有数据与能力分均为模拟假设。点击本机匹配可查看如何识别已安装的 Agent。</p>`);
+ <p class="hint">资源卡标明数据来源，能力分与单次扣减均为模拟假设。点击本机匹配可查看如何识别已安装的 Agent。</p>`);
 }
 function analyze(text,level){
  try{R.setProject(s,text,level);s.origin='本地规则';$('brief').value=s.brief;update()}
@@ -396,7 +457,9 @@ function analyze(text,level){
 }
 function stopClock(){clearInterval(ticker);ticker=null}
 function advance(){
- delete s.telemetry;const resets=R.advance(s,Number($('step').value));update(resets.length?resets.join('、')+' 已重置':'');
+ const resets=R.advance(s,Number($('step').value));
+ for(const id of R.all(s))if(!R.api(s,id))mark(id,'模拟时间');
+ update(resets.length?resets.join('、')+' 已重置':'');
 }
 $('close').onclick=$('cancel').onclick=()=>$('modal').close();
 $('modal').addEventListener('click',e=>{if(e.target===$('modal'))$('modal').close()});
@@ -404,7 +467,7 @@ $('help').onclick=help;
 $('project').onclick=()=>modal('项目名称',`<label class="field">名称<input name="title" type="text" value="${esc(s.title)}" maxlength="32" required pattern=".*\\S.*"></label>`,f=>{
  s.title=f.get('title').trim()||'全栈开发项目';render();
 });
-$('reset').onclick=()=>modal('恢复初始演示', '<p>将恢复默认角色、资源和策略，清空本地模拟记录。此操作无法撤销。</p>',()=>{
+$('reset').onclick=()=>modal('恢复初始演示', '<p>将恢复默认角色、资源和策略，清空本页模拟记录。此操作无法撤销。</p>',()=>{
  stopClock();s=fresh();$('brief').value=s.brief;cards();logs=[];renderHistory();update('已恢复默认设置');
 },'确认重置');
 $('run').onclick=execute;
@@ -412,7 +475,7 @@ $('undo').onclick=()=>{
  if(!undo)return;
  s=undo.prev;logs=undo.logs;renderHistory();update('已撤销上一轮模拟扣减');
 };
-$('clear').onclick=()=>modal('清空执行记录','<p>仅清空当前浏览器中的模拟记录，保留当前额度和角色设置。清空后无法撤销上一轮。</p>',()=>{
+$('clear').onclick=()=>modal('清空模拟记录','<p>仅清空本页的模拟记录，保留当前额度和角色设置。清空后无法撤销上一轮。</p>',()=>{
  logs=[];renderHistory();update('记录已清空');
 },'清空记录');
 $('template').onchange=e=>{
@@ -433,13 +496,13 @@ $('pools').oninput=e=>{
  if(e.target.type!=='range')return;
  const id=e.target.id.slice(6);
  s.pools[id][R.api(s,id)?'cash':'left']=Number(e.target.value);
- delete s.telemetry;s.preset='custom';update();
+ markManual(id);update();
 };
 document.addEventListener('click',e=>{
  const b=e.target.closest('button');
  if(!b)return;
  const d=b.dataset;
- if(d.scene){delete s.telemetry;R.applyPreset(s,d.scene);update('已载入「'+R.presets[d.scene][0]+'」的模拟额度和 Token 基线')}
+ if(d.scene){R.applyPreset(s,d.scene);for(const id of R.ids)mark(id,'模拟场景');update('已载入「'+R.presets[d.scene][0]+'」的模拟额度和 Token 基线')}
  if(d.mode){s.mode=d.mode;update()}
  if(d.config)configure(d.config);
  if(d.task!==undefined)editTask(Number(d.task));
@@ -469,11 +532,13 @@ $('newModel').onclick=()=>modal('添加自定义模型',`
  <label class="field">模型名称<input required type="text" maxlength="24" name="title" placeholder="例如 Claude Code"></label>
  <label class="field">资源类型<select name="kind"><option value="api">按量 API</option><option value="subscription">订阅</option></select></label>
  <p>添加后可在资源卡设置模拟额度，在角色旁调整各项能力分。初始分均为 85。</p>`,f=>{
-  R.addModel(s,f.get('title'),f.get('kind'));cards();update('已添加模型，可修改能力分和余量');
+  const name=f.get('title');
+  if(/[\r\n\x60]/.test(name))throw Error('名称不支持换行或反引号');
+  const id=R.addModel(s,name,f.get('kind'));mark(id,'未核验 · 模拟上限');cards();update('已添加模型，可修改能力分和余量');
  },'添加模型');
 $('local').onclick=()=>{
  if(!detected){
-   modal('按本机 Agent 匹配',`<p>单文件演示页无法自行读取电脑上的命令。在本项目目录双击 <b>本机匹配.cmd</b>，或使用 Node.js 执行 <b>node cli.cjs --desktop</b> 并打开生成的「本机调度台.html」。</p><p>只检查已知命令是否存在，不启动 Agent，不读密钥。将按检测结果和角色能力分自动填入首选。DeepSeek API 需在资源卡手动启用。</p>`);
+   modal('按本机 Agent 匹配',`<p>单文件演示页无法自行读取电脑上的命令。在本项目目录双击 <b>本机匹配.cmd</b>，或使用 Node.js 执行 <b>node cli.cjs --desktop</b> 并打开生成的「本机调度台.html」。</p><p>本机匹配会启动官方 CLI 的只读探针，可能联网读取模型和额度。配置 DeepSeek API 环境变量后也会检查余额。</p>`);
    return;
  }
  modal('按本机 Agent 匹配',`<p>检测到 ${detected.map(k=>esc(R.catalog[k].name)).join('、')||'0 个已知命令'}。这只能说明命令存在。登录、真实额度和具体模型仍需自行确认。</p>
@@ -490,7 +555,9 @@ $('compare').onclick=()=>{
  <p class="hint">只比较预估分配。能力达标不能证明实际任务通过。订阅 Token 按两路或多路合计，费用只包含按量 API。</p>`);
 };
 $('export').onclick=()=>{
- const url=URL.createObjectURL(new Blob([JSON.stringify(R.profile(s),null,2)],{type:'application/json'}));
+ const data=R.profile(s);
+ for(const pool of Object.values(data.pools))pool.used=0;
+ const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
  const a=document.createElement('a');a.href=url;a.download='routelab.profile.json';a.click();
  setTimeout(()=>URL.revokeObjectURL(url),10000);toast('已导出资源与分工设置，不包含任务、密钥或执行记录');
 };

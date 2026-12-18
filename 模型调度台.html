@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-eV/9vV5iLi54W41HQdV6JJZfkcE6fJP1J6Mi3+adlc4=' 'sha256-f8LvYclwbl3wdVCpe7E0Kz4cuU4Qx1YTa1q3B/n9QY0='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>RouteLab · 模型调度台</title>
 <style>
 *{box-sizing:border-box}
@@ -20,7 +20,7 @@ button:disabled{opacity:.42;cursor:default}button:focus-visible,select:focus-vis
 svg{width:17px;height:17px;flex:none;vertical-align:middle}
 .wrap{max-width:1218px;width:92%;margin:auto}
 header{background:white;border-bottom:1px solid var(--line)}
-.bar,.brand,.right,.row,.actions,.runbar,.between,.segments,.switchbar,.template,.scenes,.cap,.poolName,.controls,.pref,.choice,.resourceMeta,.summary .group,.pair,.task,.pill,.tag,.metric{display:flex;align-items:center}
+.bar,.brand,.right,.row,.actions,.runbar,.between,.segments,.switchbar,.template,.scenes,.cap,.poolName,.pref,.choice,.resourceMeta,.summary .group,.pair,.task,.pill,.tag,.metric{display:flex;align-items:center}
 .bar{height:65px;gap:18px}
 .brand{font-weight:730;font-size:20px;letter-spacing:-.6px;gap:10px}
 #mark{background:var(--indigo);color:white;border-radius:10px;display:grid;place-items:center;width:33px;height:33px}
@@ -28,14 +28,14 @@ header{background:white;border-bottom:1px solid var(--line)}
 .divider{width:1px;height:19px;background:var(--line);flex:none}
 .right{margin-left:auto;gap:22px}
 .plain{font-size:13px;color:#515f76;font-weight:500}
-.plain:hover:not(:disabled),.link:hover{color:var(--indigo)}
+.plain:hover:not(:disabled){color:var(--indigo)}
 #project{max-width:240px}
 #project span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #project svg{width:14px}
 .offline{font-size:12px;color:#45605a;display:flex;align-items:center;gap:7px}
 .offline i{width:7px;height:7px;background:#26a782;border-radius:50%;box-shadow:0 0 0 3px #e8f7f2}
 .between{justify-content:space-between;gap:14px}
-.titlebar{margin:28px 0 23px}
+.titlebar{margin:20px 0 16px}
 .subtitle{font-size:13px;color:var(--muted);margin-top:5px}
 .runbar{gap:15px}.segments{gap:3px;background:#e9edf5;padding:4px;border-radius:10px}
 .segments button{font-size:13px;padding:6px 15px;color:#59657b;border-radius:7px}
@@ -45,43 +45,43 @@ header{background:white;border-bottom:1px solid var(--line)}
 .primary{background:var(--indigo);color:white;box-shadow:0 2px 4px #343dc91c}
 .primary:not(:disabled):hover{background:#3848c9}
 .secondary{border:1px solid var(--line);background:white;color:#515c72}.secondary:hover,.iconBtn:hover{background:#f4f5fa}
-.scenes{gap:8px;flex-wrap:wrap;margin:0 0 15px}
+.scenes{gap:7px;flex-wrap:wrap;margin:0 0 12px}
 .scenes h2{font-weight:600;font-size:13px;color:#536076;margin-right:5px;display:flex;align-items:center;gap:6px}
-.scenes button{padding:5px 13px;border-radius:20px;border:1px solid #dbe1eb;color:#526078;font-size:12.5px;background:white}
+.scenes button{padding:5px 10px;border-radius:20px;border:1px solid #dbe1eb;color:#526078;font-size:12.5px;background:white}
 .scenes button[aria-pressed=true],.scenes button:hover{border-color:#b8c2ff;background:#e9edff;color:#3547c6}
 .scenes button[aria-pressed=true]{font-weight:600}
 .scenes button svg{width:14px;height:14px}
 .resources{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:17px}
 .card,.panel,dialog{background:white;border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 2px 5px #1b315006,0 1px 2px #1b315004}
-.card{padding:18px 20px 16px;min-width:0}
+.card{padding:15px 20px 13px;min-width:0}
 .codex{--color:#525ce5;--tint:#edeeff;--tone:#424bc7}
 .agy{--color:#159b88;--tint:#e3f6f0;--tone:#087864}
 .ds{--color:#307fed;--tint:#e8f2ff;--tone:#225fc0}
 .stop{--color:#8793a6;--tint:#eef1f5;--tone:#59667c}
 .card.off{background:#fafbfd;--color:#9ea9be;--tint:#edf0f4;--tone:#717d90}
 .poolName{gap:10px;min-width:0}.poolName b{display:block;font-size:16px;line-height:1.28;letter-spacing:-.2px}.poolName small{display:block;color:var(--muted);font-size:11.5px;margin-top:1px}
-.logo,.roleIcon{width:37px;height:37px;flex:none;display:inline-grid;place-items:center;color:var(--color);background:var(--tint);border-radius:11px}
+.logo{width:37px;height:37px;flex:none;display:inline-grid;place-items:center;color:var(--color);background:var(--tint);border-radius:11px}
 .logo svg{width:25px;height:25px}
 .cap{gap:7px;margin-left:auto}
 .iconBtn{width:29px;height:29px;color:#728097;border-radius:7px}
 .iconBtn:hover{color:var(--indigo)}
 .tag{font-size:11.5px;color:#136b56;background:#e9f7f1;border-radius:6px;padding:3px 8px;font-weight:500;white-space:nowrap;gap:5px}
 .tag.warn,.tag.empty{color:#a5550c;background:#fff2df}.tag.off{background:#eef1f5;color:#606a7c}.tag.expire{background:#efecff;color:#6445be}
-.metric{margin:15px 0 3px;gap:9px;align-items:baseline;white-space:nowrap}
+.metric{margin:12px 0 3px;gap:9px;align-items:baseline;white-space:nowrap;flex-wrap:wrap}
 .big{font-size:30px;letter-spacing:-.8px;line-height:1.1;font-weight:650}.big em{font-size:21px;font-style:normal;letter-spacing:0;margin:0 1px}
 .metric>span{font-size:12px;color:var(--muted)}
 .metric .edit{margin-left:auto;font-size:12px;color:var(--tone);gap:3px}
-.edit svg,.link svg{width:14px;height:14px}
+.edit svg{width:14px;height:14px}
 input[type=range]{margin:0;appearance:none;width:100%;height:23px;display:block;background:transparent;cursor:pointer;--amount:0%}
 input[type=range]::-webkit-slider-runnable-track{height:7px;border-radius:10px;background:linear-gradient(to right,var(--color) var(--amount),#edf0f5 var(--amount))}
 input[type=range]::-webkit-slider-thumb{appearance:none;width:15px;height:15px;background:var(--color);border:2px solid white;box-shadow:0 0 0 1px var(--color),0 1px 4px #153b6b30;border-radius:50%;margin-top:-4px}
 input[type=range]::-moz-range-track{height:7px;border-radius:10px;background:linear-gradient(to right,var(--color) var(--amount),#edf0f5 var(--amount))}
 input[type=range]::-moz-range-thumb{width:12px;height:12px;border:2px solid white;box-shadow:0 0 0 1px var(--color);background:var(--color);border-radius:50%}
 .resourceMeta{color:var(--muted);font-size:12px;justify-content:space-between;margin:3px 0 12px;gap:4px}
-.usage{border-top:1px solid #edf0f4;padding-top:11px;color:var(--muted);font-size:12px;display:flex;align-items:center;gap:6px}
+.usage{flex-wrap:wrap;border-top:1px solid #edf0f4;padding-top:11px;color:var(--muted);font-size:12px;display:flex;align-items:center;gap:6px}
 .usage b{font-size:14px;color:var(--ink);margin-left:auto}
 .panel{margin-top:19px;overflow:hidden}
-.panelHead{padding:18px 22px}
+.panelHead{padding:14px 22px}
 .row{gap:10px}.actions{gap:16px}
 .pill{gap:5px;border-radius:7px;font-size:12px;padding:3px 8px;color:#5464c3;background:var(--wash);font-weight:500}
 .pill.warn{color:#a5540a;background:#fff2e3}
@@ -95,26 +95,23 @@ select,input:not([type=checkbox],[type=range]){background:white;border:1px solid
 select{appearance:none;background:white url("data:image/svg+xml,%3Csvg width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23637188' stroke-width='2' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 10px center;padding-right:30px;color:#28344a}
 select:hover{border-color:#a4b2ce}
 .template select{padding-block:6px;max-width:166px}
-.rolegrid{display:grid;grid-template-columns:1.02fr 1.25fr .36fr 1.26fr 1.65fr 36px;align-items:center;column-gap:12px;padding:15px 22px;border-top:1px solid #e9edf4}
-.labels{background:#f8f9fc;color:var(--muted);padding-block:9px;font-size:12px}
+.labels{background:#f8f9fc;color:var(--muted);font-size:12px}
 .task{gap:10px;min-width:0;justify-content:flex-start;text-align:left}
-.task b{font-weight:600;display:flex;align-items:center;gap:4px}
+.task b{font-weight:600}
 .task:hover b{color:var(--indigo)}
 .task small{display:block;color:var(--muted);font-size:11.5px}
 .task b svg{width:12px;height:12px;color:#a0abbb}
-.roleIcon{width:34px;height:34px;background:#f0f3f8;color:#506380;border-radius:9px}
-.roleIcon svg{width:19px;height:19px}
+
 .pref{gap:6px;min-width:0}.pref select{flex:1;width:100%;padding-block:7px;font-size:13.5px}
 .iconBtn[aria-pressed=true]{color:var(--indigo);background:var(--wash)}
 .arrow{display:flex;color:#a9b3c4;justify-content:center}
 .arrow svg{width:23px;height:21px}
-.arrow.swapped,.swapped .choice{color:var(--indigo)}
+.arrow.swapped{color:var(--indigo)}
 .choice{gap:8px;font-size:14px;font-weight:600;flex-wrap:wrap}
-.choice .logo{width:29px;height:29px;border-radius:8px}.choice svg{width:19px;height:19px}
-.reason{display:flex;gap:7px;color:#59667b;font-size:12.5px;align-items:center}
-.reason b,.mobileLabel{font-size:11px;white-space:nowrap;padding:2px 6px;background:var(--wash);color:#4553d0;border-radius:5px;font-weight:550}
+.choice .logo{border-radius:8px}
+.reason{display:flex;flex-wrap:wrap;gap:4px;overflow-wrap:anywhere;color:#59667b;font-size:12.5px;align-items:center}
+.reason b{font-size:11px;white-space:nowrap;padding:2px 6px;background:var(--wash);color:#4553d0;border-radius:5px;font-weight:550}
 .reason b.halt{color:#a4530c;background:#fff1dd}
-.mobileLabel{display:none}
 .summary{background:#f9faff;border-top:1px solid #e5e9f3;padding:14px 22px;font-size:13px;color:#59667b}
 .summary .group{gap:20px}.summary strong{color:var(--ink);font-weight:600;margin-left:5px}.summary .row{gap:7px}.summary .row svg{color:var(--indigo)}
 .history h2 small{margin-left:4px;font-size:13px;color:var(--muted)}
@@ -146,18 +143,18 @@ dialog::backdrop{background:#18244362;backdrop-filter:blur(3px)}
 .candidate p{font-size:12px!important}
 [hidden]{display:none!important}
 @media(max-width:1100px){
-.wrap{width:94%}.card{padding:16px 14px 13px}.resources{gap:11px}.rolegrid{grid-template-columns:1fr 1.25fr 28px 1fr 1.43fr 28px;column-gap:8px;padding-inline:16px}.roleIcon{display:none}.poolName{gap:7px}.tag{padding-inline:6px}.cap{gap:3px}.panelHead,.summary{padding-inline:16px}.choice{gap:6px}.choice .logo{width:25px;height:25px}.reason{flex-wrap:wrap;gap:3px}.scenes{gap:6px}.scenes button{padding:5px 10px}.resourceMeta{font-size:11.5px}.metric{gap:5px}.task b svg{display:none}
+.wrap{width:94%}.card{padding:16px 14px 13px}.resources{gap:11px}.poolName{gap:7px}.tag{padding-inline:6px}.cap{gap:3px}.panelHead,.summary{padding-inline:16px}.choice{gap:6px}.reason{gap:3px}.scenes{gap:6px}.resourceMeta{font-size:11.5px}.metric{gap:5px}
 }
 @media(max-width:890px){
-.wrap{width:92%}.resources{grid-template-columns:1fr}.titlebar{flex-wrap:wrap;margin:22px 0 15px}.runbar{justify-content:space-between;width:100%}.card{padding:16px 18px}.metric{margin:12px 0 4px}.resourceMeta{font-size:12.5px;margin-bottom:10px}.usage{padding-top:9px}.right{gap:13px}.bar{gap:11px}#project{max-width:155px}.rolegrid{grid-template-columns:1fr 38px 1fr 32px;row-gap:10px}.labels{display:none}.task{grid-column:1/4}.task span:last-child{display:flex;gap:10px;align-items:center}.roleIcon{display:inline-grid;width:29px;height:29px}.task b svg{display:inline}.rolegrid>.iconBtn{grid-column:4;grid-row:1}.pref{grid-column:1;grid-row:2}.arrow{grid-column:2;grid-row:2}.choice{grid-column:3/5;grid-row:2}.reason{grid-column:1/5;grid-row:3;gap:7px}.panelHead,.summary{flex-wrap:wrap}.summary .group{gap:13px;flex-wrap:wrap}.panelHead{gap:10px}.actions{gap:10px}.usage{font-size:13px}.rolegrid:not(.labels){padding:16px}.mobileLabel{display:inline;color:var(--muted);background:none;padding:0}.poolName b{font-size:17px}.scenes{gap:8px}
+.wrap{width:92%}.resources{grid-template-columns:1fr}.titlebar{flex-wrap:wrap;margin:22px 0 15px}.runbar{justify-content:space-between;width:100%}.card{padding:16px 18px}.metric{margin:12px 0 4px}.resourceMeta{font-size:12.5px;margin-bottom:10px}.usage{padding-top:9px}.right{gap:13px}.bar{gap:11px}#project{max-width:155px}.panelHead,.summary{flex-wrap:wrap}.summary .group{gap:13px;flex-wrap:wrap}.panelHead{gap:10px}.actions{gap:10px}.usage{font-size:13px}.poolName b{font-size:17px}.scenes{gap:8px}
 }
 @media(max-width:620px){
-header .bar{height:auto;flex-wrap:wrap;padding:13px 0;gap:10px}.bar>.divider{display:none}.brand{font-size:17px;gap:6px}#project{order:3;flex-basis:100%;justify-content:flex-start;max-width:100%;font-size:12px}.right .plain{font-size:12px;gap:3px}.right{gap:11px}.right .plain svg{display:none}.offline{font-size:11px}.runbar{gap:9px;flex-wrap:wrap}.segments{padding:3px;gap:0;flex:auto;justify-content:space-around}.segments button{padding:7px;font-size:12px}.primary,.secondary{padding:9px 12px;font-size:13px}h1{font-size:24px}.titlebar{margin-top:19px}.subtitle{font-size:12px}.scenes h2{flex-basis:100%}.scenes button{font-size:12px}.scenes{gap:6px}.rolegrid{grid-template-columns:minmax(0,1.18fr) 21px minmax(0,.78fr) 25px;column-gap:4px}.pref{gap:3px}.pref select{font-size:12px;padding:8px 20px 8px 6px;background-position:right 5px center}.choice{font-size:12.5px;gap:4px}.actions,.template,.switchbar{font-size:12px;gap:7px}.actions{flex-wrap:wrap}.template select{padding-left:8px;max-width:139px}.mobileLabel{display:none}.summary .group{font-size:12px;gap:7px}.summary strong{margin-left:2px}.panelHead .actions{justify-content:space-between;width:100%}.history .panelHead .actions{width:auto}.history .plain{font-size:12px}.summary{gap:8px}.history h2{font-size:15px}.history .panelHead{gap:6px}.dlgHead,.dlgFoot,#body{padding:14px 16px}.card{padding:14px 15px}.rolegrid:not(.labels){padding:14px 12px}
+header .bar{height:auto;flex-wrap:wrap;padding:13px 0;gap:10px}.bar>.divider{display:none}.brand{font-size:17px;gap:6px}#project{order:3;flex-basis:100%;justify-content:flex-start;max-width:100%;font-size:12px}.right .plain{font-size:12px;gap:3px}.right{gap:11px}.right .plain svg{display:none}.offline{font-size:11px}.runbar{gap:9px;flex-wrap:wrap}.segments{padding:3px;gap:0;flex:auto;justify-content:space-around}.segments button{padding:7px;font-size:12px}.primary,.secondary{padding:9px 12px;font-size:13px}h1{font-size:24px}.titlebar{margin-top:19px}.subtitle{font-size:12px}.scenes h2{flex-basis:100%}.scenes button{font-size:12px}.scenes{gap:6px}.pref{gap:3px}.pref select{font-size:12px;padding:8px 20px 8px 6px;background-position:right 5px center}.choice{font-size:12.5px;gap:4px}.actions,.template,.switchbar{font-size:12px;gap:7px}.actions{flex-wrap:wrap}.template select{padding-left:8px;max-width:139px}.summary .group{font-size:12px;gap:7px}.summary strong{margin-left:2px}.panelHead .actions{justify-content:space-between;width:100%}.history .panelHead .actions{width:auto}.history .plain{font-size:12px}.summary{gap:8px}.history h2{font-size:15px}.history .panelHead{gap:6px}.dlgHead,.dlgFoot,#body{padding:14px 16px}.card{padding:14px 15px}
 }
-@media(max-width:420px){.runbar .primary{width:100%}.choice .logo{display:none}.rolegrid{grid-template-columns:minmax(0,1.35fr) 22px minmax(0,.7fr) 24px}.actions>.divider{display:none}.task span:last-child{gap:6px}.history .panelHead .actions{width:100%}.template select{max-width:125px}}
+@media(max-width:420px){.runbar .primary{width:100%}.actions>.divider{display:none}.history .panelHead .actions{width:100%}.template select{max-width:125px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 .intake{margin:0 0 16px;padding:15px 20px}
-.projectHead,.briefLine,.exampleLine,.examples,.timebar,.timebar .row,.defaults .roleDefault,.addline,.taskTools{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.projectHead,.briefLine,.exampleLine,.examples,.timebar,.timebar .row,.defaults .roleDefault,.addline{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .briefLine{margin:10px 0 8px;align-items:stretch}
 textarea{font:inherit;line-height:1.45;color:var(--ink);border:1px solid #dce2ec;resize:vertical;min-width:0;max-width:100%;border-radius:8px;padding:9px 11px;background:#fcfdff}
 textarea:focus-visible{outline:2px solid #8393fc;outline-offset:1px}
@@ -178,7 +175,6 @@ textarea:focus-visible{outline:2px solid #8393fc;outline-offset:1px}
 #body .textbtn{color:var(--indigo);font-weight:600;font-size:13px;margin:5px 0}
 #body .danger{color:#a53e39}
 #body .err{color:#ad360a}
-#body .taskTools{margin:12px 0;justify-content:space-between}
 #body .pair label{min-width:0}
 #body .pair select{width:100%}
 dialog{overflow-wrap:anywhere}
@@ -189,14 +185,13 @@ dialog{overflow-wrap:anywhere}
 .roleDefault>button{font-size:13px;color:#45536a}
 .roleDefault>button svg{height:14px;width:14px}
 .roleDefault>button:hover{color:var(--indigo)}
-.rolegrid{grid-template-columns:minmax(140px,1.6fr) 104px 122px 1fr 30px 1.08fr minmax(156px,1.55fr) 28px;gap:10px;padding-block:12px}
+.rolegrid{display:grid;align-items:center;padding:12px 22px;border-top:1px solid #e9edf4;grid-template-columns:minmax(140px,1.6fr) 104px 122px 1fr 30px 1.08fr minmax(156px,1.55fr) 28px;gap:10px}
 .rolegrid select{width:100%;font-size:12.5px;padding-inline:8px 21px;background-position:right 5px center}
 .rolegrid .task{text-align:left;white-space:normal;overflow-wrap:anywhere;align-items:flex-start}
 .rolegrid .task>span{min-width:0;display:block}
 .rolegrid .task b{font-size:13.5px;display:block;line-height:1.5}
 .rolegrid .task b svg{display:inline-block;margin-left:4px}
 .rolegrid .task small{display:block;margin-top:3px}
-.reason{flex-wrap:wrap;gap:4px;overflow-wrap:anywhere}
 .selectLevel.easy{background-color:#effaf6;color:#107660;border-color:#c9e9de}
 .selectLevel.hard{background-color:#fff5e8;color:#9c5112;border-color:#f7dfc3}
 .position{color:#475773;font-size:13px;overflow-wrap:anywhere}
@@ -213,12 +208,6 @@ dialog{overflow-wrap:anywhere}
 .resourceMeta{flex-wrap:wrap}
 .history summary,.history p{overflow-wrap:anywhere}
 .inlineCaption{display:none}
-.titlebar{margin:20px 0 16px}
-.scenes{margin-bottom:12px;gap:7px}
-.scenes button{padding:5px 10px}
-.card{padding-block:15px 13px}
-.metric{margin-top:12px}
-.panelHead{padding-block:14px}
 @media(max-width:1140px){
   .rolegrid{grid-template-columns:minmax(120px,1.4fr) 93px 110px minmax(85px,1fr) 20px minmax(100px,1fr) minmax(130px,1.4fr) 24px;gap:6px;padding-inline:12px}
   .choice .logo{display:none}.rolegrid .choice{font-size:13px}
@@ -250,7 +239,6 @@ dialog{overflow-wrap:anywhere}
   .defaults{padding:11px 14px}
   .panelHead .row{flex-wrap:wrap}
   .addline{padding:10px 14px}
-  .task span:last-child{display:block}
   #body .pair{gap:10px}
   .resources{gap:9px}.rolegrid .choice{gap:0}
   .runbar{flex-wrap:wrap}.segments{max-width:100%}
@@ -309,13 +297,14 @@ dialog{overflow-wrap:anywhere}
     <div class="summary between" id="summary"></div>
   </section>
   <section class="panel history" aria-labelledby="historyTitle">
-    <div class="panelHead between"><h2 id="historyTitle">执行记录 <small id="historyCount"></small></h2><div class="actions"><button id="undo" class="plain">撤销上一轮</button><button id="clear" class="plain">清空记录</button></div></div>
+    <div class="panelHead between"><h2 id="historyTitle">模拟记录 <small id="historyCount"></small></h2><div class="actions"><button id="undo" class="plain">撤销上一轮</button><button id="clear" class="plain">清空记录</button></div></div>
     <div id="history"></div>
   </section>
-  <footer>所有额度、能力分与费用均为模拟值 · 设置保存在当前浏览器 · 不调用模型，不产生真实费用</footer>
+  <footer>所有额度、能力分与费用均为模拟值 · 仅保存资源偏好，任务和记录仅在本页有效 · 不调用模型，不产生真实费用</footer>
 </main>
 <dialog id="modal"><form id="editor"><div class="between dlgHead"><h2 id="dialogTitle"></h2><button type="button" aria-label="关闭" id="close" class="iconBtn">×</button></div><div id="body"></div><div class="dlgFoot"><button type="button" class="secondary" id="cancel">取消</button><button class="primary" id="save">保存设置</button></div></form></dialog>
 <div id="toast" role="status"></div>
+<script id="routelab-state" type="application/json">{}</script>
 <script>
 /* Pure deterministic simulator. No network, clocks or storage in this file. */
 (function (root) {
@@ -746,7 +735,7 @@ dialog{overflow-wrap:anywhere}
 </script>
 <script>
 'use strict';
-const R=Router, $=id=>document.getElementById(id), KEY='routelab.offline.v2';
+const R=Router, $=id=>document.getElementById(id), KEY='routelab.preferences.v3';
 const fmt=n=>Number(n).toLocaleString('en-US'), yuan=n=>'¥'+(n/100).toFixed(2);
 const esc=t=>String(t).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const paths={
@@ -776,9 +765,11 @@ const icon=name=>`<svg aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke
 paths.extra=paths.code;
 const logo=id=>{if(!paths[id])id='extra';return `<span class="logo ${id}">${icon(id)}</span>`;
 };
-const detected=globalThis.ROUTELAB_AGENTS;
-const almaView=globalThis.ROUTELAB_ALMA;
-const key=KEY+(detected?'.local':'');
+// A saved preference has no space for a task, quota reading, or execution history.
+// Do not read legacy keys: v2 persisted the entire session, including user text.
+const boot=JSON.parse($('routelab-state')?.textContent||'{}');
+const detected=boot.ROUTELAB_AGENTS??globalThis.ROUTELAB_AGENTS;
+const almaView=boot.ROUTELAB_ALMA??globalThis.ROUTELAB_ALMA;
 const label=id=>esc(R.name(s,id));
 function fresh(){
  if(almaView)return R.copy(almaView.state);
@@ -787,20 +778,66 @@ function fresh(){
  if(detected)R.fit(state,detected);
  return state;
 }
-let s=fresh(),logs=[],undo=null,current,timer,durable=true,ticker=null;
-try{
- const data=almaView?null:JSON.parse(localStorage.getItem(key));
- if(data?.state&&data.version===2){
-   const saved=data.state;
-   if(saved.parts.length>R.cap||R.all(saved).length>6||!R.all(saved).every(id=>/^(codex|agy|ds|extra[123])$/.test(id)))throw Error('bad data');
-   R.plan(saved);s=saved;logs=data.logs||[];
-   if(detected&&JSON.stringify(s.inventory)!==JSON.stringify(detected))R.fit(s,detected);
+function preferences(state){
+ const {mode,auto,locked,prefer,tokens,abilities}=state;
+ const models=R.all(state).map(id=>{
+   const {kind,name,enabled,rate,budget}=state.pools[id];
+   return {id,kind,name,enabled,rate,budget,scores:abilities[id]};
+ });
+ return {version:3,mode,auto,locked,prefer,tokens,models};
+}
+function readPreferences(raw){
+ if(!raw||raw.length>8192)return null;
+ const d=JSON.parse(raw);
+ const keys=(obj,allowed)=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&Object.keys(obj).every(k=>allowed.includes(k));
+ const integer=(n,min,max)=>Number.isInteger(n)&&n>=min&&n<=max;
+ const roles=(list,test)=>Array.isArray(list)&&list.length===R.roles.length&&list.every(test);
+ if(!keys(d,['version','mode','auto','locked','prefer','tokens','models'])||d.version!==3||
+    typeof d.mode!=='string'||!Object.hasOwn(R.policies,d.mode)||typeof d.auto!=='boolean'||
+    !roles(d.locked,x=>typeof x==='boolean')||!roles(d.tokens,x=>integer(x,1,1e6))||
+    !Array.isArray(d.models)||d.models.length<3||d.models.length>6)return null;
+ const state=fresh(),seen=new Set();
+ for(const model of d.models){
+   if(!keys(model,['id','kind','name','enabled','rate','budget','scores']))return null;
+   const {id,kind,name,enabled,rate,budget,scores}=model;
+   if(typeof id!=='string'||seen.has(id)||typeof enabled!=='boolean'||!roles(scores,x=>integer(x,0,100)))return null;
+   seen.add(id);
+   if(R.ids.includes(id)){
+     if(name!==undefined||kind!==state.pools[id].kind)return null;
+   }else{
+     if(!/^extra[123]$/.test(id)||typeof name!=='string'||/[\r\n\x60]/.test(name))return null;
+     const tmp=R.addModel(state,name,kind);
+     if(id!==tmp){state.pools[id]=state.pools[tmp];delete state.pools[tmp];delete state.abilities[tmp]}
+   }
+   const p=state.pools[id];
+   if(kind==='api'){
+     if(!integer(budget,1,1e7)||!Number.isFinite(rate)||rate<.01||rate>10000)return null;
+     Object.assign(p,{rate,budget,cash:Math.min(budget,p.cash)});
+   }else if(rate!==undefined||budget!==undefined)return null;
+   p.enabled=enabled;state.abilities[id]=scores;
  }
-}catch{durable=false}
+ if(!R.ids.every(k=>seen.has(k))||!roles(d.prefer,id=>seen.has(id)))return null;
+ return Object.assign(state,{mode:d.mode,auto:d.auto,locked:d.locked,prefer:d.prefer,tokens:d.tokens});
+}
+let s=fresh(),logs=[],undo=null,current,timer,ticker=null;
+if(!almaView&&!detected){
+ try{s=readPreferences(localStorage.getItem(KEY))||s}catch{/* Invalid preferences never block the demo. */}
+}
 function persist(){
- if(almaView)return;
- try{localStorage.setItem(key,JSON.stringify({version:2,state:s,logs}));durable=true}catch{durable=false}
- if(!durable) document.querySelector('footer').textContent='仅本次页面有效 · 所有数据均为模拟值，不会调用模型或产生费用';
+ if(almaView||detected)return;
+ try{localStorage.setItem(KEY,JSON.stringify(preferences(s)))}
+ catch{document.querySelector('footer').textContent='仅本次页面有效 · 所有数据均为模拟值，不会调用模型或产生费用'}
+}
+function mark(id,source){
+ (s.sources??={})[id]=source;
+ if(s.telemetry)(s.resourceNotes??={})[id]=source;
+}
+function markManual(id){
+ mark(id,'已手动覆写');
+ s.preset='custom';
+}
+function measured(id){
+ return s.telemetry&&R.ids.includes(id)&&!s.sources?.[id];
 }
 function toast(text){
  $('toast').textContent=text;$('toast').classList.add('show');
@@ -824,7 +861,7 @@ function build(){
 function cards(){
  $('pools').innerHTML=R.all(s).map(id=>`<article class="card ${R.ids.includes(id)?id:'extra'}" id="card-${id}">
   <div class="between">
-    <div class="poolName">${logo(id)}<div><b>${label(id)}</b><small>${desc[id]||(R.api(s,id)?'自定义 API':'自定义订阅')}</small></div></div>
+    <div class="poolName">${logo(id)}<div><b>${label(id)}</b><small id="source-${id}">${desc[id]||(R.api(s,id)?'自定义 API':'自定义订阅')}</small></div></div>
     <div class="cap"><span id="tag-${id}" class="tag"></span><button class="iconBtn" data-config="${id}" title="${label(id)} 资源设置与启用开关" aria-label="${label(id)} 资源设置与启用开关">${icon('settings')}</button></div>
   </div>
   <div class="metric"><b class="big" id="amount-${id}"></b><span>${R.api(s,id)?'剩余预算':'短期额度剩余'}</span><button class="edit" data-config="${id}" aria-label="编辑 ${label(id)} 额度">编辑 ${icon('edit')}</button></div>
@@ -895,7 +932,9 @@ function render(){
       `<span>${duration(p.minutes)}后重置</span><span>周余 ${p.week}%${p.monthly?` · 月余 ${p.month}% (${duration(p.monthMinutes)})`:""}</span>`;
    $('used-'+id).textContent=fmt(p.used);
    $('unit-'+id).textContent='模拟累计';
-   if(s.telemetry&&R.ids.includes(id)){
+   const source=s.sources?.[id];
+   $('source-'+id).textContent=source||(measured(id)?(s.telemetry[id].state==='ok'?'采集快照':'未核验'):(desc[id]||(ds?'自定义 API':'自定义订阅')));
+   if(measured(id)){
      const t=s.telemetry;
      $('unit-'+id).textContent=id==='ds'?'本月 · Alma':'账户累计';
      if(id==='agy'||(id==='ds'&&!t.alma.usage.length)||(id==='codex'&&t.codex.lifetimeTokens===null))$('used-'+id).textContent='未知';
@@ -920,13 +959,13 @@ function render(){
  $('newModel').disabled=R.all(s).length>=6;
  $('addTask').disabled=rows.length>=R.cap;
  $('local').textContent=detected?'本机匹配 · '+detected.length+' 个命令':'按本机 Agent 匹配';
- if(almaView?.state?.telemetry)document.querySelector('.offline').lastChild.textContent=s.telemetry?'本机快照 · 试算':'已切换模拟';
+ if(almaView?.state?.telemetry)document.querySelector('.offline').lastChild.textContent=R.ids.some(measured)?'本机快照 · 试算':'已切换模拟';
  const notices=[];
- if(s.telemetry)notices.push('采集结果　'+R.ids.map(id=>R.name(s,id)+' '+s.resourceNotes[id]).join('　/　'));
+ if(s.telemetry)notices.push('资源来源　'+R.all(s).map(id=>R.name(s,id)+' '+(s.resourceNotes[id]||'未核验 · 模拟上限')).join('　/　'));
  const ds=s.pools.ds;
  if(ds.enabled&&!ds.cash)notices.push('DeepSeek 预算已用尽，已从可用候选中移除。补充预算后会重新参与。');
  else if(ds.enabled&&ds.fast)notices.push('DeepSeek 模拟消耗过快，优先使用可用订阅。');
- else if(ds.enabled&&!s.telemetry&&ds.cash<=ds.budget*.2&&rows.some(t=>t.level==='easy'))notices.push('DeepSeek 预算偏低。可负担的简单任务仍优先使用低价 API。');
+ else if(ds.enabled&&!measured('ds')&&ds.cash<=ds.budget*.2&&rows.some(t=>t.level==='easy'))notices.push('DeepSeek 预算偏低。可负担的简单任务仍优先使用低价 API。');
  if(review)notices.push(review+' 项能力分低于目标，建议人工复核。');
  if(paused)notices.push(paused+' 项暂停，点击行末详情查看限制。');
  $('alert').textContent=notices.join(' ');$('alert').hidden=!notices.length;
@@ -967,7 +1006,7 @@ function render(){
  persist();
 }
 function renderHistory(){
- $('history').innerHTML=logs.length?logs.map(l=>`<details><summary>${esc(l.head)}</summary>${l.lines.map(line=>`<p>${esc(line)}</p>`).join('')}</details>`).join(''):'<p class="empty">点击「模拟执行一轮」，查看每个子任务的实际分配和模拟扣减。</p>';
+ $('history').innerHTML=logs.length?logs.map(l=>`<details><summary>${esc(l.head)}</summary>${l.lines.map(line=>`<p>${esc(line)}</p>`).join('')}</details>`).join(''):'<p class="empty">点击「模拟执行一轮」，查看每个子任务的模拟分配和预计扣减。</p>';
 }
 function update(message){
  undo=null;render();if(message)toast(message);
@@ -976,7 +1015,6 @@ function execute(){
  if(current.paused===s.parts.length||dirty())return;
  stopClock();const prev=R.copy(s);
  undo={prev,logs:[...logs]};
- delete s.telemetry;
  const result=R.run(s);
  const label=R.presets[prev.preset]?.[0]||'自定义环境';
  const when=new Date().toLocaleTimeString('zh-CN',{hour12:false});
@@ -984,6 +1022,7 @@ function execute(){
  for(const id of R.all(s)){
    const a=result.allocation[id],p=prev.pools[id],v=s.pools[id];
    if(!a.tokens)continue;
+   mark(id,'模拟扣减');
    const diff=R.api(s,id)?`预算 ${yuan(p.cash)} → ${yuan(v.cash)}`:`短期 ${p.left}% → ${v.left}% · 周余量 ${p.week}% → ${v.week}%${p.monthly?` · 月余量 ${p.month}% → ${v.month}%`:""}`;
    lines.push(`${R.name(s,id)}　+${fmt(a.tokens)} Token　${diff}`);
  }
@@ -1007,10 +1046,15 @@ function modal(title,body,callback,button='保存设置'){
  };
  $('modal').showModal();$('modal').scrollTop=0;
 }
-function field(key,title,value,min,max,step=1){
+function field(key,title,value,min,max,step='any'){
  return `<label class="field">${title}<input required type="number" name="${key}" value="${value}" min="${min}" max="${max}" step="${step}"></label>`;
 }
 const toggle=(key,label,value)=>`<label class="switchbar">${label}<input class="switch" name="${key}" type="checkbox" ${value?'checked':''}></label>`;
+function numeric(form,key,min,max,scale=1){
+ const raw=form.get(key),n=Number(raw);
+ if(raw===null||!String(raw).trim()||!Number.isFinite(n)||n<min||n>max)throw Error('请输入有效数值，范围 '+min+'–'+max);
+ return Math.round(n*scale);
+}
 function configure(id){
  const p=s.pools[id],api=R.api(s,id);
  let form=toggle('enabled','将 '+label(id)+' 加入可用模型',p.enabled);
@@ -1018,7 +1062,7 @@ function configure(id){
   ${field('budget','本月项目预算（元）',(p.budget/100).toFixed(2),.01,100000,.01)}
   ${field('cash','剩余预算（元）',(p.cash/100).toFixed(2),0,100000,.01)}
   ${field('rate','每百万 Token（元）',p.rate,.01,10000,.01)}
-  ${field('used','累计消耗 Token',p.used,0,1e12)}
+  ${field('used','累计消耗 Token',p.used,0,1e14)}
   </div>${toggle('fast','模拟 API 消耗过快',p.fast)}
   <p class="hint">按综合单价模拟，每个子任务的费用向上取整到分。消耗过快时优先使用订阅。仅预算偏低时，仍为可负担的简单任务保留 API。</p>`:
   `<div class="pair">
@@ -1031,31 +1075,37 @@ function configure(id){
   ${field('month','月额度剩余（%）',p.month,0,100)}
   ${field('monthMinutes','月重置倒计时（分钟）',p.monthMinutes,1,43200)}
   </div>
-  ${field('used','累计消耗 Token',p.used,0,1e12)}
+  ${field('used','累计消耗 Token',p.used,0,1e14)}
   <p class="hint">短期剩余 ≤ 10% 或周剩余 ≤ 5% 时暂停分配。设置短期 18 分钟后重置、短期和周余量都在 50% 以上，可观察临期优先。</p>`;
  if(!R.ids.includes(id))form+='<button type="button" class="textbtn danger" id="removeModel">移除此模型</button>';
- form+='<p id="err" role="alert" style="color:#b3470a"></p>';
+ form+='<p id="err" role="alert" class="err"></p>';
  modal(R.name(s,id)+' · 资源设置',form,f=>{
-    const get=k=>Number(f.get(k));
-    if(api&&get('cash')>get('budget')){$('err').textContent='剩余预算不能超过本月总预算。';return false}
-    const values={enabled:f.has('enabled'),used:get('used')};
-    if(api)Object.assign(values,{budget:Math.round(get('budget')*100),cash:Math.round(get('cash')*100),rate:get('rate'),fast:f.has('fast')});
-    else {values.monthly=f.has('monthly');for(const k of ['left','minutes','week','weekMinutes','month','monthMinutes'])values[k]=get(k)}
-    delete s.telemetry;Object.assign(p,values);s.preset='custom';update('已更新 '+R.name(s,id)+' 的可用资源');
+    const values={enabled:f.has('enabled'),used:numeric(f,'used',0,1e14)};
+    if(api){
+      const budget=numeric(f,'budget',.01,1e5,100),cash=numeric(f,'cash',0,1e5,100);
+      if(cash>budget)throw Error('剩余预算不能超过本月总预算。');
+      Object.assign(values,{budget,cash,rate:numeric(f,'rate',.01,10000,100)/100,fast:f.has('fast')});
+    }else{
+      values.monthly=f.has('monthly');
+      for(const k of ['left','week','month'])values[k]=numeric(f,k,0,100);
+      for(const [k,max] of [['minutes',300],['weekMinutes',10080],['monthMinutes',43200]])values[k]=numeric(f,k,1,max);
+    }
+    Object.assign(p,values);markManual(id);update('已更新 '+R.name(s,id)+' 的可用资源');
  });
  if($('removeModel'))$('removeModel').onclick=()=>{
-   try{R.removeModel(s,id);$('modal').close();cards();update('已移除自定义模型')}catch(err){$('err').textContent=err.message}
+   try{R.removeModel(s,id);delete s.sources?.[id];delete s.resourceNotes?.[id];$('modal').close();cards();update('已移除自定义模型')}catch(err){$('err').textContent=err.message}
  };
 }
 function ability(r){
  modal(R.roles[r]+' · 角色偏好',`
-   ${field('tokens','常规任务默认 Token',s.tokens[r],1000,200000,1000)}
+   ${field('tokens','常规任务默认 Token',s.tokens[r],1,1e6)}
    <h3>模型能力分</h3>
    <p>按你对此角色的判断打分，范围 0–100。分数越高表示越适合，0 分直接排除该模型。</p>
    <div class="pair">${R.all(s).sort((a,b)=>s.abilities[b][r]-s.abilities[a][r]).map(id=>field(id,label(id),s.abilities[id][r],0,100)).join('')}</div>
    <p class="hint">能力分是演示假设，可自由更改。锁定首选仍受额度、启用状态和 0 分限制。</p>`,f=>{
-   s.tokens[r]=Number(f.get('tokens'));
-   for(const id of R.all(s))s.abilities[id][r]=Number(f.get(id));
+   const scores=R.all(s).map(id=>numeric(f,id,0,100));
+   s.tokens[r]=numeric(f,'tokens',1,1e6);
+   R.all(s).forEach((id,i)=>s.abilities[id][r]=scores[i]);
    update('已更新任务量和能力分');
  });
 }
@@ -1135,7 +1185,7 @@ function help(){
  <p>目标分依次为 70、80、90。简单任务在达标后优先省订阅，复杂任务更看重能力，常规任务更看重首选。点击角色名称可修改能力分。锁定或关闭自动调度后严格按首选，不可用即暂停。</p>
  <h3>本地重算</h3><p>选场景重置三种预设资源的模拟余量与累计 Token。保留启用状态、自定模型、能力分、单价和偏好。切换策略可调整费用权重。短期余量 ≤ 10% 或周、月余量 ≤ 5% 时保护对应订阅。余量充足且临近重置时优先使用。</p>
  <p>只有模拟执行会扣量，执行后立即显示下一轮建议。自动推进每 3 秒走一个选定步长，弹窗期间暂停。每项 API 成本向上取整到分。助手只需提供拆分。</p>
- <p class="hint">所有数据与能力分均为模拟假设。点击本机匹配可查看如何识别已安装的 Agent。</p>`);
+ <p class="hint">资源卡标明数据来源，能力分与单次扣减均为模拟假设。点击本机匹配可查看如何识别已安装的 Agent。</p>`);
 }
 function analyze(text,level){
  try{R.setProject(s,text,level);s.origin='本地规则';$('brief').value=s.brief;update()}
@@ -1143,7 +1193,9 @@ function analyze(text,level){
 }
 function stopClock(){clearInterval(ticker);ticker=null}
 function advance(){
- delete s.telemetry;const resets=R.advance(s,Number($('step').value));update(resets.length?resets.join('、')+' 已重置':'');
+ const resets=R.advance(s,Number($('step').value));
+ for(const id of R.all(s))if(!R.api(s,id))mark(id,'模拟时间');
+ update(resets.length?resets.join('、')+' 已重置':'');
 }
 $('close').onclick=$('cancel').onclick=()=>$('modal').close();
 $('modal').addEventListener('click',e=>{if(e.target===$('modal'))$('modal').close()});
@@ -1151,7 +1203,7 @@ $('help').onclick=help;
 $('project').onclick=()=>modal('项目名称',`<label class="field">名称<input name="title" type="text" value="${esc(s.title)}" maxlength="32" required pattern=".*\\S.*"></label>`,f=>{
  s.title=f.get('title').trim()||'全栈开发项目';render();
 });
-$('reset').onclick=()=>modal('恢复初始演示', '<p>将恢复默认角色、资源和策略，清空本地模拟记录。此操作无法撤销。</p>',()=>{
+$('reset').onclick=()=>modal('恢复初始演示', '<p>将恢复默认角色、资源和策略，清空本页模拟记录。此操作无法撤销。</p>',()=>{
  stopClock();s=fresh();$('brief').value=s.brief;cards();logs=[];renderHistory();update('已恢复默认设置');
 },'确认重置');
 $('run').onclick=execute;
@@ -1159,7 +1211,7 @@ $('undo').onclick=()=>{
  if(!undo)return;
  s=undo.prev;logs=undo.logs;renderHistory();update('已撤销上一轮模拟扣减');
 };
-$('clear').onclick=()=>modal('清空执行记录','<p>仅清空当前浏览器中的模拟记录，保留当前额度和角色设置。清空后无法撤销上一轮。</p>',()=>{
+$('clear').onclick=()=>modal('清空模拟记录','<p>仅清空本页的模拟记录，保留当前额度和角色设置。清空后无法撤销上一轮。</p>',()=>{
  logs=[];renderHistory();update('记录已清空');
 },'清空记录');
 $('template').onchange=e=>{
@@ -1180,13 +1232,13 @@ $('pools').oninput=e=>{
  if(e.target.type!=='range')return;
  const id=e.target.id.slice(6);
  s.pools[id][R.api(s,id)?'cash':'left']=Number(e.target.value);
- delete s.telemetry;s.preset='custom';update();
+ markManual(id);update();
 };
 document.addEventListener('click',e=>{
  const b=e.target.closest('button');
  if(!b)return;
  const d=b.dataset;
- if(d.scene){delete s.telemetry;R.applyPreset(s,d.scene);update('已载入「'+R.presets[d.scene][0]+'」的模拟额度和 Token 基线')}
+ if(d.scene){R.applyPreset(s,d.scene);for(const id of R.ids)mark(id,'模拟场景');update('已载入「'+R.presets[d.scene][0]+'」的模拟额度和 Token 基线')}
  if(d.mode){s.mode=d.mode;update()}
  if(d.config)configure(d.config);
  if(d.task!==undefined)editTask(Number(d.task));
@@ -1216,11 +1268,13 @@ $('newModel').onclick=()=>modal('添加自定义模型',`
  <label class="field">模型名称<input required type="text" maxlength="24" name="title" placeholder="例如 Claude Code"></label>
  <label class="field">资源类型<select name="kind"><option value="api">按量 API</option><option value="subscription">订阅</option></select></label>
  <p>添加后可在资源卡设置模拟额度，在角色旁调整各项能力分。初始分均为 85。</p>`,f=>{
-  R.addModel(s,f.get('title'),f.get('kind'));cards();update('已添加模型，可修改能力分和余量');
+  const name=f.get('title');
+  if(/[\r\n\x60]/.test(name))throw Error('名称不支持换行或反引号');
+  const id=R.addModel(s,name,f.get('kind'));mark(id,'未核验 · 模拟上限');cards();update('已添加模型，可修改能力分和余量');
  },'添加模型');
 $('local').onclick=()=>{
  if(!detected){
-   modal('按本机 Agent 匹配',`<p>单文件演示页无法自行读取电脑上的命令。在本项目目录双击 <b>本机匹配.cmd</b>，或使用 Node.js 执行 <b>node cli.cjs --desktop</b> 并打开生成的「本机调度台.html」。</p><p>只检查已知命令是否存在，不启动 Agent，不读密钥。将按检测结果和角色能力分自动填入首选。DeepSeek API 需在资源卡手动启用。</p>`);
+   modal('按本机 Agent 匹配',`<p>单文件演示页无法自行读取电脑上的命令。在本项目目录双击 <b>本机匹配.cmd</b>，或使用 Node.js 执行 <b>node cli.cjs --desktop</b> 并打开生成的「本机调度台.html」。</p><p>本机匹配会启动官方 CLI 的只读探针，可能联网读取模型和额度。配置 DeepSeek API 环境变量后也会检查余额。</p>`);
    return;
  }
  modal('按本机 Agent 匹配',`<p>检测到 ${detected.map(k=>esc(R.catalog[k].name)).join('、')||'0 个已知命令'}。这只能说明命令存在。登录、真实额度和具体模型仍需自行确认。</p>
@@ -1237,7 +1291,9 @@ $('compare').onclick=()=>{
  <p class="hint">只比较预估分配。能力达标不能证明实际任务通过。订阅 Token 按两路或多路合计，费用只包含按量 API。</p>`);
 };
 $('export').onclick=()=>{
- const url=URL.createObjectURL(new Blob([JSON.stringify(R.profile(s),null,2)],{type:'application/json'}));
+ const data=R.profile(s);
+ for(const pool of Object.values(data.pools))pool.used=0;
+ const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
  const a=document.createElement('a');a.href=url;a.download='routelab.profile.json';a.click();
  setTimeout(()=>URL.revokeObjectURL(url),10000);toast('已导出资源与分工设置，不包含任务、密钥或执行记录');
 };

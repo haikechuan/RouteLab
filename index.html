@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>RouteLab · 模型调度台</title>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -52,13 +52,14 @@
     <div class="summary between" id="summary"></div>
   </section>
   <section class="panel history" aria-labelledby="historyTitle">
-    <div class="panelHead between"><h2 id="historyTitle">执行记录 <small id="historyCount"></small></h2><div class="actions"><button id="undo" class="plain">撤销上一轮</button><button id="clear" class="plain">清空记录</button></div></div>
+    <div class="panelHead between"><h2 id="historyTitle">模拟记录 <small id="historyCount"></small></h2><div class="actions"><button id="undo" class="plain">撤销上一轮</button><button id="clear" class="plain">清空记录</button></div></div>
     <div id="history"></div>
   </section>
-  <footer>所有额度、能力分与费用均为模拟值 · 设置保存在当前浏览器 · 不调用模型，不产生真实费用</footer>
+  <footer>所有额度、能力分与费用均为模拟值 · 仅保存资源偏好，任务和记录仅在本页有效 · 不调用模型，不产生真实费用</footer>
 </main>
 <dialog id="modal"><form id="editor"><div class="between dlgHead"><h2 id="dialogTitle"></h2><button type="button" aria-label="关闭" id="close" class="iconBtn">×</button></div><div id="body"></div><div class="dlgFoot"><button type="button" class="secondary" id="cancel">取消</button><button class="primary" id="save">保存设置</button></div></form></dialog>
 <div id="toast" role="status"></div>
+<script id="routelab-state" type="application/json">{}</script>
 <script src="router.js"></script>
 <script src="app.js"></script>
 </body>

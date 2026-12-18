@@ -4,6 +4,7 @@ const readline=require('node:readline');
 const {randomUUID}=require('node:crypto');
 const R=require('./router.js');
 const B=require('./bridge.cjs');
+const {version}=require('./package.json');
 const versions=['2025-11-25','2025-06-18','2025-03-26','2024-11-05'];
 const object=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false});
 const string=(maxLength,minLength=1)=>({type:'string',minLength,maxLength});
@@ -35,11 +36,12 @@ function session(opts={}){
    inputSchema:object({refresh:{type:'boolean'}})
  }]:tools;
  let initialized=false;
- function call(name,args){
+ function call(name,args,telemetry){
+  const current={...opts,telemetry};
   if(name==='routelab_status'){
    if(!fields(args??{},['refresh'])||(args?.refresh!==undefined&&typeof args.refresh!=='boolean'))throw Error('只能设置 refresh 布尔值。');
-   const {s}=B.resources(opts);
-   return {content:[{type:'text',text:JSON.stringify({...opts.telemetry,notes:s.resourceNotes})}]};
+   const {s}=B.resources(current);
+   return {content:[{type:'text',text:JSON.stringify({...telemetry,notes:s.resourceNotes})}]};
   }
   let data,planId;
   if(name==='routelab_plan'){
@@ -49,27 +51,28 @@ function session(opts={}){
         (t.after!==undefined&&(!Array.isArray(t.after)||new Set(t.after).size!==t.after.length)))||
       (args.question!==undefined&&(typeof args.question!=='string'||args.question.length>200)))throw Error('只接受任务、角色、难度、依据、依赖和待确认问题。');
    data=R.parseAdvice(JSON.stringify(args));
+   if([data.question,...data.parts.flatMap(t=>[t.text,t.advice])].some(x=>/(?:\b(?:sk-|ghp_|github_pat_)[a-z0-9_-]{12,}|[a-z]+:\/\/|[a-z]:[\\/]|\\\\|(?:^|\s)\.{0,2}\/\S|\b(?:powershell|cmd\.exe|bash|sh)\s+-?\/??[ce]\b)/i.test(x)))throw Error('请移除密钥、路径、URL 和命令，仅描述工作目标。');
    planId=randomUUID();
   }else{
    planId=args?.planId;
    if(!fields(args,['planId'])||!saved.has(planId))throw Error('没有此计划。请使用本进程返回的 planId。');
    data=saved.get(planId);
   }
-  const answer=B.advise(data,{...opts,planId});
+  const answer=B.advise(data,{...current,planId});
   if(!saved.has(planId)){
    if(!opts.preview){
    // Replanning only needs role, level, dependency and the token estimate derived from text.
    data.parts=R.describe({...R.init(),parts:data.parts}).map((t,i)=>({
     role:t.role,level:t.level,after:data.parts[i].after,text:'',tokens:t.n===500?500:null
    }));
-   data.question='';
+
    }
    saved.set(planId,data);
    if(saved.size>16)saved.delete(saved.keys().next().value);
   }
   return {content:[{type:'text',text:JSON.stringify({planId,...answer})}]};
  }
- return message=>{
+ return (message,telemetry=opts.telemetry)=>{
   if(!record(message)||message.jsonrpc!=='2.0'||typeof message.method!=='string')return error(null,-32600,'Invalid Request');
   const {id,method,params}=message;
   if(id===undefined)return;
@@ -80,7 +83,7 @@ function session(opts={}){
    if(initialized)return error(id,-32600,'Already initialized');
    initialized=true;
    return result(id,{protocolVersion:versions.includes(params.protocolVersion)?params.protocolVersion:versions[0],
-    capabilities:{tools:{}},serverInfo:{name:'routelab',version:'0.3.0'},
+    capabilities:{tools:{}},serverInfo:{name:'routelab',version},
     instructions:'用户要求分工时，由你分析难度并调用 routelab_plan。资源变化用 routelab_replan。只返回计划，禁止声称已调用或完成任务。'});
   }
   if(!initialized)return error(id,-32002,'Initialize first');
@@ -91,7 +94,7 @@ function session(opts={}){
   })});
   if(method!=='tools/call')return error(id,-32601,'Method not found');
   if(!advertised.some(t=>t.name===params?.name))return error(id,-32602,'Unknown tool');
-  try{return result(id,call(params.name,params.arguments))}
+  try{return result(id,call(params.name,params.arguments,telemetry))}
   catch(e){return result(id,{isError:true,content:[{type:'text',text:e.message}]})}
  };
 }
@@ -108,26 +111,26 @@ function main(args){
  else if(!options.live&&args[0]==='--demo'&&args.length===1)options.demo=true;
  else if(args.length){console.error('Usage: node mcp.cjs [--board] [--live | --verified-only] [--demo | --profile path]');process.exitCode=1;return}
  const dispatch=session(options);
- const collect=options.live?require('./telemetry.cjs').collector(async()=>{
-  const data=await require('./telemetry.cjs').scan();options.preview?.health(data);return data;
- }):null;
+ const collect=options.live?require('./telemetry.cjs').collector():null;
  if(collect)collect().catch(()=>{}); // Warm in background without delaying the MCP handshake.
  const input=readline.createInterface({input:process.stdin,crlfDelay:Infinity});
- input.on('line',async line=>{
-   let reply,request;
-   try{
-    if(line.length>65536)reply=error(null,-32600,'Request too large');
-    else{
-     request=JSON.parse(line);
-     if(collect&&request?.method==='tools/call'){
-       const refresh=request.params?.name==='routelab_status'&&request.params?.arguments?.refresh===true;
-       options.telemetry=await collect(refresh);
-     }
-     reply=dispatch(request);
-    }
-   }catch{reply=request?error(request.id??null,-32603,'Local collection failed'):error(null,-32700,'Parse error')}
-   if(reply)process.stdout.write(JSON.stringify(reply)+'\n');
- });
+ input.on('line',queue(dispatch,collect,reply=>process.stdout.write(JSON.stringify(reply)+'\n')));
+}
+function queue(dispatch,collect,send){
+ let tail=Promise.resolve();
+ async function handle(line){
+  let request;
+  if(Buffer.byteLength(line)>65536)return send(error(null,-32600,'Request too large'));
+  try{request=JSON.parse(line)}catch{return send(error(null,-32700,'Parse error'))}
+  try{
+   const tool=request?.method==='tools/call'?request.params:null;
+   const fresh=tool?.name==='routelab_status'&&tool.arguments?.refresh===true;
+   const telemetry=collect&&tool?await collect(fresh):undefined;
+   const reply=await dispatch(request,telemetry);
+   if(reply)send(reply);
+  }catch{send(error(request?.id??null,-32603,'Local request failed'))}
+ }
+ return line=>tail=tail.then(()=>handle(line)).catch(()=>console.error('RouteLab transport error'));
 }
 if(require.main===module)main(process.argv.slice(2));
-module.exports={session};
+module.exports={session,queue};
