@@ -6,9 +6,15 @@ const root=path.resolve(__dirname,'..');
 const args=[path.join(root,'mcp.cjs'),'--demo'];
 const sample={tasks:[{text:'改按钮文案',level:'简单',role:'前端开发',after:[]},{text:'库存并发控制',level:'复杂',role:'后端开发',after:[]}]};
 async function verify(label,invoke){
- const plan=JSON.parse((await invoke('routelab_plan',sample)).content[0].text);
+ const call=async(name,args)=>{
+  const r=await invoke(name,args);
+  const text=JSON.parse(r.content[0].text);
+  if(r.structuredContent!=null)assert.deepEqual(r.structuredContent,text);
+  return text;
+ };
+ const plan=await call('routelab_plan',sample);
  assert.deepEqual(plan.items.map(t=>t.assigned),['DeepSeek','Codex']);
- const again=JSON.parse((await invoke('routelab_replan',{planId:plan.planId})).content[0].text);
+ const again=await call('routelab_replan',{planId:plan.planId});
  assert.deepEqual(plan.items,again.items);assert.equal(again.executed,false);
  console.log(label,'OK · plan + replan',plan.items.map(t=>t.assigned));
 }
