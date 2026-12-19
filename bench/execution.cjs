@@ -65,6 +65,10 @@ async function main(){
  assert.equal(call('tools/list').tools.length,6);
  assert.equal(call('resources/list').resources.length,1);assert.equal(call('prompts/list').prompts.length,1);
  const invoke=(name,args)=>call('tools/call',{name,arguments:args});
+ const tooLong=invoke('routelab_plan',{tasks:[{text:'A'.repeat(501),role:'通用编码',level:'简单',after:[]}]});
+ assert(tooLong.isError);assert.match(tooLong.content[0].text,/第 1 项 text 超过 500/);
+ const privatePlan=invoke('routelab_plan',{tasks:[{text:'private',role:'通用编码',level:'简单',after:[],privacy:'local_only'}]});
+ assert.equal(privatePlan.structuredContent.paused,1);
  const plan=invoke('routelab_plan',{tasks:[{text:'write a function',role:'后端开发',level:'常规',after:[],format:'js'}]}).structuredContent;
  const ref={planId:plan.planId};
  assert.deepEqual(plan.candidates,['Codex','Antigravity']);
