@@ -28,6 +28,7 @@ function resources({profile,demo=false,found,telemetry,strict}={}){
 }
 function advise({parts,question=''},opts){
  const {s,source}=resources(opts);
+ opts?.runner?.prepare(s);
  s.parts=parts;
  const p=R.plan(s);
  const board=opts?.preview?.({...s,question},source,opts.planId);
@@ -36,7 +37,7 @@ function advise({parts,question=''},opts){
   ...(s.telemetry?{observedAt:s.telemetry.at,resources:s.resourceNotes}:{}),
   source,simulation:true,executed:false,project:R.levels[p.project],question,
   candidates:R.all(s).filter(k=>s.pools[k].enabled).map(k=>R.name(s,k)),
-  items:p.rows.map(t=>({task:t.index+1,role:R.roleNames(s)[t.role],routing:R.recommend(s,t),level:R.levels[t.level],
+  items:p.rows.map(t=>({task:t.index+1,role:R.roleNames(s)[t.role],routing:R.recommend(s,t,{automatic:!!opts?.runner}),level:R.levels[t.level],
    after:parts[t.index].after||[],initial:R.name(s,t.position),assigned:R.name(s,t.id),
    tokens:t.n,estimated:true,reason:t.reason,review:t.review})),
   paused:p.paused,review:p.review,apiCents:p.cash,unit:'CNY fen'
