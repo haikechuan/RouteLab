@@ -43,6 +43,8 @@ async function test(){
  data.resourceNotes={codex:'ok',agy:'ok',ds:'unknown'};
  const live=page(data);
  assert.equal(live.run('reorder([{after:[]},{after:[1]}],0,1)[0].after[0]'),2);
+ live.run("s.telemetry.codex.windows=[{reset:'2000-01-01T00:00:00Z'}];freshness()");
+ assert.match(live.element('freshness').textContent,/秒后过期/);
  live.run("s.telemetry.at='2000-01-01T00:00:00Z';freshness()");
  assert.match(live.element('freshness').textContent,/过期/);
  live.element('pools').oninput({target:{type:'range',id:'range-codex',value:'52'}});
@@ -57,6 +59,16 @@ async function test(){
  assert.equal(live.run('s.pools.codex.used'),113);assert.equal(pool.used,0);
  form.set('left','Infinity');live.element('editor').onsubmit({preventDefault(){},target:form});
  assert.equal(live.run('s.pools.codex.left'),43);
+ const ext=R.init();ext.roleIds=[...R.defaultRoles,'qa'];ext.roleLabels={qa:'回归检查'};
+ ext.prefer.push('agy');ext.tokens.push(1000);ext.locked.push(false);
+ for(const a of Object.values(ext.abilities))a.push(85);
+ const qa=page(ext);qa.element('brief').value='test';
+ qa.run('ask()');assert.match(qa.element('body').innerHTML,/回归检查/);
+ const reply=JSON.stringify({tasks:[{role:'回归检查',level:'常规',text:'test',after:[]}]});
+ qa.element('reply').value=reply;qa.element('reply').oninput();
+ assert.match(qa.element('preview').innerHTML,/回归检查/);
+ qa.element('editor').onsubmit({preventDefault(){},target:new Map([['reply',reply]])});
+ assert.equal(qa.run('s.parts[0].role'),3);
  const css=read('style.css');
  assert.doesNotMatch(css,/\.(?:roleIcon|mobileLabel|taskTools)\b/);
  assert.match(read('index.html'),/connect-src 'none'/);

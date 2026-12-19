@@ -70,6 +70,7 @@ async function main(){
  }}));
  assert.equal(a.state,'completed');assert.equal(a.tokens,120);assert.equal(probes,3);
  assert.deepEqual(a.receipts.map(x=>x.pool),['codex','agy']);
+ assert(a.receipts.every(x=>x.estimatedTokens===20000&&Number.isInteger(x.durationMs)&&x.durationMs>=0&&x.usage.total===60));
  assert.equal(a.decisions[1].changes[0].from,'codex');
  assert.throws(()=>open().begin(a.planId,data),/不可重复/);
  const b=await operators(open({limits:{switchAfterTokens:50}}));

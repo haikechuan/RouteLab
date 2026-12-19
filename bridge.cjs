@@ -26,8 +26,16 @@ function resources({profile,demo=false,found,telemetry,strict}={}){
  R.fit(s,found??discover());
  return {s,source:'本机命令检测，余量为模拟值'};
 }
-function advise({parts,question=''},opts){
- const {s,source}=resources(opts);
+function checkRoles(s,parts){
+ const ids=s.roleIds||R.defaultRoles;
+ for(const part of parts){
+  const id=ids[part.role];
+  if(!id||part.roleKey!==undefined&&part.roleKey!==id)throw Error('角色已删除或顺序已改变，请重新创建计划。');
+ }
+}
+function advise({parts,question=''},opts,loaded=resources(opts)){
+ const {s,source}=loaded;
+ checkRoles(s,parts);
  opts?.runner?.prepare(s);
  s.parts=parts;
  const p=R.plan(s);
@@ -43,4 +51,4 @@ function advise({parts,question=''},opts){
   paused:p.paused,review:p.review,apiCents:p.cash,unit:'CNY fen'
  };
 }
-module.exports={discover,resources,validate,advise};
+module.exports={discover,resources,validate,advise,checkRoles};

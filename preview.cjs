@@ -30,7 +30,7 @@ function create(output){
    if(typeof planId!=='string'||!/^[0-9a-f-]{36}$/.test(planId))return;
    const tasks=state.parts.map(t=>({text:t.text,privacy:t.privacy,role:R.roleNames(state)[t.role],level:R.levels[t.level],after:t.after}));
    const data=R.parseAdvice(JSON.stringify({tasks,question:state.question}),R.roleNames(state));
-   data.parts.forEach((p,index)=>{if(state.parts[index].tokens===500)p.tokens=500});
+   data.parts.forEach((p,index)=>{p.roleKey=(state.roleIds||R.defaultRoles)[p.role];if(state.parts[index].tokens===500)p.tokens=500});
    return {planId,data};
   }catch{return}
  };

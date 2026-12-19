@@ -119,7 +119,7 @@ function recommendation(row){
 function freshness(){
  const t=s.telemetry,n=$('freshness');
  n.hidden=!t;if(!t)return;
- const left=Math.ceil((Math.min(Date.parse(t.at)+60000,...[...t.codex.windows,...t.agy.windows].map(w=>Date.parse(w.reset)).filter(Number.isFinite))-Date.now())/1000);
+ const left=Math.ceil((Math.min(Date.parse(t.at)+60000,...[...t.codex.windows,...(t.agy.groupWindows||t.agy.windows)].map(w=>Date.parse(w.reset)).filter(ms=>ms>Date.parse(t.at)))-Date.now())/1000);
  n.textContent=english?(left>0?'Snapshot expires in '+left+'s':'Expired snapshot · refresh via host. Estimates only.'):(left>0?'采集快照 · '+left+' 秒后过期':'快照已过期 · 请用宿主刷新额度，当前结果仅供试算');
 }
 let english=false;
@@ -481,11 +481,11 @@ function ask(){
  if(!text)return toast('请先填写项目需求');
  modal('外部助手分析 · 可选',`
   <p>仅在需求含糊、存在隐含风险或复杂依赖时使用。检查下方内容，去掉敏感信息，再自行发给你选的助手。外部服务可能收费。</p>
-  <textarea id="prompt" rows="4" readonly aria-label="分析提示词">${esc(R.promptFor(text))}</textarea>
+  <textarea id="prompt" rows="4" readonly aria-label="分析提示词">${esc(R.promptFor(text,rolesFor()))}</textarea>
   <button type="button" id="copy" class="textbtn">复制分析提示词</button>
   <label class="field">粘贴助手返回的 JSON<textarea id="reply" name="reply" rows="5" required maxlength="8000" placeholder='{"tasks":[{"text":"修改文案","role":"前端开发","level":"简单","why":"仅改文字","after":[]}]}'></textarea></label>
   <div id="preview"></div><p class="hint">确认后会替换当前拆分。助手返回的模型名、预算和命令均不生效，之后的重算完全在本地完成。</p>`,f=>{
-   const data=R.parseAdvice(f.get('reply'));
+   const data=R.parseAdvice(f.get('reply'),rolesFor());
    Object.assign(s,data,{brief:text,projectLevel:'auto',origin:'外部助手'});
    update('已保存拆分建议，后续调度使用本地规则');
  },'确认采用拆分');
@@ -496,7 +496,7 @@ function ask(){
  $('save').disabled=true;
  $('reply').oninput=()=>{
   try{
-   const d=R.parseAdvice($('reply').value);
+   const d=R.parseAdvice($('reply').value,rolesFor());
    $('preview').innerHTML=d.parts.map((p,i)=>`<p class="advice">${i+1}. ${esc(p.text)} · ${esc(rolesFor()[p.role])} · ${R.levels[p.level]}${p.after.length?' · 依赖 '+p.after.join('、'):''}<br>${esc(p.advice)}</p>`).join('')+esc(d.question);
    $('save').disabled=false;
   }catch(err){$('save').disabled=true;$('preview').textContent=err.message}

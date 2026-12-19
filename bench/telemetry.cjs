@@ -48,6 +48,16 @@ assert.equal(R.run(s).cash,4);assert.equal(s.pools.ds.cash,0);
  assert.deepEqual(live.pools.agy.models,['gemini-fast']);
  assert.deepEqual(live.pools.agyPartner.models,['claude-pro']);
  assert.equal(live.pools.agyPartner.week,0);
+ for(const enabled of [true,false]){
+  const config=R.init();
+  config.pools.agy.enabled=enabled;
+  config.pools.agyPartner={...config.pools.agy,enabled:!enabled};
+  const checked=T.apply(config,host).s;
+  for(const [id,on] of [['agy',enabled],['agyPartner',!enabled]]){
+   assert.equal(checked.pools[id].enabled,on);
+   assert.equal(checked.resourceNotes[id].includes('已手动停用'),!on);
+  }
+ }
  assert.equal(live.pools.ollama.kind,'local');
  assert.equal(live.abilities.lmstudio.length,live.prefer.length);
  for(const plan of ['team','payg']){
