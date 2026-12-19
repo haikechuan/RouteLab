@@ -113,6 +113,10 @@ async function main(){
    assert.deepEqual(job.completed,[1]);
   },limits);
  }
+ await connect([],async({tools,tool})=>{
+  assert.equal(tools.length,3);
+  await assert.rejects(tool('execute',{}),/Unknown tool/);
+ });
  console.log('独立 MCP stdio 客户端 · 默认只读、可选宿主、双回执、资源、提示、重排、即时取消与两种预算限制通过。');
 }
 main().finally(()=>fs.rmSync(dir,{force:true,recursive:true}));
