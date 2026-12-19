@@ -65,7 +65,8 @@ function readCodex(file){
   const proc=spawn(entry.file,[...entry.args,'app-server','--stdio'],{cwd:os.homedir(),env:childEnv(),windowsHide:true,stdio:['pipe','pipe','ignore']});
   const results={};
   let settled=false;
-  const timer=setTimeout(()=>finish('timeout'),6500);
+  // Allow for slow quota reads without extending the worker time limit.
+  const timer=setTimeout(()=>finish('timeout'),14000);
   function finish(reason){
     if(settled)return;
     settled=true;clearTimeout(timer);
