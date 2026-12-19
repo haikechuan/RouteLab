@@ -69,6 +69,24 @@ async function agy(){
  assert.equal((await probe('1.5.22',true,0)).answer.state,'ok');
  assert.equal((await probe('2.1.0',false,0)).calls,0);
  assert.equal((await probe('1.5.13',false,1)).answer.state,'invalid');
+ let listing=false;
+ async function slowUsage(file,[arg],deadline){
+  if(arg==='--help')return {help:'  models   list\n  usage   stats'};
+  if(arg==='--version')return {out:'1.6.0'};
+  if(arg==='models'){
+   listing=true;
+   await new Promise(resolve=>setImmediate(resolve));
+   listing=false;
+   return {ok:true,out:'gemini-medium'};
+  }
+  assert.equal(arg,'usage');
+  assert(listing,'dedicated quota and model probes must overlap');
+  assert(deadline<=20000,'bounded wait');
+  return deadline>=10000?{ok:true,out:agyData}:{ok:false,error:'timeout'};
+ }
+ assert.equal((await T.readAgy('agy',slowUsage)).state,'ok');
+ const late=await T.readAgy('agy',(...args)=>args[1][0]==='usage'?{ok:false,error:'timeout'}:slowUsage(...args));
+ assert.equal(late.state,'timeout');assert.deepEqual(late.windows,[]);
 }
 async function cache(){
  let clock=now,calls=0,release;

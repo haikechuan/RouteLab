@@ -162,14 +162,19 @@ async function queryAgy(file,runCli){
  const [ver,help]=await Promise.all([runCli(file,['--version']),runCli(file,['--help'])]);
  info.version=ver.out.match(/\d+\.\d+\.\d+/)?.[0]||'未知';
  const caps=info.capabilities=agyCapabilities(help.help,info.version);
- const models=caps.models?await runCli(file,['models'],7000):null;
+ // Modern usage is a dedicated read-only command. Keep its network wait off
+ // the models critical path. The legacy slash command still needs proof first.
+ const [models,direct]=await Promise.all([
+  caps.models?runCli(file,['models'],12000):null,
+  caps.usage?runCli(file,['usage'],16000):null
+ ]);
  if(models?.auth)return {...info,state:'login'};
  info.models=unique((models?.ok?models.out:'').split(/\r?\n/)
    .map(s=>s.trim().replace(/^[-*]\s*/, '').split(/\t| {2,}/)[0]).filter(x=>!/^models?$|^fetching |^available /i.test(x)));
  const legacy=!caps.usage&&caps.slash&&models?.ok&&info.models.length;
  if(!caps.usage&&!legacy)return {...info,state:models?.error||help.error||'unsupported'};
  if(legacy)info.source='agy /usage';
- const quota=await runCli(file,legacy?['-p','/usage','--output-format','json']:['usage'],legacy?11500:7600);
+ const quota=legacy?await runCli(file,['-p','/usage','--output-format','json'],11500):direct;
  if(!quota.ok||quota.auth)return {...info,state:quota.auth?'login':quota.error||'unknown'};
  let text=quota.out;
  if(legacy){
