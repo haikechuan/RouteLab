@@ -19,7 +19,7 @@ function parseContent(x){
  return x&&Object.keys(x).length===1&&typeof x.content==='string'?x.content:null;
 }
 function decode(id,raw){
- let content=null,usage=null,ok=false,tool=false;
+ let content=null,usage=null,ok=false,tool=false,stream;
  if(id==='ds'){
   const c=raw?.choices?.[0];
   usage=tokens(raw?.usage);
@@ -37,17 +37,26 @@ function decode(id,raw){
    }
    content=parseContent(reply);
   }else if(id==='agy'){
-   const result=events.findLast(e=>e.event==='result')?.result;
+   const finals=events.filter(e=>e.event==='result');
+   const result=finals.at(-1)?.result;
    if(events.some(e=>e.step_update?.step_type==='tool'))tool=true;
    usage=tokens(result?.usage);
-   ok=result?.status==='SUCCESS'&&result.num_turns===1;
+   // One stdin request per process. Count distinct input steps, not updates
+   // (ACTIVE and DONE can refer to the same step). Never merge two results.
+   const inputs=events.map(e=>e.step_update).filter(s=>s?.step_type==='user_input');
+   const indices=new Set(inputs.map((s,i)=>s.step_index??('missing-'+i)));
+   const single=indices.size===1&&inputs.some(s=>s.state==='DONE');
+   const turns=count(result?.num_turns);
+   stream={userSteps:indices.size,results:finals.length,providerTurns:turns};
    content=parseContent(result?.structured_output??result?.response);
+   ok=finals.length===1&&events.at(-1)===finals[0]&&result?.status==='SUCCESS'&&
+      (inputs.length?single&&(turns===1||!!usage&&!!content):turns===1);
   }
  }
  if(tool)return {error:'worker_tool',usage};
  if(!ok)return {error:'worker_failed',usage};
  if(!content?.trim()||content.includes('\0')||Buffer.byteLength(content)>65536)return {error:'invalid_output',usage};
- return {content,usage};
+ return {content,usage,...(stream?{stream}:{})};
 }
 function prompt(task){
  return '你负责完成一个独立文件。只输出 JSON 对象 {"content":"文件的完整 UTF-8 内容"}，保留换行。禁止 Markdown 围栏、解释、占位符。'

@@ -121,6 +121,7 @@ function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').
    job.receipts.push(rec);
    const response=await work({id,model:route.model,effort:route.effort,task,signal,timeoutSeconds:p.timeoutSeconds});
    rec.usage=response.usage||null;rec.state=response.error||'returned';
+   if(response.stream)rec.stream=response.stream;
    job.attempted=true;
    if(rec.usage){
     spent[id]=(spent[id]||0)+rec.usage.total;job.tokens+=rec.usage.total;

@@ -26,6 +26,15 @@ const operators=async(runner,plan=data)=>{
 async function main(){
  const stdout=JSON.stringify({content:'ok'});
  assert.equal(W.decode('agy',JSON.stringify({event:'result',result:{status:'SUCCESS',num_turns:1,structured_output:{content:'ok'},usage:{input_tokens:4,output_tokens:3}}})).usage.total,7);
+ const step=(step_index,state='DONE',step_type='user_input')=>({event:'step_update',step_update:{step_index,state,step_type}});
+ const final={event:'result',result:{status:'SUCCESS',num_turns:2,structured_output:{content:'ok'},usage:{input_tokens:7,output_tokens:2}}};
+ const stream=(...events)=>W.decode('agy',events.map(e=>JSON.stringify(e)).join('\n'));
+ assert.deepEqual(stream(step(0,'ACTIVE'),step(0),step(1,'DONE','finish'),final).stream,{userSteps:1,results:1,providerTurns:2});
+ assert.equal(stream(step(0),final).content,'ok');
+ assert.equal(stream(step(0),{event:'result',result:{...final.result,structured_output:null,response:stdout}}).content,'ok');
+ for(const frames of [[final],[step(0),step(1),final],[step(0),final,final],[step(0,'ACTIVE'),final],
+  [step(0),{...final,result:{...final.result,usage:null}}],[step(0),{...final,result:{...final.result,status:'ERROR'}}],
+  [step(0),final,step(2)],[step(0),step(1,'DONE','tool'),final]])assert(stream(...frames).error);
  const events=[{type:'item.completed',item:{type:'agent_message',text:stdout}},{type:'turn.completed',usage:{input_tokens:3,output_tokens:2}}];
  assert.equal(W.decode('codex',events.map(e=>JSON.stringify(e)).join('\n')).content,'ok');
  assert.equal(W.decode('ds',{choices:[{message:{content:stdout},finish_reason:'stop'}],usage:{prompt_tokens:5,completion_tokens:2,prompt_cache_hit_tokens:3}}).usage.cached,3);
