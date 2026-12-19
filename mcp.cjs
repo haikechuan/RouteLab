@@ -9,8 +9,9 @@ const versions=['2025-11-25','2025-06-18','2025-03-26','2024-11-05'];
 const object=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false});
 const string=(maxLength,minLength=1)=>({type:'string',minLength,maxLength});
 const task=object({
- text:string(500),role:{type:'string',enum:R.roles},level:{type:'string',enum:Object.values(R.levels)},
- privacy:{type:'string',enum:['local_only','any']},why:string(80,0),after:{type:'array',items:{type:'integer',minimum:1,maximum:R.cap},maxItems:5,uniqueItems:true,description:'填写无环依赖编号，从 1 开始'}
+ text:{...string(500),description:'每项最多 500 字。精简到目标、接口和验收条件，不要重复整份项目需求。'},role:{type:'string',enum:R.roles},level:{type:'string',enum:Object.values(R.levels)},
+ privacy:{type:'string',enum:['local_only','any'],description:'约束任务内容能否发往云端。要求本地处理或保密时使用 local_only，成品需离线运行与执行位置是两件事。不确定时先澄清。'},
+ why:string(80,0),after:{type:'array',items:{type:'integer',minimum:1,maximum:R.cap},maxItems:5,uniqueItems:true,description:'填写无环依赖编号，从 1 开始'}
 },['text','role','level','after']);
 const E=require('./execution.cjs');
 const typed=value=>({structuredContent:value,content:[{type:'text',text:JSON.stringify(value)}]});
@@ -75,6 +76,8 @@ function session(opts={}){
         (t.why!==undefined&&(typeof t.why!=='string'||t.why.length>80))||
         (t.after!==undefined&&(!Array.isArray(t.after)||new Set(t.after).size!==t.after.length)))||
       (args.question!==undefined&&(typeof args.question!=='string'||args.question.length>200)))throw Error('只接受任务、角色、难度、依据、依赖和待确认问题。');
+   const long=args.tasks.findIndex(t=>typeof t.text==='string'&&t.text.length>task.properties.text.maxLength);
+   if(long!==-1)throw Error('第 '+(long+1)+' 项 text 超过 500 字，请保留接口和验收条件，压缩后重新提交计划。');
    data=R.parseAdvice(JSON.stringify(args),labels);
    if([data.question,...data.parts.flatMap(t=>[t.text,t.advice])].some(x=>/(?:\b(?:sk-|ghp_|github_pat_)[a-z0-9_-]{12,}|[a-z]+:\/\/|[a-z]:[\\/]|\\\\|(?:^|\s)\.{0,2}\/\S|\b(?:powershell|cmd\.exe|bash|sh)\s+-?\/??[ce]\b)/i.test(x)))throw Error('请移除密钥、路径、URL 和命令，仅描述工作目标。');
    if(opts.runner)data.parts.forEach((p,i)=>{
