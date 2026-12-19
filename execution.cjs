@@ -52,13 +52,17 @@ function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').
   const t=s.telemetry;
   for(const id of R.all(s)){
    const r=s.pools[id],wasEnabled=r.enabled;
-   if(!t||!R.ids.includes(id)||avoid.has(id)||!r.models?.length)r.enabled=false;
+   r.models=(r.models||[]).filter(x=>R.slug(x)&&t?.[id]?.models?.includes(x));
+   if(!t||!R.ids.includes(id)||avoid.has(id)||!r.models.length)r.enabled=false;
    if(id==='codex'&&t?.codex?.windows?.some(w=>w.minutes===300&&w.remaining<=1))r.enabled=false;
-   if(id==='agy'&&(!t?.agy?.capabilities?.model||!t.agy.capabilities.structured||!r.models?.every(m=>/^gemini[-. ]/i.test(m))))r.enabled=false;
+   if(id==='agy'&&(!t?.agy?.capabilities?.model||!t.agy.capabilities.structured||!r.models.every(R.gemini)))r.enabled=false;
    if(id==='ds'){
     r.cash=Math.max(0,Math.min(r.cash,p.apiCents-cost));
-    r.models=(r.models||[]).filter(x=>/^(deepseek-flash|deepseek-v4-pro)$/.test(x));
-    if(!r.models.length||!r.cash||!r.pricing||!profile)r.enabled=false;
+    r.models=r.models.filter(R.dsModel);
+    const price=r.pricing;
+    if(!r.models.length||!r.cash||!profile||!process.env.DEEPSEEK_API_KEY?.trim()||t?.ds?.state!=='ok'||
+       !price||![price.hit,price.miss,price.output].every(Number.isFinite)||price.hit<0||price.hit>price.miss||
+       price.miss<=0||price.output<=0)r.enabled=false;
    }
    if(wasEnabled&&!r.enabled&&s.resourceNotes)s.resourceNotes[id]=(s.resourceNotes[id]||'')+' · 本次不可执行';
   }
@@ -130,7 +134,7 @@ function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').
    const row=result.rows[k],i=original[k],id=row.id,part=parts[i];
    if(part.privacy==='local_only')return stop('privacy_stop');
    const route=R.recommend(s,row,{automatic:true,escalate:attempts[i]||0});
-   if(!route.model||!/^[a-z0-9][a-z0-9_.-]{0,90}$/i.test(route.model))return stop('unsupported');
+   if(!R.slug(route.model))return stop('unsupported');
    const target=job.targets[i];
    const task={target,request:part.text,role:R.roleNames(s)[part.role],
     dependencies:part.after.map(n=>({file:job.targets[n-1],content:done.get(n-1)}))};

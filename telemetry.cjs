@@ -305,7 +305,7 @@ function apply(s,t,{strict=false,profile}={}){
  for(const [id,r] of Object.entries(subs)){
   const p=s.pools[id];
   const isPartner=partner(r.windows[0]?.group);
-  p.models=(r.models||[]).filter(m=>id==='codex'||(isPartner?/^(claude|gpt)[- .]/i:/^gemini[- .]/i).test(m));
+  p.models=(r.models||[]).filter(m=>id==='codex'||(isPartner?/^(claude|gpt)[- .]/i.test(m):R.gemini(m)));
   const a=r.windows.find(w=>w.minutes===300),b=r.windows.find(w=>w.minutes===10080);
   const fresh=w=>w&&pct(w.remaining)&&(!w.reset||Date.parse(w.reset)>seen);
   const ready=valid&&(id==='codex'||personal)&&r.state==='ok'&&fresh(a)&&fresh(b);
