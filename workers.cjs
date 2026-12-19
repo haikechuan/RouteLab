@@ -18,6 +18,16 @@ function parseContent(x){
  if(typeof x==='string')try{x=JSON.parse(x.trim().replace(/^\x60{3}(?:json)?\s*/i,'').replace(/\s*\x60{3}$/,''))}catch{return null}
  return x&&Object.keys(x).length===1&&typeof x.content==='string'?x.content:null;
 }
+function artifact(response,target){
+ // agy can pass the entire first JSON answer to the schema formatter as
+ // literal content. Unwrap once only for code files, never user JSON/text.
+ const s=response.stream;
+ if(s?.providerTurns!==2||s.userSteps!==2||s.results!==1||!/^.+\.(?:js|html)$/.test(target))return response;
+ let inner;
+ try{inner=JSON.parse(response.content)}catch{return response}
+ if(!inner||typeof inner!=='object'||Array.isArray(inner)||Object.keys(inner).length!==1||typeof inner.content!=='string')return response;
+ return {...response,content:inner.content,stream:{...s,unwrapped:true}};
+}
 function decode(id,raw){
  let content=null,usage=null,ok=false,tool=false,stream;
  if(id==='ds'){
@@ -150,4 +160,4 @@ async function work({id,model,effort,task,signal,timeoutSeconds}){
   return {error:signal.aborted?'cancelled':'timeout',usage:r.usage};
  }catch{return {error:signal.aborted?'cancelled':timeout.aborted?'timeout':'transport'}}
 }
-module.exports={work,tokens,decode,invocation,envForWorker};
+module.exports={work,tokens,decode,artifact,invocation,envForWorker};

@@ -34,6 +34,15 @@ async function main(){
  const schemaSteps=[{event:'init'},step(0),step(2,'DONE','agent_response'),step(3),step(5,'DONE','finish')];
  assert.deepEqual(stream(...schemaSteps,final).stream,{userSteps:2,results:1,providerTurns:2});
  assert.equal(stream(...schemaSteps,final).content,'ok');
+ const wrapped={...stream(...schemaSteps,final),content:JSON.stringify({content:success.content})};
+ assert.equal(W.artifact(wrapped,'task1.js').content,success.content);
+ assert.equal(W.artifact(wrapped,'task1.js').stream.unwrapped,true);
+ assert.equal(W.artifact(wrapped,'index.html').content,success.content);
+ for(const name of ['task3.json','task1.md','task2.txt'])assert.equal(W.artifact(wrapped,name),wrapped);
+ const ambiguous={...wrapped,content:JSON.stringify({content:'x',other:1})};
+ assert.equal(W.artifact(ambiguous,'task1.js'),ambiguous);
+ const unchanged={content:wrapped.content,stream:{...wrapped.stream,providerTurns:1}};
+ assert.equal(W.artifact(unchanged,'task1.js'),unchanged);
  assert.equal(stream(step(0),{event:'result',result:{...single.result,structured_output:null,response:stdout}}).content,'ok');
  for(const extra of [step(6),step(6,'DONE','tool'),final,{event:'init'}])assert(stream(...schemaSteps,extra,final).error);
  for(const change of [{num_turns:3},{structured_output:null,response:stdout},{usage:null},{status:'ERROR'}]){
@@ -65,6 +74,16 @@ async function main(){
  assert.throws(()=>open().begin(a.planId,data),/不可重复/);
  const b=await operators(open({limits:{switchAfterTokens:50}}));
  assert.equal(b.decisions[1].changes[0].reason,'token_threshold');
+ let reads=0;
+ const low=await operators(open({limits:{switchAfterTokens:50},scan:async()=>scan(reads++?0:75)}));
+ assert.equal(low.decisions[1].changes[0].reason,'fresh_quota_or_reservation');
+ const both=await operators(open({limits:{switchAfterTokens:5},work:async({id,task})=>{
+  if(id==='agy')return wrapped;
+  assert.equal(task.dependencies[0].content,success.content);
+  return {usage,content:'<html></html>'};
+ }}),{parts:[{...data.parts[0],role:0},{...data.parts[1],role:0,format:'html'}]});
+ assert.deepEqual(both.receipts.map(x=>x.pool),['agy','codex']);
+ assert.equal(both.state,'completed');assert.equal(both.receipts[0].stream.unwrapped,true);
  const c=await operators(open({limits:{stopAfterTokens:20000}}));assert.equal(c.state,'budget_stop');assert.equal(c.completed.length,1);
  let attempt=0;
  const d=await operators(open({work:async()=>attempt++?success:{usage,error:'invalid_output'}}));
