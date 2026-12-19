@@ -100,6 +100,35 @@ async function main(){
  live.agy.models.push('claude-high');
  live.ds={state:'ok',models:['deepseek-flash'],cents:100};
  live.ollama={models:['offline']};
+ const previous=process.env.DEEPSEEK_API_KEY;
+ const profile=path.join(dir,'profile.json');
+ const R=require('../router.js'),B=require('../bridge.cjs');
+ try{
+  const config=R.profile(R.init()),price={hit:0.1,miss:1,output:2};
+  config.pools.codex.enabled=config.pools.agy.enabled=false;
+  const prepare=(models,pricing)=>{
+   live.ds.models=models;
+   config.pools.ds.pricing=pricing;
+   fs.writeFileSync(profile,JSON.stringify(config));
+   const s=B.resources({profile,telemetry:live,strict:true}).s;
+   open({profile,limits:{apiCents:100}}).prepare(s);return s.pools.ds;
+  };
+  delete process.env.DEEPSEEK_API_KEY;
+  assert(!prepare(['deepseek-chat'],price).enabled);
+  process.env.DEEPSEEK_API_KEY='fixture-only';
+  assert(!prepare(['deepseek-chat']).enabled);
+  assert(!prepare(['deepseek-chat'],{...price,miss:0}).enabled);
+  assert(!prepare(['deepseek-chat-other'],price).enabled);
+  for(const model of ['deepseek-flash','deepseek-v4-pro','deepseek-chat','deepseek-reasoner']){
+   assert(prepare([model],price).enabled);
+   const test=await operators(open({profile,limits:{apiCents:100},scan:async()=>live,work:async req=>{
+    assert.equal(req.id,'ds');assert.equal(req.model,model);return success;
+   }}),{parts:[{...data.parts[0],level:'easy'}]});
+   assert.equal(test.state,'completed');assert.equal(test.receipts[0].model,model);
+  }
+ }finally{
+  if(previous===undefined)delete process.env.DEEPSEEK_API_KEY;else process.env.DEEPSEEK_API_KEY=previous;
+ }
  const r=open(),dispatch=session({runner:r,live:true,strict:true,telemetry:live});
  const call=(method,params)=>dispatch({id:1,jsonrpc:'2.0',method,params}).result;
  call('initialize',{protocolVersion:'2025-11-25'});

@@ -34,6 +34,31 @@ assert.equal(R.recommend(s,pick,{automatic:true,desktopModels}).model,'gemini-lo
 assert.equal(R.recommend(s,pick,{automatic:true}).effort,null);
 s.telemetry.agy.capabilities.model=false;
 assert.equal(R.recommend(s,pick,{automatic:true}).model,null);
+// Synthetic family examples, with explicit effort overriding the name.
+for(const [id,list] of [
+ ['agy',['gemini-hydrogen','gemini-carbon','gemini-neon']],
+ ['agy',['Gemini Neon (Low)','Gemini Hydrogen (Medium)','Gemini Carbon (High)']],
+ ['agy',['gemini-carbon-low','gemini-neon-medium','gemini-hydrogen-xhigh']],
+ ['codex',['gpt-codex-mini','gpt-terra','gpt-astra']],
+ ['codex',['gpt-luna','gpt-sol','gpt-codex-max']],
+ ['ds',['deepseek-chat','deepseek-chat','deepseek-reasoner']]
+]){
+ const p=R.init();p.pools[id].models=[...list].reverse();
+ for(const [i,level] of ['easy','normal','hard'].entries()){
+  const a=R.recommend(p,{id,level});assert.equal(a.model,list[i]);assert(!a.notes.some(x=>x.includes('深度档')));
+ }
+}
+const custom=R.init();custom.pools.agy.tiers={fast:'gemini-new',standard:'Gemini Other (Medium)',deep:'gemini-manual'};
+const config=R.profile(custom);assert.deepEqual(R.profile(R.validateProfile(config)),config);
+const withRoles=R.copy(v2);withRoles.pools.agy.tiers=custom.pools.agy.tiers;
+assert.deepEqual(R.profile(R.validateProfile(withRoles)),withRoles);
+custom.telemetry={agy:{capabilities:{model:true},models:['gemini-high','gemini-new','gemini-low']}};
+assert.equal(R.recommend(custom,pick).model,'gemini-manual');
+assert.equal(R.recommend(custom,{...pick,level:'easy'},{automatic:true}).model,'gemini-new');
+assert.equal(R.recommend(custom,pick,{automatic:true}).model,'gemini-high');
+for(const bad of [{other:'abc'},{deep:'--bad; command'},{fast:123},null,[]]){
+ config.pools.agy.tiers=bad;assert.throws(()=>R.validateProfile(config));
+}
 const shared=R.init();
 shared.pools.ds.models=['deepseek-flash','deepseek-v4-pro'];shared.pools.ds.cash=3;
 shared.parts=[{...t(0),level:'easy'},{...t(0),level:'hard'}];

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-1SYOFkbmg17i9D5g0WZklEmo3tCZ6XkXBteA8VlG+pQ=' 'sha256-35OBlVoHKYYfrngNhBE7mNAJyY8U9GHKiuQS7ur/ABo='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-hyHxshU5wnDMYg152hMmdVj8+hcl0J1hUbIg0GA4vmo=' 'sha256-35OBlVoHKYYfrngNhBE7mNAJyY8U9GHKiuQS7ur/ABo='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>RouteLab · 模型调度台</title>
 <style>
 *{box-sizing:border-box}
@@ -395,24 +395,43 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
     }
     return out;
   }
+  const tiers=['fast','standard','deep'];
+  const dsModels={'deepseek-flash':[0,1],'deepseek-v4-pro':[2],'deepseek-chat':[0,1],'deepseek-reasoner':[2]};
+  const dsModel=x=>typeof x==='string'&&Object.hasOwn(dsModels,x);
+  const slug=x=>typeof x==='string'&&/^[a-z0-9][a-z0-9_.-]{0,90}$/i.test(x);
+  const gemini=x=>/^gemini[-. ]/i.test(x);
+  // Family names are hints, not a quality ranking. Explicit effort suffixes win.
+  function inTier(agent,x,k){
+    if(agent==='ds')return dsModel(x)&&dsModels[x].includes(k);
+    const label=x.toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+    const strength=label.match(/\b(xhigh|extra high|high|medium|low|standard|fast)(?: thinking| effort)?$/);
+    if(strength)return k===({low:0,fast:0,medium:1,standard:1,high:2,xhigh:2,'extra high':2})[strength[1]];
+    const rules=agent==='codex'?
+      [/\b(luna|mini|nano|spark)\b/,/\b(sol|terra)\b/,/\b(astra|pro|max)\b/]:
+      [/\b(flash|hydrogen|lite|haiku)\b/,/\b(carbon|sonnet)\b/,/\b(neon|opus|pro)\b/];
+    const found=rules.findIndex(re=>re.test(label));
+    if(found>=0)return found===k;
+    return k===1&&agent==='codex'&&/\b(gpt|codex)\b/.test(label);
+  }
   function recommend(s,row,{automatic=false,desktopModels=[],escalate=0}={}){
     const pool=row.id,p=s.pools[pool],agent=pool==='agyPartner'?'agy':pool;
     const k=Math.min(2,['easy','normal','hard'].indexOf(row.level)+escalate);
-    const tier=['fast','standard','deep'][k],notes=[];
+    const tier=tiers[k],notes=[];
     const empty={pool,tier,executor:agent,model:null,effort:null,notes};
     if(!p)return empty;
     const r=s.telemetry?.[agent],isAgy=agent==='agy';
-    const list=(p.models??r?.models??[]).filter(x=>typeof x==='string');
-    const catalog=automatic?list:[...new Set([...desktopModels,...list])];
-    const order=agent==='codex'?[ /luna|mini|fast/i,/sol|codex/i,/astra|pro/i ]:
-      agent==='ds'?[/flash|chat/i,/flash|chat/i,/pro|reasoner/i]:
-      [/flash|low$|lite|haiku/i,/medium$|sonnet|standard/i,/xhigh$|high$|opus|pro/i];
-    const match=catalog.find(x=>order[k].test(x));
-    const model=match||(k===0?catalog.at(-1):catalog[0])||(!automatic&&agent==='ds'?['deepseek-flash','deepseek-flash','deepseek-v4-pro'][k]:null);
-    if(model&&!list.includes(model))notes.push('仅供参考，当前执行端目录未确认');
-    if(isAgy&&k===2&&!list.some(x=>order[2].test(x)))notes.push('本次深度档未在 CLI 目录中找到，请核对账号和可用模型');
-    if(isAgy&&automatic&&(!r?.capabilities?.model||!list.includes(model)))return empty;
-    const effort=agent==='ds'?(k===2?'enabled':'disabled'):agent==='codex'||isAgy&&(!automatic||r?.capabilities?.effort)?['low','medium','high'][k]:null;
+    const list=(p.models??r?.models??[]).filter(x=>typeof x==='string'&&(agent!=='ds'||dsModel(x)));
+    const cli=list.filter(x=>slug(x)&&(!r||r.models?.includes(x)));
+    if(automatic&&isAgy&&!r?.capabilities?.model)return empty;
+    const catalog=automatic?cli:[...new Set([...desktopModels,...list])];
+    const override=p.tiers?.[tier];
+    const match=override&&(!automatic||cli.includes(override))?override:catalog.find(x=>inTier(agent,x,k));
+    const fallback=agent==='ds'&&!automatic&&!catalog.length;
+    const model=match||(k===0?catalog.at(-1):catalog[0])||(fallback?(k===2?'deepseek-v4-pro':'deepseek-flash'):null);
+    if(model&&!cli.includes(model))notes.push('仅供参考，当前执行端目录未确认');
+    if(isAgy&&k===2&&!match)notes.push('本次深度档未在目录中找到，请核对账号和可用模型');
+    if(automatic&&override&&!cli.includes(override))notes.push('指定档位未在执行目录中确认，按本机可用目录匹配');
+    const effort=agent==='ds'?(model==='deepseek-reasoner'||k===2&&model!=='deepseek-chat'?'enabled':'disabled'):agent==='codex'||isAgy&&(!automatic||r?.capabilities?.effort)?['low','medium','high'][k]:null;
     return {...empty,model,effort};
   }
   function validateProfile(input){
@@ -442,6 +461,14 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
       }else if(!['codex','agy','ds','agyPartner','ollama','lmstudio'].includes(id)||p.kind!==(id==='ds'?'api':['ollama','lmstudio'].includes(id)?'local':'subscription'))fail();
       const q=clean[id]={kind:p.kind,enabled:p.enabled,used:p.used};
       if(extra)q.name=p.name;
+      if(p.tiers!==undefined){
+        if(!p.tiers||typeof p.tiers!=='object'||Array.isArray(p.tiers))fail();
+        for(const [key,x] of Object.entries(p.tiers)){
+          if(!tiers.includes(key)||typeof x!=='string'||!x.trim()||x.trim()!==x||
+             !/^[\p{L}\p{M}\p{N}_ .+()–\[\]-]{1,120}$/u.test(x)||id==='ds'&&!dsModel(x))fail();
+        }
+        q.tiers=p.tiers;
+      }
       if(p.kind==='api'){
         if(!num(p.budget,1,1e7)||!num(p.cash,0,p.budget)||!Number.isFinite(p.rate)||p.rate<.01||p.rate>10000||typeof p.fast!=='boolean')fail();
         for(const k of ['budget','cash','rate','fast'])q[k]=p[k];
@@ -588,6 +615,7 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
     const base=init().pools;
     for(const id of ids){
       const old=s.pools[id],keep={enabled:old.enabled};
+      if(old.tiers)keep.tiers=old.tiers;
       if(api(s,id))Object.assign(keep,{rate:old.rate,budget:old.budget,cash:Math.round(old.budget*.656)});
       s.pools[id]={...base[id],...keep,...presets[key][1][id]};
     }
@@ -904,7 +932,7 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
         choices:p.rows.map(row=>name(s,row.id))};
     });
   }
-  const lib={guessRole,defaultRoles,topology,defaults,settings,apiCost,roleNames,validateProfile,recommend,quote,profile,compare,catalog,fit,init,copy,applyPreset,available,status,plan,run,ids,names,roles,templates,policies,presets,
+  const lib={dsModel,slug,gemini,guessRole,defaultRoles,topology,defaults,settings,apiCost,roleNames,validateProfile,recommend,quote,profile,compare,catalog,fit,init,copy,applyPreset,available,status,plan,run,ids,names,roles,templates,policies,presets,
     all,api,name,examples,levels,cap,split,detect,describe,setProject,addModel,removeModel,advance,promptFor,parseAdvice};
   if(typeof module!=='undefined'&&module.exports)module.exports=lib;
   else root.Router=lib;
