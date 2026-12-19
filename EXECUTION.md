@@ -21,7 +21,7 @@ node cli.cjs --config --execute ../RouteLab-output
 node approve.cjs (Resolve-Path ../RouteLab-output).Path <planId> --confirm-once
 ```
 
-4. 让宿主调用 `routelab_execute`，只提供 planId。空的授权标记有效期 5 分钟，首次启动时消耗。计划目录一经建立即拒绝重复启动。启动前状态为 awaiting_confirmation 时没有调用执行器。用 `routelab_progress` 查询同一个 planId，可加 `waitSeconds` 等待 0 到 15 秒。用 `routelab_cancel` 中止后续派单。已发出的请求可能计费，远端不保证中断。保持 MCP 进程运行，关闭后不会自动恢复。
+4. 让宿主调用 `routelab_execute`，只提供 planId。空的授权标记有效期 5 分钟，首次启动时消耗。过期后可重新核对并运行同一批准命令。只续期未启动计划下的原始普通空文件，遇到链接或异常内容会拒绝。计划目录一经建立即拒绝重复启动。启动前状态为 awaiting_confirmation 时没有调用执行器。用 `routelab_progress` 查询同一个 planId，可加 `waitSeconds` 等待 0 到 15 秒。用 `routelab_cancel` 中止后续派单。已发出的请求可能计费，远端不保证中断。保持 MCP 进程运行，关闭后不会自动恢复。
 5. 在输出目录中的 planId 子目录检查文件。completed 仅表示所有目标已写入。JS 只做语法解析，JSON 做结构解析，HTML 只检查基本标记。请先审查代码再另行运行。执行器不执行产出的代码或安装依赖。回执包含内容摘要、观测窗口和用量，保存在进程内。宿主的对话持久化由宿主控制。
 
 ## 核对一次改派
@@ -31,6 +31,8 @@ node approve.cjs (Resolve-Path ../RouteLab-output).Path <planId> --confirm-once
 - `token_threshold` 表示本轮累计回执达到切换阈值，而且在同一份最新读数下取消这一限制就会保留原分配。
 - `fresh_quota_or_reservation` 代表更新的可用资源或剩余任务的预留改变了分配。额度未知也可能使候选退出。
 - `worker_unavailable` 表示之前的执行器已被排除。遇到 `paused` 时检查 `receipts` 中最后一次的状态及窗口，再核对已生成的文件。新计划不会继承旧计划的消耗，重新批准前需要扣除前次开销。
+
+`receipts[].estimatedTokens` 为派单前预测，`durationMs` 从发起执行器调用计到它返回或抛错，等待期间为空，不含额度探测。`usage` 来自执行器，缺失或超时不代表免费。进度长轮询期间仍可取消。日志只记录出错环节与分类。
 
 将最终 `receipts` 中的文件摘要与磁盘文件核对。诊断 agy 时可查看 `stream` 中的步骤数、最终结果数及是否剥离重复包装。不同 CLI 的缓存与输入口径可能不同，合计以各自回执为准。主脑的对话开销由宿主另计。结束后恢复原配置、清空临时环境变量并重连，确认执行、进度、取消工具均已退出。
 
