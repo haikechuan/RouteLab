@@ -151,6 +151,7 @@ node bench/measure.cjs
 ```
 
 - `router.js` 实现任务拆解、能力分配、组合调度和模拟扣减。`app.js`、`index.html` 和 `style.css` 实现页面。修改后重新构建单文件。`bridge.cjs` 负责本机命令检测、配置校验和只读输出。
+- `node bench/measure.cjs` 验证历史静态结果，并分别计时静态、批内边际与反向依赖场景。维护者发布前用 `node bench/measure.cjs --write` 在本机刷新带版本号的 `bench/results.json`。CI 默认只打印结果。
 - `test.cjs` 覆盖 11 个场景、27 种首选组合、难度与依赖、锁定与降级、MCP 约束和 3,000 组随机检查。
 - `integration.cjs` 使用临时配置启动本地 MCP 子进程，验证同一 planId 复算，并测试 AutoLoop 适配器。可额外传入已安装的、可信的 AutoLoop app 源码目录作为参数，以隔离模式测试其加载器、提示构造和回执解析。无需实际启动模型。
 - GitHub 分享时只打包本目录的通用代码、文档与演示页面。本机匹配页、机器路径配置、导出的资源快照、账号资料和个人数据不应放进公开包。
