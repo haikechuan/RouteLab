@@ -1,6 +1,9 @@
 'use strict';
 const old=require('./previous.cjs'), R=require('../router.js'),assert=require('node:assert/strict');
-let seed=4117;
+const {version}=require('../package.json');
+const fs=require('node:fs'),path=require('node:path');
+const initialSeed=4117;
+let seed=initialSeed;
 const rand=n=>(seed=seed*16807%2147483647)%n;
 const sample=(n,m,scene='daily')=>{
  const s=R.init();s.rules={marginal:false};R.applyPreset(s,scene);
@@ -28,22 +31,35 @@ const results=[];
 for(const [n,m,scene,reps] of [[3,3,'daily',2000],[4,3,'apiTiny',1400],[6,3,'daily',300],[6,6,'daily',3],[6,6,'tight',3],[6,3,'zero',500]]){
  const state=sample(n,m,scene);
  assert.deepEqual(R.plan(state).rows,old.plan(state).rows);
- const time=(fn,k)=>{
+ const marginal={...state,rules:{marginal:true}};
+ // A reverse-numbered fork/join, with tasks 1..n-1 needing task n.
+ const dag={...marginal,parts:state.parts.map((part,i)=>({...part,after:i===n-1?[]:i===0?[2,3]:[n]}))};
+ const time=(fn,input,k)=>{
   let check=0;
   const start=performance.now();
-  for(let i=0;i<k;i++)check+=fn(state).tokens;
+  for(let i=0;i<k;i++)check+=fn(input).tokens;
   assert(check>=0);
   return (performance.now()-start)*1000/k;
  };
- const current=[],baseline=[];
- time(old.plan,Math.min(reps,20));time(R.plan,100);
+ const modes={static:state,marginal,dag};
+ const samples={reference:[],static:[],marginal:[],dag:[]};
+ time(old.plan,state,Math.min(reps,20));
+ for(const input of Object.values(modes))time(R.plan,input,100);
+ const runs=Math.max(reps,250);
  for(let i=0;i<11;i++){
-   if(i%2)baseline.push(time(old.plan,reps));
-   current.push(time(R.plan,Math.max(reps,250)));
-   if(!(i%2))baseline.push(time(old.plan,reps));
+   if(i%2)samples.reference.push(time(old.plan,state,reps));
+   for(let j=0;j<3;j++){
+    const key=Object.keys(modes)[(i+j)%3];
+    samples[key].push(time(R.plan,modes[key],runs));
+   }
+   if(!(i%2))samples.reference.push(time(old.plan,state,reps));
  }
  const med=a=>+a.sort((a,b)=>a-b)[5].toFixed(3);
- const before=med(baseline),after=med(current);
- results.push({n,m,scene,before,after,speedup:+(before/after).toFixed(2)});
+ const times=Object.fromEntries(Object.entries(samples).map(([key,a])=>[key,med(a)]));
+ results.push({n,m,scene,runs,referenceRuns:reps,...times,staticSpeedup:+(times.reference/times.static).toFixed(2)});
 }
-console.log(JSON.stringify({node:process.version,at:new Date(),count,paths,unit:'microseconds / plan, median of 11 batches',results},null,2));
+const data={version,node:process.version,platform:process.platform,arch:process.arch,at:new Date(),seed:initialSeed,count,paths,
+ unit:'microseconds / plan, median of 11 batches',modes:{reference:'previous.cjs static',static:'marginal:false',marginal:'marginal:true',dag:'marginal:true, reverse fork/join'},results};
+const json=JSON.stringify(data,null,2)+'\n';
+if(process.argv.includes('--write'))fs.writeFileSync(path.join(__dirname,'results.json'),json);
+process.stdout.write(json);

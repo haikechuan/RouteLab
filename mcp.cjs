@@ -110,8 +110,9 @@ function session(opts={}){
   if(!saved.has(planId)){
    if(!opts.preview&&!opts.runner){
    // Replanning only needs role, level, dependency and the token estimate derived from text.
-   data.parts=R.describe({...R.init(),parts:data.parts}).map((t,i)=>({
-    role:t.role,roleKey:data.parts[i].roleKey,level:t.level,privacy:data.parts[i].privacy,after:data.parts[i].after,text:'',tokens:t.n===500?500:null
+   const ranks=R.tieRanks(data.parts);
+   data.parts=R.describe(loaded.s).map((t,i)=>({
+    role:t.role,tieRank:ranks[i],roleKey:data.parts[i].roleKey,level:t.level,privacy:data.parts[i].privacy,after:data.parts[i].after,text:'',tokens:t.n===500&&t.level==='easy'?500:null
    }));
 
    }
