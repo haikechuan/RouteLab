@@ -99,7 +99,7 @@ function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').
    const next={},changes=[];
    result.rows.forEach((r,k)=>{
     const n=original[k]+1;next[n]=r.id;
-    if(last[n]&&last[n]!==r.id)changes.push({task:n,from:last[n],to:r.id,reason:avoid.has(last[n])?'worker_unavailable':useAlt&&pressured.includes(last[n])?'token_threshold':'fresh_quota_or_reservation'});
+    if(last[n]&&last[n]!==r.id)changes.push({task:n,from:last[n],to:r.id,reason:avoid.has(last[n])?'worker_unavailable':useAlt&&first.rows[k].id===last[n]&&pressured.includes(last[n])?'token_threshold':'fresh_quota_or_reservation'});
    });
    job.decisions.push({at:t.at,assigned:next,changes});last=next;
    const k=result.rows.findIndex((r,j)=>r.id!=='stop'&&!pending[j].after.length);
@@ -119,7 +119,8 @@ function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').
    if(job.tokens+row.n>p.stopAfterTokens)return stop('budget_stop');
    const rec={task:i+1,target,...route,attempt:(attempts[i]||0)+1,before:readings(t),state:'running'};
    job.receipts.push(rec);
-   const response=await work({id,model:route.model,effort:route.effort,task,signal,timeoutSeconds:p.timeoutSeconds});
+   const raw=await work({id,model:route.model,effort:route.effort,task,signal,timeoutSeconds:p.timeoutSeconds});
+   const response=id==='agy'&&!raw.error?require('./workers.cjs').artifact(raw,target):raw;
    rec.usage=response.usage||null;rec.state=response.error||'returned';
    if(response.stream)rec.stream=response.stream;
    job.attempted=true;
