@@ -34,7 +34,9 @@ function cli(){
  assert.deepEqual(cfg.args.slice(1),['--board','--verified-only','--profile',profile]);
  assert.match(invoke(['--demo','--dsh']),/--demo/);
  assert.match(invoke(['--codex']),/--live/);
- for(const bad of [['--demo','--verified-only'],['--scan','--desktop'],['--demo','--profile',profile],
+ assert.doesNotMatch(invoke(['--config']),/--alma/);
+ assert.deepEqual(JSON.parse(invoke(['--config','--alma'])).mcpServers.routelab.args.slice(1),['--alma','--live']);
+ for(const bad of [['--alma','--demo'],['--demo','--verified-only'],['--scan','--desktop'],['--demo','--profile',profile],
    ['--live','--live'],['--profile'],['--config','--execute'],['--config','--unknown'],
    ['--config','--stdin'],['--board'],['--demo','private-text']]){
   const msg=invoke(bad,'',false);

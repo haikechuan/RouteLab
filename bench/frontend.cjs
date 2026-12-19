@@ -41,7 +41,25 @@ async function test(){
  data.telemetry={at:new Date().toISOString(),agents:[],codex:{state:'ok',models:[],windows:[],lifetimeTokens:15},
   agy:{state:'ok',models:[],windows:[]},ds:{state:'noKey',models:[]},alma:{usage:[],models:[]}};
  data.resourceNotes={codex:'ok',agy:'ok',ds:'unknown'};
+ const plain=R.copy(data);delete plain.telemetry.alma;
+ Object.assign(plain.telemetry.agy,{plan:'personal-window',account:'signed-in',hints:['核对目录']});
+ const neutral=page(plain);
+ assert.doesNotMatch(neutral.element('detected').innerHTML,/Alma/);
+ assert.match(neutral.element('detected').innerHTML,/个人窗口.*已登录/);
+ assert.match(neutral.element('detected').innerHTML,/核对目录/);
+ assert.equal(neutral.element('used-ds').textContent,'未知');
+ const grouped=R.copy(plain);
+ grouped.pools.agyPartner={...grouped.pools.agy,used:0};
+ grouped.abilities.agyPartner=[91,91,91];
+ grouped.verified={agyPartner:true,codex:false};
+ grouped.pools.codex.enabled=false;
+ const groups=page(grouped);
+ assert.equal(groups.element('source-agyPartner').textContent,'采集快照');
+ assert.equal(groups.element('used-agyPartner').textContent,'未知');
+ assert.equal(groups.element('source-codex').textContent,'未核验');
+ assert.equal(groups.element('amount-codex').textContent,'未知');
  const live=page(data);
+ assert.match(live.element('detected').innerHTML,/仅 Alma/);
  assert.equal(live.run('reorder([{after:[]},{after:[1]}],0,1)[0].after[0]'),2);
  live.run("s.telemetry.codex.windows=[{reset:'2000-01-01T00:00:00Z'}];freshness()");
  assert.match(live.element('freshness').textContent,/秒后过期/);
