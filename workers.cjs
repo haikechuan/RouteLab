@@ -41,16 +41,21 @@ function decode(id,raw){
    const result=finals.at(-1)?.result;
    if(events.some(e=>e.step_update?.step_type==='tool'))tool=true;
    usage=tokens(result?.usage);
-   // One stdin request per process. Count distinct input steps, not updates
-   // (ACTIVE and DONE can refer to the same step). Never merge two results.
+   // invocation() sends exactly one JSON line and closes stdin. With a schema
+   // agy can emit a second user_input before finish for the same result.
    const inputs=events.map(e=>e.step_update).filter(s=>s?.step_type==='user_input');
    const indices=new Set(inputs.map((s,i)=>s.step_index??('missing-'+i)));
-   const single=indices.size===1&&inputs.some(s=>s.state==='DONE');
    const turns=count(result?.num_turns);
    stream={userSteps:indices.size,results:finals.length,providerTurns:turns};
    content=parseContent(result?.structured_output??result?.response);
+   const completed=inputs.filter(s=>s.state==='DONE');
+   const single=turns===1&&(!inputs.length||indices.size===1&&completed.length===1);
+   const schemaTurn=turns===2&&indices.size===2&&completed.length===2&&
+      completed.every(s=>Number.isSafeInteger(s.step_index))&&completed[0].step_index<completed[1].step_index&&
+      events.filter(e=>e.event==='init').length===1&&events.some(e=>e.event==='finish'||e.step_update?.step_type==='finish')&&
+      !!usage&&!!parseContent(result?.structured_output);
    ok=finals.length===1&&events.at(-1)===finals[0]&&result?.status==='SUCCESS'&&
-      (inputs.length?single&&(turns===1||!!usage&&!!content):turns===1);
+      (single||schemaTurn);
   }
  }
  if(tool)return {error:'worker_tool',usage};
