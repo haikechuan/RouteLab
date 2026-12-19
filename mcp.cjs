@@ -100,7 +100,7 @@ function session(opts={}){
    saved.set(planId,data);
    if(saved.size>16)saved.delete(saved.keys().next().value);
   }
-  return typed({planId,...answer,...(opts.runner?{targets:E.files(data.parts),confirmation:'需要计划专属本地确认'}:{})});
+  return typed({planId,...answer,...(opts.runner?{targets:E.files(data.parts),limits:opts.runner.limits,confirmation:'需要计划专属本地确认'}:{})});
  }
  return (message,telemetry=opts.telemetry)=>{
   if(!record(message)||message.jsonrpc!=='2.0'||typeof message.method!=='string')return error(null,-32600,'Invalid Request');

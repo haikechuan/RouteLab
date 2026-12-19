@@ -37,6 +37,22 @@ function valid(name,content){
 function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').work}){
  const root=rootOf(dir),p=policy(limits);
  let current,controller,completion;
+ // Both the approval preview and each dispatch start from a fresh resource state.
+ function prepare(s,avoid=new Set(),cost=0){
+  const t=s.telemetry;
+  for(const id of R.all(s)){
+   const r=s.pools[id],wasEnabled=r.enabled;
+   if(!t||!R.ids.includes(id)||avoid.has(id)||!r.models?.length)r.enabled=false;
+   if(id==='codex'&&t?.codex?.windows?.some(w=>w.minutes===300&&w.remaining<=1))r.enabled=false;
+   if(id==='agy'&&(!t?.agy?.capabilities?.model||!t.agy.capabilities.structured||!r.models?.every(m=>/^gemini[-. ]/i.test(m))))r.enabled=false;
+   if(id==='ds'){
+    r.cash=Math.max(0,Math.min(r.cash,p.apiCents-cost));
+    r.models=(r.models||[]).filter(x=>/^(deepseek-flash|deepseek-v4-pro)$/.test(x));
+    if(!r.models.length||!r.cash||!r.pricing||!profile)r.enabled=false;
+   }
+   if(wasEnabled&&!r.enabled&&s.resourceNotes)s.resourceNotes[id]=(s.resourceNotes[id]||'')+' · 本次不可执行';
+  }
+ }
  function status(id){
   if(!current||id!==current.planId)throw Error('本进程没有这项执行。');
   return structuredClone(current);
@@ -68,21 +84,10 @@ function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').
    if(signal.aborted)return stop('cancelled');
    if(job.receipts.length>=p.maxCalls||job.tokens>=p.stopAfterTokens)return stop('budget_stop');
    const {s}=B.resources({profile,telemetry:t,strict:true});
-   if(t.codex?.windows?.some(w=>w.minutes===300&&w.remaining<=1))s.pools.codex.enabled=false;
+   prepare(s,avoid,cost);
    const original=order.filter(i=>!done.has(i));
    const pending=original.map(i=>({...parts[i],after:parts[i].after.filter(n=>!done.has(n-1)).map(n=>original.indexOf(n-1)+1)}));
    s.parts=pending;
-   for(const id of R.all(s)){
-    const r=s.pools[id];
-    // Local-only jobs never go to a cloud worker. Local executors are planning-only in this release.
-    if(!R.ids.includes(id)||avoid.has(id)||!r.models?.length)r.enabled=false;
-    if(id==='agy'&&(!t.agy.capabilities?.model||!t.agy.capabilities?.structured||!r.models?.every(m=>/^gemini[-. ]/i.test(m))))r.enabled=false;
-    if(id==='ds'){
-     r.cash=Math.max(0,Math.min(r.cash,p.apiCents-cost));
-     r.models=(r.models||[]).filter(x=>/^(deepseek-flash|deepseek-v4-pro)$/.test(x));
-     if(!r.models.length||!r.cash||!r.pricing||!profile)r.enabled=false;
-    }
-   }
    const pressured=R.ids.filter(id=>(spent[id]||0)>=p.switchAfterTokens);
    const first=R.plan(s);
    // Soft token threshold changes choices only if coverage and quality are preserved.
@@ -146,6 +151,6 @@ function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').
   }
   stop('completed');
  }
- return {begin,status,cancel,wait:()=>completion,close:()=>controller?.abort()};
+ return {begin,status,cancel,prepare,limits:{...p},wait:()=>completion,close:()=>controller?.abort()};
 }
 module.exports={executor,formats,files,policy};
