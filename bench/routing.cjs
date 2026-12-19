@@ -66,10 +66,28 @@ shared.prefer[0]='ds';shared.locked[0]=true;
 assert.equal(R.plan(shared).paused,1);
 assert.deepEqual(shared.parts.map(x=>R.recommend(shared,{...x,id:'ds'}).pool),['ds','ds']);
 // Independent exhaustive comparison with no early return or upper-bound pruning.
+function reference(s){
+ // Independently remove one ready vertex at a time. Do not reuse plan's ordering.
+ const order=[],tasks=R.describe(s),parts=s.parts;
+ const key=i=>[-tasks[i].target,tasks[i].role,-tasks[i].n,parts[i].privacy||'any',String(parts[i].id??''),parts[i].text];
+ const compare=(a,b)=>{
+  const x=key(a),y=key(b);
+  for(let j=0;j<x.length;j++)if(x[j]!==y[j])return x[j]<y[j]?-1:1;
+  return 0;
+ };
+ while(order.length<tasks.length){
+  const available=tasks.map(t=>t.index).filter(i=>!order.includes(i)&&parts[i].after.every(n=>order.includes(n-1)));
+  if(s.rules?.marginal!==false)available.sort(compare);
+  order.push(available[0]);
+ }
+ const sorted=order.map(i=>({...parts[i],after:parts[i].after.map(n=>order.indexOf(n-1)+1)}));
+ const {picks,score}=exhaustive({...s,parts:sorted});
+ return {picks:tasks.map(t=>picks[order.indexOf(t.index)]),score};
+}
 function exhaustive(state){
  const tasks=R.describe(state),ids=R.all(state),remaining={},initial=[];
  for(const id of ids)remaining[id]=R.available(state,id);
- const price=(task,id)=>R.quote(state,task,id,{free:remaining[id],state:R.status(state,id)});
+ const price=(task,id)=>R.quote(state,task,id,{free:state.rules?.marginal===false?R.available(state,id):remaining[id],state:R.status(state,id)});
  for(const task of tasks){
   let best;
   for(const id of ids){
@@ -89,7 +107,7 @@ function exhaustive(state){
   const task=tasks[i],h=+(task.level==='hard');
   if(!state.parts[i].after.some(n=>path[n-1]==='stop'))for(const id of ids){
    const q=price(task,id);
-   if(q.block)continue;
+   if(q.block||q.keys.some(k=>remaining[id][k]<q.req[k]))continue;
    const diff=[+task.fixed,1,h,h* +q.meets,+q.meets,Math.round(q.score*1000),+(id===initial[i])];
    for(const k of q.keys)remaining[id][k]-=q.req[k];
    search([...path,id],rank.map((v,i)=>v+diff[i]));
@@ -97,7 +115,7 @@ function exhaustive(state){
   }
   search([...path,'stop'],rank);
  }
- search([],Array(7).fill(0));return picks;
+ search([],Array(7).fill(0));return {picks,score:best[5]};
 }
 let seed=2903,changes=0;
 const rand=n=>(seed=seed*16807%2147483647)%n;
@@ -106,9 +124,42 @@ for(let i=0;i<500;i++){
  for(const k of ['codex','agy'])Object.assign(s.pools[k],{left:rand(80)+5,week:rand(50)+5,minutes:rand(300)+1,weekMinutes:rand(10080)+1});
  s.pools.ds.cash=rand(30);s.locked=s.locked.map(()=>!rand(5));
  s.parts=Array.from({length:rand(4)+1},(_,j)=>({...t(rand(3),j&&!rand(3)?[1+rand(j)]:[]),level:['easy','normal','hard'][rand(3)],tokens:rand(30000)+1}));
- const a=R.plan(s).rows.map(x=>x.id);
- assert.deepEqual(a,exhaustive(s),'marginal fixture '+i);
- if(String(a)!==String(R.plan({...s,rules:{marginal:false}}).rows.map(x=>x.id)))changes++;
+ const actual=state=>{
+  const p=R.plan(state);
+  return {picks:p.rows.map(x=>x.id),score:p.scoreUnits};
+ };
+ const a=actual(s),legacy={...s,rules:{marginal:false}},b=actual(legacy);
+ assert.deepEqual(a,reference(s),'marginal fixture '+i);
+ assert.deepEqual(b,reference(legacy),'static fixture '+i);
+ if(String(a.picks)!==String(b.picks))changes++;
 }
 assert(changes>0);
-console.log('DAG、隐私传播、角色迁移、双层路由与 500 组边际成本穷举通过。变化',changes);
+let adjusted=0;
+for(let i=0;i<1000;i++){
+ const s=R.init();R.applyPreset(s,i%2?'tight':'daily');
+ s.pools.ds.cash=rand(20);
+ s.pools.codex.minutes=1+rand(300);s.pools.agy.minutes=1+rand(300);
+ s.parts=Array.from({length:2+rand(5)},(_,j)=>({...t(rand(3)),text:'item '+j,
+  level:['easy','normal','hard'][rand(3)],tokens:rand(4)?rand(35000)+1:12000}));
+ const a=R.plan(s),idx=s.parts.map((_,j)=>j);
+ for(let j=idx.length-1;j>0;j--){const k=rand(j+1);[idx[j],idx[k]]=[idx[k],idx[j]]}
+ const b=R.plan({...s,parts:idx.map(j=>s.parts[j])});
+ assert.equal(a.scoreUnits,b.scoreUnits);
+ assert.deepEqual(idx.map(j=>a.rows[j].id),b.rows.map(x=>x.id));
+ assert.deepEqual(idx.map(j=>a.quotes[j]),b.quotes);
+ for(const row of a.quotes)for(const q of Object.values(row)){
+  assert.equal(Math.round((q.opportunityCost-q.baseOpportunityCost)*1000)/1000,q.marginalDelta);
+  if(q.marginalDelta>0)adjusted++;
+ }
+}
+assert(adjusted>0);
+const equal=R.init();equal.locked[0]=true;equal.prefer[0]='ds';equal.pools.ds.cash=6;
+equal.parts=['z','a'].map(text=>({...t(0),text,tokens:10000}));
+const expected=R.plan(equal).rows.map(x=>x.id);
+assert.deepEqual(expected,['stop','ds']);
+const ranks=R.tieRanks(equal.parts);
+assert.deepEqual(R.plan({...equal,parts:equal.parts.map((p,i)=>({...p,text:'',tieRank:ranks[i]}))}).rows.map(x=>x.id),expected);
+const demand=R.need(s,'codex',4000);
+assert.deepEqual(demand,{left:2,week:1});
+assert.equal(R.opportunity(s.pools.codex,demand,{left:0,week:0},4000,R.defaults),5);
+console.log('DAG、角色、分档、500 组双模式穷举与 1,000 组随机置换通过。分配变化',changes);

@@ -53,7 +53,7 @@
     }
     return c;
   }
-  function topology(parts){
+  function topology(parts,priority){
     const done=new Set(),out=[];
     const ready=parts.map((t,i)=>{
       const a=t.after??[];
@@ -62,7 +62,8 @@
       return a;
     });
     while(out.length<parts.length){
-      const i=ready.findIndex((deps,i)=>!done.has(i+1)&&deps.every(x=>done.has(x)));
+      const i=priority?(priority.find(i=>!done.has(i+1)&&ready[i].every(x=>done.has(x)))??-1):
+        ready.findIndex((deps,i)=>!done.has(i+1)&&deps.every(x=>done.has(x)));
       if(i<0)throw Error('存在循环依赖');
       done.add(i+1);out.push(i);
     }
@@ -314,8 +315,7 @@
     s.preset='custom';s.elapsed+=m;
     return resets;
   }
-  function status(s,id){
-    const c=settings(s);
+  function status(s,id,c=settings(s)){
     const p=s.pools[id];
     if(!p.enabled)return ['off','未启用'];
     if(p.kind==='local')return ['ok','本地推理'];
@@ -335,9 +335,8 @@
     if(p.week<24||p.left<28||(p.monthly&&p.month<20))return ['warn','余量偏低'];
     return ['ok','可用'];
   }
-  function available(s,id) {
+  function available(s,id,c=settings(s)) {
     const p=s.pools[id];
-    const c=settings(s);
     return p.kind==='local'?{}:api(s,id)?{cash:p.cash}:{left:Math.max(0,p.left-c.shortReserve),week:Math.max(0,p.week-c.weekReserve),...(p.monthly?{month:Math.max(0,p.month-c.monthReserve)}:{})};
   }
   function need(s,id,n){
@@ -387,8 +386,8 @@
     topology(parts);
     return {parts,question:typeof data.question==='string'?data.question.trim().slice(0,200):''};
   }
-  function quote(s,t,id,info) {
-    const c=settings(s),local=s.pools[id].kind==='local';
+  function quote(s,t,id,info,c=settings(s)) {
+    const local=s.pools[id].kind==='local';
     const p=s.pools[id],isApi=api(s,id),[st,label]=info.state;
     const req=need(s,id,t.n),free=info.free,pref=t.preferred===id,q=s.abilities[id][t.role];
     const easy=t.level==='easy', hard=t.level==='hard';
@@ -413,40 +412,58 @@
     const headroom=isApi||local?0:Math.min(p.left,p.week,p.monthly?p.month:100)*.05;
     const score=Math.round((base+headroom+expire-pressure-costPenalty)*1000)/1000;
     const affinity=Math.round((base-(isApi&&easy?req.cash:0))*1000)/1000;
-    return {id,q,meets,req,affinity,preference,economy,skill:Math.round(skill*100)/100,opportunityCost,headroom:Math.round(headroom*100)/100,
+    return {id,q,meets,req,affinity,preference,economy,skill:Math.round(skill*100)/100,baseOpportunityCost:opportunityCost,marginalDelta:0,opportunityCost,headroom:Math.round(headroom*100)/100,
       expire,pressure,costPenalty,score,block,keys};
   }
   const greater=(a,b)=>{
     for(let i=0;i<a.length;i++)if(a[i]!==b[i])return a[i]>b[i];
     return false;
   };
+  // Stable final tie-break for equal demand. Snapshots can keep just the relative
+  // order, not the original descriptions. No locale-dependent comparison.
+  const cmp=(a,b)=>a<b?-1:a>b?1:0;
+  function identity(a,b){
+    return cmp(a.tieRank??0,b.tieRank??0)||cmp(String(a.id??''),String(b.id??''))||
+      cmp(a.text??'',b.text??'')||cmp(a.format??'',b.format??'')||cmp(a.advice??'',b.advice??'');
+  }
+  function tieRanks(parts){
+    const ranks=[];
+    parts.map((_,i)=>i).sort((a,b)=>identity(parts[a],parts[b])).forEach((i,j)=>{ranks[i]=j});
+    return ranks;
+  }
   function plan(s) {
-    const order=topology(s.parts);
+    const rules=settings(s),tasks=describe(s);
+    // Choose a canonical order among ready tasks only. The static strategy
+    // retains the original traversal, including historical tie-breaking.
+    const priority=rules.marginal?tasks.map(t=>t.index).sort((a,b)=>
+      tasks[b].target-tasks[a].target||tasks[a].role-tasks[b].role||tasks[b].n-tasks[a].n||
+      cmp(s.parts[a].privacy||'any',s.parts[b].privacy||'any')||identity(s.parts[a],s.parts[b])):null;
+    const order=topology(s.parts,priority);
     const privateTasks=new Set();
     for(const i of order)if(s.parts[i].privacy==='local_only'||s.parts[i].after?.some(n=>privateTasks.has(n-1)))privateTasks.add(i);
-    if(!privateTasks.size&&order.every((id,i)=>id===i))return solve(s);
+    if(!privateTasks.size&&order.every((id,i)=>id===i))return solve(s,tasks,rules);
     const mapped=order.map(index=>({...s.parts[index],privacy:privateTasks.has(index)?'local_only':'any',
       after:(s.parts[index].after||[]).map(n=>order.indexOf(n-1)+1)}));
-    const p=solve({...s,parts:mapped}),rows=[],quotes=[];
+    const sorted=order.map((index,i)=>{tasks[index].index=i;return tasks[index]});
+    const p=solve({...s,parts:mapped},sorted,rules),rows=[],quotes=[];
     for(const [i,j] of order.entries()){
       const restore=text=>text.replace(/等待前序任务 (.+)/,(_,refs)=>'等待前序任务 '+refs.split('、').map(k=>order[k-1]+1).join('、'));
       const reason=restore(p.rows[i].reason);
       for(const q of Object.values(p.quotes[i]))q.block=restore(q.block);
       rows[j]={...p.rows[i],index:j,reason};quotes[j]=p.quotes[i];
     }
-    for(const slot of Object.values(p.allocation))slot.roles=slot.roles.map(i=>order[i]);
+    for(const slot of Object.values(p.allocation))slot.roles=slot.roles.map(i=>order[i]).sort((a,b)=>a-b);
     return {...p,rows,quotes,order};
   }
-  function solve(s) {
-    const rules=settings(s);
-    const models=all(s), tasks=describe(s);
+  function solve(s,tasks,rules) {
+    const models=all(s);
     const info={},remaining={};
     for(const id of models){
-      remaining[id]=available(s,id);
-      info[id]={free:remaining[id],state:status(s,id)};
+      remaining[id]=available(s,id,rules);
+      info[id]={free:remaining[id],state:status(s,id,rules)};
     }
     const quotes=tasks.map(t=>{
-      const row={};for(const id of models)row[id]=quote(s,t,id,info[id]);
+      const row={};for(const id of models)row[id]=quote(s,t,id,info[id],rules);
       return row;
     });
     const positions=tasks.map((t,i)=>{
@@ -469,7 +486,7 @@
       const value=opportunity(p,q.req,free,tasks[i].n,rules);
       if(value===q.opportunityCost)return q;
       const costPenalty=+(value*rules[s.mode]*(tasks[i].level==='hard'?rules.hardCost:1)).toFixed(3);
-      return {...q,opportunityCost:value,costPenalty,score:+(q.score+q.costPenalty-costPenalty).toFixed(3)};
+      return {...q,opportunityCost:value,marginalDelta:Math.round((value-q.baseOpportunityCost)*1000)/1000,costPenalty,score:+(q.score+q.costPenalty-costPenalty).toFixed(3)};
     }
     let direct=true;
     const leftOver={};
@@ -570,7 +587,8 @@
       if(review)reason+=' · 能力 '+now.q+' 低于目标 '+t.target;
       return {...t,id,original,position,reason,review,changed:id!=='stop'&&id!==position};
     });
-    return {rows,quotes,allocation,solver:direct?'independent':'bounded',project:projectGrade(tasks),paused:rows.filter(r=>r.id==='stop').length,
+    const scoreUnits=best.picks.reduce((v,id,i)=>id==='stop'?v:v+scoreOf(quotes[i][id]),0);
+    return {rows,quotes,allocation,scoreUnits,solver:direct?'independent':'bounded',project:projectGrade(tasks),paused:rows.filter(r=>r.id==='stop').length,
       changed:rows.filter(r=>r.changed).length,review:rows.filter(r=>r.review).length,
       tokens:models.reduce((v,id)=>v+allocation[id].tokens,0),cash:models.reduce((v,id)=>v+allocation[id].cash,0)};
   }
@@ -605,7 +623,7 @@
         choices:p.rows.map(row=>name(s,row.id))};
     });
   }
-  const lib={dsModel,slug,gemini,guessRole,defaultRoles,topology,defaults,settings,apiCost,roleNames,validateProfile,recommend,quote,profile,compare,catalog,fit,init,copy,applyPreset,available,status,plan,run,ids,names,roles,templates,policies,presets,
+  const lib={need,opportunity,tieRanks,dsModel,slug,gemini,guessRole,defaultRoles,topology,defaults,settings,apiCost,roleNames,validateProfile,recommend,quote,profile,compare,catalog,fit,init,copy,applyPreset,available,status,plan,run,ids,names,roles,templates,policies,presets,
     all,api,name,examples,levels,cap,split,detect,describe,setProject,addModel,removeModel,advance,promptFor,parseAdvice};
   if(typeof module!=='undefined'&&module.exports)module.exports=lib;
   else root.Router=lib;
