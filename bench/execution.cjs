@@ -29,9 +29,16 @@ async function main(){
  const step=(step_index,state='DONE',step_type='user_input')=>({event:'step_update',step_update:{step_index,state,step_type}});
  const final={event:'result',result:{status:'SUCCESS',num_turns:2,structured_output:{content:'ok'},usage:{input_tokens:7,output_tokens:2}}};
  const stream=(...events)=>W.decode('agy',events.map(e=>JSON.stringify(e)).join('\n'));
- assert.deepEqual(stream(step(0,'ACTIVE'),step(0),step(1,'DONE','finish'),final).stream,{userSteps:1,results:1,providerTurns:2});
- assert.equal(stream(step(0),final).content,'ok');
- assert.equal(stream(step(0),{event:'result',result:{...final.result,structured_output:null,response:stdout}}).content,'ok');
+ const single={event:'result',result:{...final.result,num_turns:1}};
+ assert.equal(stream(step(0,'ACTIVE'),step(0),single).content,'ok');
+ const schemaSteps=[{event:'init'},step(0),step(2,'DONE','agent_response'),step(3),step(5,'DONE','finish')];
+ assert.deepEqual(stream(...schemaSteps,final).stream,{userSteps:2,results:1,providerTurns:2});
+ assert.equal(stream(...schemaSteps,final).content,'ok');
+ assert.equal(stream(step(0),{event:'result',result:{...single.result,structured_output:null,response:stdout}}).content,'ok');
+ for(const extra of [step(6),step(6,'DONE','tool'),final,{event:'init'}])assert(stream(...schemaSteps,extra,final).error);
+ for(const change of [{num_turns:3},{structured_output:null,response:stdout},{usage:null},{status:'ERROR'}]){
+  assert(stream(...schemaSteps,{event:'result',result:{...final.result,...change}}).error);
+ }
  for(const frames of [[final],[step(0),step(1),final],[step(0),final,final],[step(0,'ACTIVE'),final],
   [step(0),{...final,result:{...final.result,usage:null}}],[step(0),{...final,result:{...final.result,status:'ERROR'}}],
   [step(0),final,step(2)],[step(0),step(1,'DONE','tool'),final]])assert(stream(...frames).error);
@@ -41,6 +48,11 @@ async function main(){
  for(const id of ['codex','agy']){
   const req=W.invocation(id,'safe','PRIVATE');
   assert(!req.args.join(' ').includes('PRIVATE'));assert(req.stdin.includes('PRIVATE'));
+  if(id==='agy'){
+   const message='line 1\nline 2\n{"event":"user"}';
+   const stdin=W.invocation(id,'safe',message).stdin;
+   assert.equal(stdin.split('\n').length,2);assert.equal(JSON.parse(stdin).message.content,message);
+  }
  }
  let probes=0;
  const a=await operators(open({scan:async()=>scan(probes++?0:75),work:async({task})=>{
