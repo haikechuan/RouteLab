@@ -1,7 +1,7 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path');
 const {createHash}=require('node:crypto');
-const {permit,rootOf}=require('./approve.cjs');
+const {permit,rootOf,checkTicket}=require('./approve.cjs');
 const R=require('./router.js'),B=require('./bridge.cjs'),T=require('./telemetry.cjs');
 const formats=['js','html','json','css','md','txt','py'];
 const defaultPolicy={maxCalls:4,timeoutSeconds:90,stopAfterTokens:80000,switchAfterTokens:24000,apiCents:0};
@@ -34,6 +34,16 @@ function valid(name,content){
   return true;
  }catch{return false}
 }
+// An injected probe may ignore cancellation. Never resume routing on a late result.
+async function readFresh(scan,signal){
+ signal.throwIfAborted();
+ let reject;
+ const aborted=new Promise((_,fail)=>{reject=fail});
+ const cancel=()=>reject(signal.reason);
+ signal.addEventListener('abort',cancel,{once:true});
+ try{return await Promise.race([scan(signal),aborted])}
+ finally{signal.removeEventListener('abort',cancel)}
+}
 function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').work}){
  const root=rootOf(dir),p=policy(limits);
  let current,controller,completion;
@@ -65,25 +75,38 @@ function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').
   if(current?.state==='running')throw Error('已有执行进行中。');
   if(!data?.parts?.length||data.question||data.restored)throw Error('须先澄清需求并在当前会话新建计划。');
   const parts=structuredClone(data.parts),targets=files(parts),ticket=permit(root,planId),out=path.join(root,planId);
-  if(rootOf(root)!==root||fs.existsSync(out))throw Error('目录已改变或计划已经启动，不可重复执行。');
-  if(!fs.existsSync(ticket))return {planId,state:'awaiting_confirmation',executed:false,limits:p,targets};
-  const st=fs.lstatSync(ticket),age=Date.now()-st.mtimeMs;
-  if(!st.isFile()||st.size!==0||age< -1000||age>300000)throw Error('本地确认已失效。');
+  if(rootOf(root)!==root||fs.lstatSync(out,{throwIfNoEntry:false}))throw Error('目录已改变或计划已经启动，不可重复执行。');
+  B.checkRoles(B.resources(profile?{profile}:{demo:true}).s,parts);
+  const st=fs.lstatSync(ticket,{throwIfNoEntry:false});
+  if(!st)return {planId,state:'awaiting_confirmation',executed:false,limits:p,targets};
+  checkTicket(st);
   fs.mkdirSync(out,{mode:0o700});
   fs.unlinkSync(ticket);
   controller=new AbortController();
   current={planId,state:'running',executed:false,limits:p,targets,receipts:[],decisions:[],tokens:0,estimatedCents:0,completed:[]};
-  completion=run(current,controller.signal,parts,out).catch(()=>{current.state='interrupted'});
+  const job=current,signal=controller.signal;
+  completion=run(job,signal,parts,out).catch(()=>{
+   const rec=job.receipts.at(-1);
+   if(signal.aborted)job.state='cancelled';
+   else{
+    job.state='interrupted';
+    console.error('[RouteLab] execution · '+job.stage+' · unexpected');
+   }
+   if(rec&&['running','returned'].includes(rec.state))rec.state=job.state;
+  }).finally(()=>{delete job.stage});
   return status(planId);
  }
  async function run(job,signal,parts,out){
   const done=new Map(),spent={},avoid=new Set(),attempts={},order=R.topology(parts);
-  let t=await scan(),last={},cost=0;
+  job.stage='scan';
+  let t=await readFresh(scan,signal),last={},cost=0;
   const stop=state=>{job.state=state};
   while(done.size<parts.length){
    if(signal.aborted)return stop('cancelled');
    if(job.receipts.length>=p.maxCalls||job.tokens>=p.stopAfterTokens)return stop('budget_stop');
+   job.stage='routing';
    const {s}=B.resources({profile,telemetry:t,strict:true});
+   B.checkRoles(s,parts);
    prepare(s,avoid,cost);
    const original=order.filter(i=>!done.has(i));
    const pending=original.map(i=>({...parts[i],after:parts[i].after.filter(n=>!done.has(n-1)).map(n=>original.indexOf(n-1)+1)}));
@@ -117,9 +140,13 @@ function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').
     if(upper>s.pools.ds.cash||price.hit>price.miss||price.miss<=0||price.output<=0){avoid.add('ds');continue}
    }
    if(job.tokens+row.n>p.stopAfterTokens)return stop('budget_stop');
-   const rec={task:i+1,target,...route,attempt:(attempts[i]||0)+1,before:readings(t),state:'running'};
+   const rec={task:i+1,target,...route,estimatedTokens:row.n,durationMs:null,attempt:(attempts[i]||0)+1,before:readings(t),state:'running'};
    job.receipts.push(rec);
-   const raw=await work({id,model:route.model,effort:route.effort,task,signal,timeoutSeconds:p.timeoutSeconds});
+   job.stage='worker';
+   let raw;
+   const start=performance.now();
+   try{raw=await work({id,model:route.model,effort:route.effort,task,signal,timeoutSeconds:p.timeoutSeconds})}
+   finally{rec.durationMs=Math.round(performance.now()-start)}
    const response=id==='agy'&&!raw.error?require('./workers.cjs').artifact(raw,target):raw;
    rec.usage=response.usage||null;rec.state=response.error||'returned';
    if(response.stream)rec.stream=response.stream;
@@ -134,7 +161,8 @@ function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').
     }
    }
    if(signal.aborted)return stop('cancelled');
-   t=await scan();rec.after=readings(t);
+   job.stage='scan';
+   t=await readFresh(scan,signal);rec.after=readings(t);
    if(signal.aborted)return stop('cancelled');
    if(id==='ds')cost+=Math.max(rec.estimatedCents||0,rec.after.dsCents===null?0:rec.before.dsCents-rec.after.dsCents);
    if(response.error||!valid(target,response.content)){
@@ -145,6 +173,7 @@ function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').
     if(rec.state!=='invalid_output'||route.tier==='deep')avoid.add(id);
     continue;
    }
+   job.stage='output';
    if(rootOf(out)!==out)return stop('directory_changed');
    fs.writeFileSync(path.join(out,target),response.content,{flag:'wx',mode:0o600});
    rec.sha256=createHash('sha256').update(response.content).digest('hex');

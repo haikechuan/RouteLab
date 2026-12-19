@@ -30,13 +30,14 @@ function classify(error,text=''){
  if(/EPERM|EACCES|ENOENT|EINVAL/.test(error?.code))return 'launch';
  return 'network';
 }
-async function run(file,args,timeout=4000){
+async function run(file,args,timeout=4000,signal){
+ signal?.throwIfAborted();
  const entry=resolveCli(file);
  if(!entry)return {ok:false,out:'',help:'',error:'launch'};
  return new Promise(resolve=>{
-  execFile(entry.file,[...entry.args,...args],{cwd:os.homedir(),windowsHide:true,timeout,env:childEnv(),maxBuffer:1024*1024},(error,out,err)=>{
+  execFile(entry.file,[...entry.args,...args],{cwd:os.homedir(),windowsHide:true,timeout,signal,env:childEnv(),maxBuffer:1024*1024},(error,out,err)=>{
     const reason=error?classify(error,err+out):null;
-    if(reason)warn('agy '+(args[0]==='-p'?'/usage':args[0]),reason);
+    if(reason&&!signal?.aborted)warn('agy '+(args[0]==='-p'?'/usage':args[0]),reason);
     resolve({ok:!error,out,auth:reason==='login'||/login required|authentication required|not authenticated|waiting for authentication/i.test(err+out),
      error:reason,help:args[0]==='--help'?out+err:''});
   });
@@ -57,7 +58,8 @@ function codexResult(reply,usage,models){
   models:unique((Array.isArray(models?.data)?models.data:[]).map(m=>m?.model)),windows,
   lifetimeTokens:count(usage?.summary?.lifetimeTokens),source:'Codex app-server'};
 }
-function readCodex(file){
+function readCodex(file,signal){
+ signal?.throwIfAborted();
  if(!file||process.env.ROUTELAB_IN_PROBE)return Promise.resolve({...codexResult(),state:file?'unknown':'missing'});
  return new Promise(resolve=>{
   const entry=resolveCli(file);
@@ -67,9 +69,11 @@ function readCodex(file){
   let settled=false;
   // Allow for slow quota reads without extending the worker time limit.
   const timer=setTimeout(()=>finish('timeout'),14000);
+  const cancel=()=>finish();
+  signal?.addEventListener('abort',cancel,{once:true});
   function finish(reason){
     if(settled)return;
-    settled=true;clearTimeout(timer);
+    settled=true;clearTimeout(timer);signal?.removeEventListener('abort',cancel);
     proc.stdin.end();proc.kill();
     const result=codexResult(results[2],results[4],results[3]);
     if(reason)warn('Codex',reason);
@@ -189,16 +193,16 @@ async function queryAgy(file,runCli){
  if(parsed.state==='unknown'){warn('agy','invalid');parsed.state='invalid'}
  return {...info,...parsed};
 }
-async function json(url,headers={},timeout=2500,label,check=x=>x!==null&&typeof x==='object'){
+async function json(url,headers={},timeout=2500,label,check=x=>x!==null&&typeof x==='object',signal){
  let state='invalid';
  try{
-  const r=await fetch(url,{headers,redirect:'error',signal:AbortSignal.timeout(timeout)});
+  const r=await fetch(url,{headers,redirect:'error',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(timeout)]):AbortSignal.timeout(timeout)});
   if(r.ok){
    const data=await r.json();
    if(check(data))return {data};
   }else state=r.status===401?'login':r.status===429?'limited':'http';
  }catch(e){state=classify(e)}
- if(label)warn(label,state);
+ if(label&&!signal?.aborted)warn(label,state);
  return {error:state};
 }
 function balance(payload){
@@ -214,38 +218,41 @@ function balance(payload){
  const cny=balances.find(b=>b.currency==='CNY');
  return cny?{state:'ok',balances,cents:cny.cents}:{state:'currency',balances};
 }
-async function deepseek(){
+async function deepseek(signal){
  const key=process.env.DEEPSEEK_API_KEY;
  if(!key)return {state:'noKey',models:[]};
  const headers={Authorization:'Bearer '+key};
  const [b,m]=await Promise.all([
-  json('https://api.deepseek.com/user/balance',headers,4800,'DeepSeek balance'),
-  json('https://api.deepseek.com/models',headers,4800,'DeepSeek models',x=>Array.isArray(x?.data))]);
+  json('https://api.deepseek.com/user/balance',headers,4800,'DeepSeek balance',undefined,signal),
+  json('https://api.deepseek.com/models',headers,4800,'DeepSeek models',x=>Array.isArray(x?.data),signal)]);
  const amount=b.error?{state:b.error}:balance(b.data);
  if(amount.state==='unknown'){warn('DeepSeek balance','invalid');amount.state='invalid'}
  return {...amount,models:unique((m.data?.data||[]).map(t=>t?.id)),...(m.error?{catalogError:m.error}:{})};
 }
-async function alma(){
+async function alma(signal){
  const base='http://127.0.0.1:23001/api/';
- const health=await json(base+'health',{},1100,undefined,x=>x?.status==='ok');
+ const health=await json(base+'health',{},1100,undefined,x=>x?.status==='ok',signal);
  if(!health.data)return {online:false,state:health.error,models:[],usage:[]};
  const [m,u]=await Promise.all([
-   json(base+'models',{},2500,'Alma models',x=>Array.isArray(x?.data)),
-   json(base+'usage/stats?period=month',{},2500,'Alma usage',x=>Array.isArray(x?.byModel))]);
+   json(base+'models',{},2500,'Alma models',x=>Array.isArray(x?.data),signal),
+   json(base+'usage/stats?period=month',{},2500,'Alma usage',x=>Array.isArray(x?.byModel),signal)]);
  return {online:true,state:m.error||u.error||'ok',models:unique((m.data?.data||[]).map(t=>t?.id)),
   usage:(u.data?.byModel||[]).filter(t=>t?.providerId==='deepseek'&&validName(t.modelId)&&count(t.totalTokens)!==null)
   .map(t=>({model:t.modelId,tokens:t.totalTokens,cached:count(t.cachedTokens)}))};
 }
-async function scan(){
+async function scan(signal){
+ signal?.throwIfAborted();
  const start=Date.now(),{paths,agents}=inventory();
  const safe=(label,promise,fallback)=>promise.catch(e=>{
+   signal?.throwIfAborted();
    const state=classify(e);warn(label,state);return {...fallback,state};
  });
  const [codex,agy,ds,host,ollama,lm]=await Promise.all([
-  safe('Codex',readCodex(paths.codex),codexResult()),safe('agy',readAgy(paths.agy),{models:[],windows:[],groups:[]}),
-  safe('DeepSeek',deepseek(),{models:[]}),safe('Alma',alma(),{online:false,models:[],usage:[]}),
-  json('http://127.0.0.1:11434/api/tags',{},850,undefined,x=>Array.isArray(x?.models)),
-  json('http://127.0.0.1:1234/v1/models',{},850,undefined,x=>Array.isArray(x?.data))]);
+  safe('Codex',readCodex(paths.codex,signal),codexResult()),safe('agy',readAgy(paths.agy,(file,args,ms)=>run(file,args,ms,signal)),{models:[],windows:[],groups:[]}),
+  safe('DeepSeek',deepseek(signal),{models:[]}),safe('Alma',alma(signal),{online:false,models:[],usage:[]}),
+  json('http://127.0.0.1:11434/api/tags',{},850,undefined,x=>Array.isArray(x?.models),signal),
+  json('http://127.0.0.1:1234/v1/models',{},850,undefined,x=>Array.isArray(x?.data),signal)]);
+ signal?.throwIfAborted();
  const localModels={ollama:unique((ollama.data?.models||[]).map(t=>t?.name)),lms:unique((lm.data?.data||[]).map(t=>t?.id))};
  const local=unique([...localModels.ollama,...localModels.lms]);
  if(host.online)agents.push('Alma');
@@ -292,7 +299,7 @@ function apply(s,t,{strict=false,profile}={}){
  const windows=grouped.filter(w=>groups.length===1&&w.group===groups[0]);
  const subs={codex:t.codex,agy:t.agy};
  if(valid&&personal&&windows.length===2&&[300,10080].every(m=>windows.some(w=>w.minutes===m&&pct(w.remaining)&&(!w.reset||Date.parse(w.reset)>seen)))){
-  grant('agyPartner',{...s.pools.agy,name:'Antigravity · Partner'},[94,93,94]);
+  grant('agyPartner',{...R.init().pools.agy,...s.pools.agyPartner,enabled:true,name:'Antigravity · Partner'},[94,93,94]);
   subs.agyPartner={state:'ok',windows,models:t.agy.models};
  }
  for(const [id,r] of Object.entries(subs)){
@@ -327,7 +334,7 @@ function apply(s,t,{strict=false,profile}={}){
   if(strict||!/^extra[123]$/.test(id))s.pools[id].enabled=false;
   notes[id]=strict?'未核验 · 严格模式停用':s.pools[id].enabled?'未核验 · 仅按自定义模拟上限规划':'未核验 · 已手动停用';
  }
- for(const id of R.ids)if(!s.pools[id].enabled&&notes[id].includes('余 '))notes[id]+=' · 已手动停用';
+ for(const id of Object.keys(subs))if(!s.pools[id].enabled&&notes[id].includes('余 '))notes[id]+=' · 已手动停用';
  for(const [id,name] of [['ollama','Ollama'],['lmstudio','LM Studio']]){
   const models=t[id]?.models||t.localModels?.[id==='ollama'?'ollama':'lms'];
   if(valid&&models?.length){

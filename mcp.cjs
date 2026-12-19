@@ -37,9 +37,21 @@ const record=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
 const fields=(obj,names)=>record(obj)&&Object.keys(obj).every(k=>names.includes(k));
 const result=(id,value)=>({jsonrpc:'2.0',id,result:value});
 const error=(id,code,message)=>({jsonrpc:'2.0',id,error:{code,message}});
+// REST routes, slash-command names and a bare scheme are legitimate task prose.
+const restricted=[
+ /(?:sk-|gh[pousr]_|github_pat_|glpat-|xox[baprs]-)[a-z0-9_-]{8,}|\b(?:bearer\s+|(?:api[_-]?key|access[_-]?token)\s*[:=]\s*["']?)[a-z0-9._~-]{8,}/i,
+ /(?:^|[^a-z0-9])[a-z]:[\\/]|\\\\|(?:^|[^a-z0-9_])(?:\.{1,2}|~)[\\/]|(?:^|[^a-z0-9_/])\/(?:etc|var|usr|bin|sbin|home|root|opt|tmp|private|dev|proc|sys|mnt|run|boot|media|srv|applications|library|users|volumes|windows|program files)(?:[\\/]|$|\s)/i,
+ /\/\/(?:[a-z0-9_\[\]-]|[\p{L}]{1,63}\.)|file:\/|(?:^|[^\w])www\.[\w-]+\./iu,
+ /\b(?:powershell|pwsh|cmd|bash|sh|zsh|dash|node|python\d?|perl)(?:\.exe)?\s+(?:[^\r\n]{0,80}\s)?[-/](?:[eilx]*c|k|e|command|encodedcommand|enc|file|eval)\b|\$\(|\b(?:invoke-expression|iex|start-process|curl|wget|rm|del|sudo|chmod)\s+[-/\w$]/i
+];
+const unsafe=x=>restricted.some(re=>re.test(x));
 function session(opts={}){
  const saved=new Map();
- const labels=opts.profile?R.roleNames(B.resources({profile:opts.profile}).s):R.roles;
+ function discoverRoles(){
+  if(!opts.profile)return R.roles;
+  try{return R.roleNames(B.resources({profile:opts.profile}).s)}
+  catch{console.error('[RouteLab] profile · invalid · default roles');return R.roles}
+ }
  const last=opts.preview?.restore?.();
  if(last)saved.set(last.planId,{...last.data,restored:true});
  const advertised=opts.live?[...tools,{
@@ -69,6 +81,8 @@ function session(opts={}){
    const {s}=B.resources(current);
    return typed({...telemetry,notes:s.resourceNotes});
   }
+  const loaded=B.resources(current),labels=R.roleNames(loaded.s);
+  const roleIds=loaded.s.roleIds||R.defaultRoles;
   let data,planId;
   if(name==='routelab_plan'){
    if(!fields(args,['tasks','question'])||!Array.isArray(args.tasks)||
@@ -79,7 +93,8 @@ function session(opts={}){
    const long=args.tasks.findIndex(t=>typeof t.text==='string'&&t.text.length>task.properties.text.maxLength);
    if(long!==-1)throw Error('第 '+(long+1)+' 项 text 超过 500 字，请保留接口和验收条件，压缩后重新提交计划。');
    data=R.parseAdvice(JSON.stringify(args),labels);
-   if([data.question,...data.parts.flatMap(t=>[t.text,t.advice])].some(x=>/(?:\b(?:sk-|ghp_|github_pat_)[a-z0-9_-]{12,}|[a-z]+:\/\/|[a-z]:[\\/]|\\\\|(?:^|\s)\.{0,2}\/\S|\b(?:powershell|cmd\.exe|bash|sh)\s+-?\/??[ce]\b)/i.test(x)))throw Error('请移除密钥、路径、URL 和命令，仅描述工作目标。');
+   if([data.question,...data.parts.flatMap(t=>[t.text,t.advice])].some(unsafe))throw Error('请移除密钥、路径、URL 和命令，仅描述工作目标。');
+   data.parts.forEach(p=>{p.roleKey=roleIds[p.role]});
    if(opts.runner)data.parts.forEach((p,i)=>{
      const fmt=args.tasks[i].format??'md';
      if(!E.formats.includes(fmt))throw Error('不支持的文件类型。');
@@ -91,12 +106,12 @@ function session(opts={}){
    if(!fields(args,['planId'])||!saved.has(planId))throw Error('没有此计划。请使用本进程返回的 planId。');
    data=saved.get(planId);
   }
-  const answer=B.advise(data,{...current,planId});
+  const answer=B.advise(data,{...current,planId},loaded);
   if(!saved.has(planId)){
    if(!opts.preview&&!opts.runner){
    // Replanning only needs role, level, dependency and the token estimate derived from text.
    data.parts=R.describe({...R.init(),parts:data.parts}).map((t,i)=>({
-    role:t.role,level:t.level,privacy:data.parts[i].privacy,after:data.parts[i].after,text:'',tokens:t.n===500?500:null
+    role:t.role,roleKey:data.parts[i].roleKey,level:t.level,privacy:data.parts[i].privacy,after:data.parts[i].after,text:'',tokens:t.n===500?500:null
    }));
 
    }
@@ -124,11 +139,11 @@ function session(opts={}){
   if(method==='resources/list')return result(id,{resources:[{uri,name:'RouteLab rules',mimeType:'text/markdown'}]});
   if(method==='resources/read')return params?.uri===uri?result(id,{contents:[{uri,mimeType:'text/markdown',text:require('node:fs').readFileSync(require('node:path').join(__dirname,'调度规则说明.md'),'utf8')}]}):error(id,-32602,'Unknown resource');
   if(method==='prompts/list')return result(id,{prompts:[{name:'plan',description:'按需求拆分，默认只规划'}]});
-  if(method==='prompts/get')return params?.name==='plan'?result(id,{messages:[{role:'user',content:{type:'text',text:R.promptFor('请先询问需求。分析后调用 routelab_plan，不要执行。')}}]}):error(id,-32602,'Unknown prompt');
+  if(method==='prompts/get')return params?.name==='plan'?result(id,{messages:[{role:'user',content:{type:'text',text:R.promptFor('请先询问需求。分析后调用 routelab_plan，不要执行。',discoverRoles())}}]}):error(id,-32602,'Unknown prompt');
   if(method==='tools/list')return result(id,{tools:advertised.map(t=>{
     if(t.name==='routelab_status'||actions.includes(t))return t;
     if(t.name==='routelab_plan'){
-     t=structuredClone(t);t.inputSchema.properties.tasks.items.properties.role.enum=labels;
+     t=structuredClone(t);t.inputSchema.properties.tasks.items.properties.role.enum=discoverRoles();
      if(opts.runner)t.inputSchema.properties.tasks.items.properties.format={type:"string",enum:E.formats};
     }
     return {...t,description:t.description+(opts.preview?' 自动更新本机分工快照。':''),
@@ -162,7 +177,7 @@ function main(args){
  else if(!options.live&&args[0]==='--demo'&&args.length===1)options.demo=true;
  else if(args.length){console.error('Usage: node mcp.cjs [--board] [--live | --verified-only] [--demo | --profile path]');process.exitCode=1;return}
  const collect=options.live?require('./telemetry.cjs').collector():null;
- if(dir)options.runner=E.executor({dir,scan:()=>collect(true),profile:options.profile,limits:{
+ if(dir)options.runner=E.executor({dir,scan:signal=>require('./telemetry.cjs').scan(signal),profile:options.profile,limits:{
    maxCalls:Number(process.env.ROUTELAB_MAX_CALLS??4),
    switchAfterTokens:Number(process.env.ROUTELAB_SWITCH_TOKENS??24000),
    stopAfterTokens:Number(process.env.ROUTELAB_STOP_TOKENS??80000),
@@ -176,19 +191,25 @@ function main(args){
 }
 function queue(dispatch,collect,send){
  let tail=Promise.resolve();
- async function handle(line){
+ return line=>{
   let request;
   if(Buffer.byteLength(line)>65536)return send(error(null,-32600,'Request too large'));
   try{request=JSON.parse(line)}catch{return send(error(null,-32700,'Parse error'))}
-  try{
-   const tool=request?.method==='tools/call'?request.params:null;
-   const fresh=tool?.name==='routelab_status'&&tool.arguments?.refresh===true;
-   const telemetry=collect&&['routelab_plan','routelab_replan','routelab_status'].includes(tool?.name)?await collect(fresh):undefined;
-   const reply=await dispatch(request,telemetry);
-   if(reply)send(reply);
-  }catch{send(error(request?.id??null,-32603,'Local request failed'))}
- }
- return line=>tail=tail.then(()=>handle(line)).catch(()=>console.error('RouteLab transport error'));
+  const tool=request?.method==='tools/call'?request.params:null;
+  const read=collect&&['routelab_plan','routelab_replan','routelab_status'].includes(tool?.name);
+  async function handle(){
+   try{
+    const fresh=tool?.name==='routelab_status'&&tool.arguments?.refresh===true;
+    const telemetry=read?await collect(fresh):undefined;
+    const reply=await dispatch(request,telemetry);
+    if(reply)send(reply);
+   }catch{send(error(request?.id??null,-32603,'Local request failed'))}
+  }
+  // Only snapshot reads need serialization. Dispatch control messages synchronously
+  // up to their first await, including execute followed by cancel in the same chunk.
+  if(!read)return handle();
+  return tail=tail.then(handle).catch(()=>console.error('RouteLab transport error'));
+ };
 }
 if(require.main===module)main(process.argv.slice(2));
 module.exports={session,queue};
