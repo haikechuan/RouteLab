@@ -56,7 +56,7 @@ async function agy(){
  const probe=async(version,direct,num_turns)=>{
   let calls=0;
   const answer=await T.readAgy('agy',async(file,[arg])=>{
-   const help='  models   list\n  --print --output-format --disable-slash-commands\n'+(direct?' usage  stats':'');
+   const help='  models   list\n  --print --output-format --disable-slash-commands --input-format --json-schema --settings --sandbox --model\n'+(direct?' usage  stats':'');
    const out={'--version':version,'--help':help,models:'new-model:free\tSynthetic',usage:agyData,
      '-p':JSON.stringify({response:agyData,command:{name:'usage'},status:'SUCCESS',num_turns})}[arg];
    if(arg==='-p'||arg==='usage'){assert.equal(arg,direct?'usage':'-p');calls++}
@@ -65,6 +65,7 @@ async function agy(){
   return {answer,calls};
  };
  const legacy=await probe('1.5.19',false,0);
+ assert.deepEqual(legacy.answer.hints,[]);
  assert.equal(legacy.answer.state,'ok');assert.deepEqual(legacy.answer.models,['new-model:free']);
  assert.equal((await probe('1.5.22',true,0)).answer.state,'ok');
  assert.equal((await probe('2.1.0',false,0)).calls,0);
@@ -85,8 +86,13 @@ async function agy(){
   return deadline>=10000?{ok:true,out:agyData}:{ok:false,error:'timeout'};
  }
  assert.equal((await T.readAgy('agy',slowUsage)).state,'ok');
+ const mismatch=await T.readAgy('agy',(...args)=>args[1][0]==='models'?{ok:false,auth:true,error:'login'}:
+   args[1][0]==='usage'?{ok:true,out:agyData}:slowUsage(...args));
+ assert.equal(mismatch.account,'check-account');assert.equal(mismatch.state,'ok');
+ assert.equal(mismatch.models.length,0);assert.match(mismatch.hints[0],/账号/);
  const late=await T.readAgy('agy',(...args)=>args[1][0]==='usage'?{ok:false,error:'timeout'}:slowUsage(...args));
  assert.equal(late.state,'timeout');assert.deepEqual(late.windows,[]);
+ assert(late.models.length);assert.equal(late.account,'unknown');
 }
 async function cache(){
  let clock=now,calls=0,release;
@@ -100,6 +106,12 @@ async function cache(){
  clock+=200;assert.equal((await get()).n,2);
  clock+=400;assert.equal((await get()).n,3);
  clock+=2000;assert.equal((await get()).n,3);
+ const fresh=await get.fresh(new AbortController().signal);assert.equal(fresh.n,4);assert.equal((await get()).n,4);
+ let finish;
+ const racing=T.collector(signal=>signal?{n:2}:new Promise(resolve=>{finish=resolve}),()=>clock);
+ const old=racing();await Promise.resolve();
+ await racing.fresh(new AbortController().signal);finish({n:1});
+ assert.equal((await old).n,2);assert.equal((await racing()).n,2);
 }
 async function network(){
  const key=process.env.DEEPSEEK_API_KEY,fetch=global.fetch;

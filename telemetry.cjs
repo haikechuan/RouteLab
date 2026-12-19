@@ -155,10 +155,13 @@ function agyCapabilities(help,version){
 }
 async function readAgy(file,runCli=run){
  const r=await queryAgy(file,runCli);
- const account=r.state==='login'?'login-required':r.models.length||r.state==='ok'?'signed-in':'unknown';
+ const account=r.state==='login'?'login-required':r.catalogError==='login'?'check-account':
+  r.state==='ok'?'signed-in':'unknown';
  const hints=[];
- if(r.state==='login')hints.push('请核对 agy 登录账号与桌面端是否一致。');
- else if(r.source==='agy /usage'||r.state==='unsupported')hints.push('额度命令兼容模式，可升级到支持 agy usage 的版本。');
+ if(r.state==='login'||r.catalogError==='login')hints.push('请核对 agy 登录状态与桌面端账号，额度和目录可能来自不同会话。');
+ else if(r.state==='unsupported')hints.push('当前 CLI 没有可核验的额度入口，请检查是否支持 agy usage。');
+ else if(r.state==='ok'&&(!r.models.length||!r.capabilities?.model||!r.capabilities.structured))
+  hints.push('额度可见，自动执行所需的模型目录或结构化能力尚未确认。');
  return {plan:'unknown',...r,account,hints};
 }
 async function queryAgy(file,runCli){
@@ -173,8 +176,9 @@ async function queryAgy(file,runCli){
   caps.models?runCli(file,['models'],12000):null,
   caps.usage?runCli(file,['usage'],16000):null
  ]);
- if(models?.auth)return {...info,state:'login'};
- info.models=unique((models?.ok?models.out:'').split(/\r?\n/)
+ if(models?.auth||models&&!models.ok)info.catalogError=models.auth?'login':models.error||'unknown';
+ if(models?.auth&&!direct)return {...info,state:'login'};
+ info.models=unique((models?.ok&&!models.auth?models.out:'').split(/\r?\n/)
    .map(s=>s.trim().replace(/^[-*]\s*/, '').split(/\t| {2,}/)[0]).filter(x=>!/^models?$|^fetching |^available /i.test(x)));
  const legacy=!caps.usage&&caps.slash&&models?.ok&&info.models.length;
  if(!caps.usage&&!legacy)return {...info,state:models?.error||help.error||'unsupported'};
@@ -240,7 +244,7 @@ async function alma(signal){
   usage:(u.data?.byModel||[]).filter(t=>t?.providerId==='deepseek'&&validName(t.modelId)&&count(t.totalTokens)!==null)
   .map(t=>({model:t.modelId,tokens:t.totalTokens,cached:count(t.cachedTokens)}))};
 }
-async function scan(signal){
+async function scan(signal,{includeAlma=false}={}){
  signal?.throwIfAborted();
  const start=Date.now(),{paths,agents}=inventory();
  const safe=(label,promise,fallback)=>promise.catch(e=>{
@@ -249,27 +253,29 @@ async function scan(signal){
  });
  const [codex,agy,ds,host,ollama,lm]=await Promise.all([
   safe('Codex',readCodex(paths.codex,signal),codexResult()),safe('agy',readAgy(paths.agy,(file,args,ms)=>run(file,args,ms,signal)),{models:[],windows:[],groups:[]}),
-  safe('DeepSeek',deepseek(signal),{models:[]}),safe('Alma',alma(signal),{online:false,models:[],usage:[]}),
+  safe('DeepSeek',deepseek(signal),{models:[]}),includeAlma?safe('Alma',alma(signal),{online:false,models:[],usage:[]}):null,
   json('http://127.0.0.1:11434/api/tags',{},850,undefined,x=>Array.isArray(x?.models),signal),
   json('http://127.0.0.1:1234/v1/models',{},850,undefined,x=>Array.isArray(x?.data),signal)]);
  signal?.throwIfAborted();
  const localModels={ollama:unique((ollama.data?.models||[]).map(t=>t?.name)),lms:unique((lm.data?.data||[]).map(t=>t?.id))};
  const local=unique([...localModels.ollama,...localModels.lms]);
- if(host.online)agents.push('Alma');
- return {at:now(),elapsedMs:Date.now()-start,agents,codex,agy,ds,alma:host,local,localModels,ollama:{models:localModels.ollama},lmstudio:{models:localModels.lms}};
+ if(host?.online)agents.push('Alma');
+ return {at:now(),elapsedMs:Date.now()-start,agents,codex,agy,ds,...(host?{alma:host}:{}),local,localModels,ollama:{models:localModels.ollama},lmstudio:{models:localModels.lms}};
 }
 function collector(read=scan,clock=Date.now){
- let cached,pending,forced;
- function start(){
-  return Promise.resolve().then(()=>read()).then(data=>{
+ let cached,pending,forced,epoch=0;
+ function publish(data){
    const start=clock();
    const resets=[...(data.codex?.windows||[]),...(data.agy?.groupWindows||data.agy?.windows||[])]
     .map(w=>Date.parse(w.reset)).filter(n=>n>start);
    cached={start,data,until:Math.max(start+500,Math.min(start+60000,...resets))};
    return data;
-  });
  }
- return function get(force=false){
+ function start(){
+  const generation=epoch;
+  return Promise.resolve().then(()=>read()).then(data=>generation===epoch?publish(data):cached?.data??data);
+ }
+ function get(force=false){
   if(forced)return forced;
   if(force){
    // A forced read must begin after the request. Coalesce other forced reads.
@@ -280,12 +286,21 @@ function collector(read=scan,clock=Date.now){
   if(cached&&clock()<cached.until&&clock()>=cached.start)return Promise.resolve(cached.data);
   pending=start().finally(()=>{pending=null});
   return pending;
+ }
+ // A worker requires its own cancellable read. Do not cancel a host reader or
+ // let an older in-flight snapshot replace the post-execution measurements.
+ get.fresh=async signal=>{
+  const data=await read(signal);
+  signal?.throwIfAborted();
+  epoch++;
+  return publish(data);
  };
+ return get;
 }
 const labels={network:'网络错误',timeout:'查询超时',http:'HTTP 请求失败',invalid:'返回结构异常',limited:'HTTP 429 限流',launch:'CLI 启动失败',missing:'未检测到 CLI',unknown:'查询未成功',login:'鉴权失败或未登录（HTTP 401）',unsupported:'CLI 不支持额度命令',
  partial:'窗口不完整或未选额度组',blocked:'账号不可用',noKey:'未提供独立 API Key',currency:'无可核对的人民币余额',ok:'已读取'};
 function apply(s,t,{strict=false,profile}={}){
- const notes={},seen=Date.now();
+ const notes={},verified={},seen=Date.now();
  const valid=seen-Date.parse(t.at)<75000&&seen>=Date.parse(t.at);
  const grant=(id,pool,scores)=>{
   const old=s.pools[id];
@@ -309,6 +324,7 @@ function apply(s,t,{strict=false,profile}={}){
   const a=r.windows.find(w=>w.minutes===300),b=r.windows.find(w=>w.minutes===10080);
   const fresh=w=>w&&pct(w.remaining)&&(!w.reset||Date.parse(w.reset)>seen);
   const ready=valid&&(id==='codex'||personal)&&r.state==='ok'&&fresh(a)&&fresh(b);
+  verified[id]=ready;
   p.used=id==='codex'?r.lifetimeTokens??0:0;
   p.left=ready?Math.floor(a.remaining):0;p.week=ready?Math.floor(b.remaining):0;
   p.monthly=false;
@@ -319,10 +335,11 @@ function apply(s,t,{strict=false,profile}={}){
    notes[id]=id==='agy'&&!personal?'Team / PAYG 套餐没有已核验的个人窗口':r.state==='ok'?'数据超过有效期，待重读':labels[r.state]||'未知';
   }else notes[id]=(a.group?a.group+' · ':'')+'短期余 '+p.left+'% · 周余 '+p.week+'%';
  }
- const api=s.pools.ds,r=t.ds,hasModel=t.alma.models.some(m=>/^deepseek[-.]/i.test(m))||r.models.length>0;
+ const api=s.pools.ds,r=t.ds,hasModel=t.alma?.models?.some(m=>/^deepseek[-.]/i.test(m))||r.models.length>0;
  api.models=r.models;
- api.used=t.alma.usage.reduce((n,m)=>n+m.tokens,0);
- if(valid&&r.state==='ok'){
+ api.used=(t.alma?.usage||[]).reduce((n,m)=>n+m.tokens,0);
+ verified.ds=valid&&r.state==='ok';
+ if(verified.ds){
   api.cash=profile?Math.min(api.cash,r.cents):Math.min(api.budget,r.cents);
   notes.ds='人民币余额已核对 · 受项目预算限制'+(r.balances?.some(b=>b.currency==='USD')?' · 美元单列不换算':'');
  }else if(valid&&r.state==='noKey'&&!strict&&profile&&hasModel&&api.enabled){
@@ -342,7 +359,7 @@ function apply(s,t,{strict=false,profile}={}){
    notes[id]='已读取本机模型目录 · 不计云端费用';
   }
  }
- s.telemetry=t;s.resourceNotes=notes;s.preset='custom';
+ s.telemetry=t;s.verified=verified;s.resourceNotes=notes;s.preset='custom';
  return {s,source:'本机采集 · 仅作规划，消耗与费用为预测'};
 }
 module.exports={inventory,executable,readCodex,readAgy,resetAt,agyCapabilities,deepseek,parseAgy,codexResult,balance,apply,scan,collector,labels};

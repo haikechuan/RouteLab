@@ -10,6 +10,7 @@ const help='RouteLab '+version+'\n'+
   '  node cli.cjs --scan | --desktop  [--profile 文件] [--verified-only]\n'+
   '  node cli.cjs --config | --codex | --dsh  [--board] [--demo | --live | --verified-only] [--profile 文件]\n'+
   '  node cli.cjs --config --execute 已有输出目录 [--profile 文件]\n  node cli.cjs --help | --version\n'+
+  '--alma 额外读取本机 Alma 模型与月度用量，默认不访问宿主接口。\n'+
   '默认采集本机资源。单独指定 --profile 时只读取快照。--scan 和 --desktop 总会采集。\n'+
   '--demo 使用模拟资源，不能与 --profile 合用。接入配置只打印，不写入宿主。';
 
@@ -20,7 +21,7 @@ function options(args){
   parsed=parseArgs({args,strict:true,allowPositionals:false,tokens:true,options:{
    help:{...flag,short:'h'},version:{...flag,short:'v'},demo:flag,live:flag,'verified-only':flag,
    profile:{type:'string'},stdin:flag,scan:flag,desktop:flag,config:flag,codex:flag,dsh:flag,
-   board:flag,execute:{type:'string'},autoloop:{type:'string'}
+   board:flag,alma:flag,execute:{type:'string'},autoloop:{type:'string'}
   }});
  }catch{
   // Parser diagnostics may contain an accidentally supplied task or credential.
@@ -40,7 +41,7 @@ function options(args){
   if(!v.profile.trim()||/[\x00-\x1f\x7f]/.test(v.profile))throw Error('请提供有效的配置路径。');
   v.profile=path.resolve(v.profile);
  }
- if(v.demo&&(v.profile||v.scan||v.desktop))throw Error('模拟模式与本机采集、配置文件互斥。');
+ if(v.demo&&(v.profile||v.scan||v.desktop||v.alma))throw Error('模拟模式与本机采集、配置文件互斥。');
  if(v.execute!==undefined){
   if(!(v.config||v.codex||v.dsh)||v.demo||!v.execute.trim())throw Error('--execute 仅用于打印本机执行配置。');
   v.execute=require('./approve.cjs').rootOf(path.resolve(v.execute));
@@ -53,6 +54,7 @@ function config(v){
  const command=process.execPath,args=[path.join(__dirname,'mcp.cjs')];
  if(v.execute)args.push('--execute',v.execute);
  if(v.board)args.push('--board');
+ if(v.alma)args.push('--alma');
  if(v.demo)args.push('--demo');
  else if(v['verified-only'])args.push('--verified-only');
  else if(v.live||!v.profile)args.push('--live');
@@ -100,7 +102,7 @@ function autoParts(mode,R){
 
 async function plan(v){
  const R=require('./router.js'),B=require('./bridge.cjs');
- const scan=()=>require('./telemetry.cjs').scan();
+ const scan=()=>require('./telemetry.cjs').scan(undefined,{includeAlma:v.alma===true});
  if(v.autoloop!==undefined){
   const parts=autoParts(v.autoloop,R);
   const profile=process.env.ROUTELAB_PROFILE;
@@ -124,7 +126,7 @@ async function plan(v){
   return;
  }
  const parts=R.split(await stdin());
- const telemetry=!demo&&(v.live||strict||!profile)?await scan():null;
+ const telemetry=!demo&&(v.alma||v.live||strict||!profile)?await scan():null;
  return JSON.stringify(B.advise({parts},{profile,demo,strict,telemetry}),null,2);
 }
 async function main(args){

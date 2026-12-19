@@ -140,7 +140,13 @@ function session(opts={}){
   if(method==='resources/list')return result(id,{resources:[{uri,name:'RouteLab rules',mimeType:'text/markdown'}]});
   if(method==='resources/read')return params?.uri===uri?result(id,{contents:[{uri,mimeType:'text/markdown',text:require('node:fs').readFileSync(require('node:path').join(__dirname,'调度规则说明.md'),'utf8')}]}):error(id,-32602,'Unknown resource');
   if(method==='prompts/list')return result(id,{prompts:[{name:'plan',description:'按需求拆分，默认只规划'}]});
-  if(method==='prompts/get')return params?.name==='plan'?result(id,{messages:[{role:'user',content:{type:'text',text:R.promptFor('请先询问需求。分析后调用 routelab_plan，不要执行。',discoverRoles())}}]}):error(id,-32602,'Unknown prompt');
+  if(method==='prompts/get'){
+   if(params?.name!=='plan'||!fields(params.arguments??{},[]))return error(id,-32602,'Unknown prompt or arguments');
+   const text='若项目需求不明确，请先询问。请拆成 1 至 6 项，各给出 text、role（'+discoverRoles().join('、')+
+    '）、level（简单、常规、复杂）及从 1 开始的依赖编号 after（无依赖用空数组）。保密任务标注 privacy 为 local_only。'+
+    '一次调用 routelab_plan，按编号说明分配、预计消耗和复核项，保留 planId。只规划，不执行。';
+   return result(id,{messages:[{role:'user',content:{type:'text',text}}]});
+  }
   if(method==='tools/list')return result(id,{tools:advertised.map(t=>{
     if(t.name==='routelab_status'||actions.includes(t))return t;
     if(t.name==='routelab_plan'){
@@ -156,7 +162,7 @@ function session(opts={}){
    const out=call(params.name,params.arguments,telemetry);
    return out?.then?out.then(x=>result(id,x)):result(id,out)
   }
-  catch(e){return result(id,{isError:true,content:[{type:'text',text:e.message}]})}
+  catch(e){return result(id,{isError:true,content:[{type:'text',text:e.code?'本机操作失败，请检查权限和工作目录。':e.message}]})}
  };
 }
 function main(args){
@@ -167,18 +173,20 @@ function main(args){
   if(!dir||process.env.ROUTELAB_IN_WORKER)throw Error('须在宿主指定独立输出根目录。');
   options.live=true;options.strict=true;
  }
- while(['--board','--live','--verified-only'].includes(args[0])){
+ while(['--board','--alma','--live','--verified-only'].includes(args[0])){
    const key=args.shift();
    if(key==='--board')options.preview=require('./preview.cjs');
+   else if(key==='--alma'){options.includeAlma=true;options.live=true}
    else if(key==='--live')options.live=true;
    else {options.live=true;options.strict=true}
  }
  if(!args.length&&options.live===undefined)options.live=true;
  if(args[0]==='--profile'&&args.length===2&&args[1])options.profile=args[1];
  else if(!options.live&&args[0]==='--demo'&&args.length===1)options.demo=true;
- else if(args.length){console.error('Usage: node mcp.cjs [--board] [--live | --verified-only] [--demo | --profile path]');process.exitCode=1;return}
- const collect=options.live?require('./telemetry.cjs').collector():null;
- if(dir)options.runner=E.executor({dir,scan:signal=>require('./telemetry.cjs').scan(signal),profile:options.profile,limits:{
+ else if(args.length){console.error('Usage: node mcp.cjs [--execute dir] [--board] [--alma] [--live | --verified-only] [--demo | --profile path]');process.exitCode=1;return}
+ const T=require('./telemetry.cjs');
+ const collect=options.live?T.collector(signal=>T.scan(signal,{includeAlma:options.includeAlma})):null;
+ if(dir)options.runner=E.executor({dir,scan:collect.fresh,profile:options.profile,limits:{
    maxCalls:Number(process.env.ROUTELAB_MAX_CALLS??4),
    switchAfterTokens:Number(process.env.ROUTELAB_SWITCH_TOKENS??24000),
    stopAfterTokens:Number(process.env.ROUTELAB_STOP_TOKENS??80000),

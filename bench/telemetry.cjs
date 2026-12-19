@@ -48,6 +48,8 @@ assert.equal(R.run(s).cash,4);assert.equal(s.pools.ds.cash,0);
  assert.deepEqual(live.pools.agy.models,['gemini-fast']);
  assert.deepEqual(live.pools.agyPartner.models,['claude-pro']);
  assert.equal(live.pools.agyPartner.week,0);
+ assert(live.verified.agyPartner);
+ assert.equal(use(expired).verified.codex,false);
  for(const enabled of [true,false]){
   const config=R.init();
   config.pools.agy.enabled=enabled;

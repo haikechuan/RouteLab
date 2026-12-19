@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-g81+OEIkhgRj4SmMz2e0hZgaZXIOnBi6SkbPISefHDY=' 'sha256-35OBlVoHKYYfrngNhBE7mNAJyY8U9GHKiuQS7ur/ABo='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-g81+OEIkhgRj4SmMz2e0hZgaZXIOnBi6SkbPISefHDY=' 'sha256-+hc3crT3OiyGXxIfXA1N/R+7fIh2hUhv6XxyL2URGdk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>RouteLab · 模型调度台</title>
 <style>
 *{box-sizing:border-box}
@@ -993,10 +993,10 @@ const logo=id=>{if(!Object.hasOwn(paths,id))id='extra';return `<span class="logo
 // Do not read legacy keys: v2 persisted the entire session, including user text.
 const boot=JSON.parse($('routelab-state')?.textContent||'{}');
 const detected=boot.ROUTELAB_AGENTS??globalThis.ROUTELAB_AGENTS;
-const almaView=boot.ROUTELAB_ALMA??globalThis.ROUTELAB_ALMA;
+const boardView=boot.ROUTELAB_VIEW??boot.ROUTELAB_ALMA??globalThis.ROUTELAB_ALMA;
 const label=id=>esc(R.name(s,id));
 function fresh(){
- if(almaView)return R.copy(almaView.state);
+ if(boardView)return R.copy(boardView.state);
  const state=R.init();
  R.setProject(state,R.examples.mixed[1]);
  if(detected)R.fit(state,detected);
@@ -1044,11 +1044,11 @@ function readPreferences(raw){
  return Object.assign(state,{mode:d.mode,auto:d.auto,locked:d.locked,prefer:d.prefer,tokens:d.tokens});
 }
 let s=fresh(),logs=[],undo=null,current,timer,ticker=null;
-if(!almaView&&!detected){
+if(!boardView&&!detected){
  try{s=readPreferences(localStorage.getItem(KEY))||s}catch{/* Invalid preferences never block the demo. */}
 }
 function persist(){
- if(almaView||detected||s.roleIds?.length>3||R.all(s).some(id=>!R.ids.includes(id)&&!/^extra[123]$/.test(id)))return;
+ if(boardView||detected||s.roleIds?.length>3||R.all(s).some(id=>!R.ids.includes(id)&&!/^extra[123]$/.test(id)))return;
  try{localStorage.setItem(KEY,JSON.stringify(preferences(s)))}
  catch{document.querySelector('footer').textContent='仅本次页面有效 · 所有数据均为模拟值，不会调用模型或产生费用'}
 }
@@ -1061,7 +1061,7 @@ function markManual(id){
  s.preset='custom';
 }
 function measured(id){
- return s.telemetry&&R.ids.includes(id)&&!s.sources?.[id];
+ return s.telemetry&&(R.ids.includes(id)||id==='agyPartner')&&!s.sources?.[id];
 }
 const rolesFor=()=>R.roleNames?.(s)??R.roles;
 const isLocal=id=>s.pools[id].kind==='local';
@@ -1166,22 +1166,27 @@ function analysisStatus(){
 }
 
 function liveReadings(){
- const t=almaView?.state?.telemetry;
+ const t=boardView?.state?.telemetry;
  if(!t)return;
  const node=$('detected'),stamp=new Date(t.at).toLocaleString('zh-CN',{hour12:false});
  node.hidden=false;
  const summary=(list)=>list?.map(esc).join('、')||'未检出';
  const reset=(t.codex.windows||[]).map(w=>(w.minutes===300?'短期':w.minutes===10080?'周':w.minutes+' 分钟')+'余 '+w.remaining+'%'+(w.reset?'，'+new Date(w.reset).toLocaleString('zh-CN',{hour12:false})+' 重置':'')).join(' · ');
  const resetAgy=t.agy.windows.map(w=>(w.minutes===300?'短期':'周')+'余 '+w.remaining+'%'+(w.reset?'，'+new Date(w.reset).toLocaleString('zh-CN',{hour12:false})+' 重置':'')).join(' · ');
- const usage=t.alma.usage.map(m=>esc(m.model)+' '+fmt(m.tokens)+' Token').join(' · ');
+ const plan=({team:'团队',payg:'按量付费','personal-window':'个人窗口'})[t.agy.plan]||'未知';
+ const account=({'signed-in':'已登录','login-required':'需登录','check-account':'请核对账号'})[t.agy.account]||'未知';
+ const hints=(t.agy.hints||[]).map(esc).join(' · ');
+ const usage=(t.alma?.usage||[]).map(m=>esc(m.model)+' '+fmt(m.tokens)+' Token').join(' · ');
  node.innerHTML=`<div class="between"><h2>本机资源快照</h2><span>${stamp} · 采集 ${t.elapsedMs} ms</span></div>
-  <p>${summary(t.agents)}　·　Codex 返回 ${t.codex.models.length} 个模型　·　Alma 配置 ${t.alma.models.length} 个模型</p>
+  <p>${summary(t.agents)}　·　Codex 返回 ${t.codex.models.length} 个模型</p>
   <details><summary>查看模型、重置时间和用量来源</summary>
    <p><b>Codex</b>　${summary(t.codex.models)}</p>
    <p>${esc(reset||s.resourceNotes.codex)}　·　累计 ${t.codex.lifetimeTokens===null?'未知':fmt(t.codex.lifetimeTokens)+' Token'}</p>
-   <p><b>Antigravity CLI ${esc(t.agy.version||'')}</b>　${esc(resetAgy||s.resourceNotes.agy)}　${summary(t.agy.models)}</p>
-   <p><b>Alma 已配置</b>　${summary(t.alma.models)}</p>
-   <p><b>DeepSeek 本月 · 仅 Alma</b>　${usage||'未读取'}　·　账户余额 ${t.ds.state==='ok'?yuan(t.ds.cents):'未知'}</p>
+   <p><b>Antigravity</b>　套餐 ${plan} · 账号 ${account} · ${esc(t.agy.source||'CLI')}　${esc(resetAgy||s.resourceNotes.agy)}</p>
+   <p>CLI 目录　${summary(t.agy.models)}</p>
+   ${hints?'<p>'+hints+'</p>':''}
+   ${t.alma?'<p><b>Alma 已配置</b>　'+summary(t.alma.models)+'</p><p><b>DeepSeek 本月 · 仅 Alma</b>　'+(usage||'未读取')+'</p>':''}
+   <p><b>DeepSeek 账户余额</b>　${t.ds.state==='ok'?yuan(t.ds.cents):'未知'}</p>
    <p><b>本地推理服务</b>　${summary(t.local)}　·　<b>DeepSeek API 目录</b>　${summary(t.ds.models)}</p>
    <p>仅展示已知入口。命令存在不代表已登录。窗口剩余量来自采集，单次用量、价格和能力分均为估算。</p>
   </details>`;
@@ -1212,15 +1217,15 @@ function render(){
    $('used-'+id).textContent=fmt(p.used);
    $('unit-'+id).textContent='模拟累计';
    const source=s.sources?.[id];
-   $('source-'+id).textContent=source||(measured(id)?(s.telemetry[id].state==='ok'?'采集快照':'未核验'):(desc[id]||(ds?'自定义 API':'自定义订阅')));
+   const verified=s.verified?.[id]??(s.telemetry?.[id]?.state==='ok');
+   $('source-'+id).textContent=source||(measured(id)?(verified?'采集快照':'未核验'):(desc[id]||(ds?'自定义 API':'自定义订阅')));
    if(measured(id)){
      const t=s.telemetry;
-     $('unit-'+id).textContent=id==='ds'?'本月 · Alma':'账户累计';
-     if(id==='agy'||(id==='ds'&&!t.alma.usage.length)||(id==='codex'&&t.codex.lifetimeTokens===null))$('used-'+id).textContent='未知';
-     const verified=ds?t.ds.state==='ok':t[id].state==='ok';
+     $('unit-'+id).textContent=id==='ds'?(t.alma?'本月 · Alma':'本月用量'):'账户累计';
+     if(id==='agy'||id==='agyPartner'||(id==='ds'&&!t.alma?.usage?.length)||(id==='codex'&&t.codex.lifetimeTokens==null))$('used-'+id).textContent='未知';
      if(!verified&&!p.enabled)$('amount-'+id).textContent='未知';
      if(!verified&&!p.enabled)$('meta-'+id).textContent=s.resourceNotes[id];
-     if(ds&&t.ds.state!=='ok'&&p.enabled)$('meta-'+id).textContent='项目上限 · 账户余额未知 · 模拟单价 ¥'+p.rate+'/百万';
+     if(ds&&!verified&&p.enabled)$('meta-'+id).textContent='项目上限 · 账户余额未知 · 模拟单价 ¥'+p.rate+'/百万';
    }
  }
  $('template').value=Object.keys(R.templates).find(k=>R.templates[k][1].join()===s.prefer.join())||'custom';
@@ -1238,7 +1243,7 @@ function render(){
  $('newModel').disabled=R.all(s).length>=6;
  $('addTask').disabled=rows.length>=R.cap;
  $('local').textContent=detected?'本机匹配 · '+detected.length+' 个命令':'按本机 Agent 匹配';
- if(almaView?.state?.telemetry)document.querySelector('.offline').lastChild.textContent=R.ids.some(measured)?'本机快照 · 试算':'已切换模拟';
+ if(boardView?.state?.telemetry)document.querySelector('.offline').lastChild.textContent=R.all(s).some(measured)?'本机快照 · 试算':'已切换模拟';
  const notices=[];
  if(s.telemetry)notices.push('资源来源　'+R.all(s).map(id=>R.name(s,id)+' '+(s.resourceNotes[id]||'未核验 · 模拟上限')).join('　/　'));
  const ds=s.pools.ds;
@@ -1584,14 +1589,14 @@ $('export').onclick=()=>{
  setTimeout(()=>URL.revokeObjectURL(url),10000);toast('已导出资源与分工设置，不包含任务、密钥或执行记录');
 };
 build();renderHistory();render();
-if(almaView){
+if(boardView){
  liveReadings();
- document.title='RouteLab · Alma 分工台';
+ document.title='RouteLab · 项目分工台';
  $('reset').lastChild.textContent='恢复本次分工';
- $('reset').onclick=()=>{stopClock();s=fresh();logs=[];$('brief').value=s.brief;cards();renderHistory();update('已恢复 Alma 本次分工')};
- document.querySelector('.subtitle').textContent='Alma 生成于 '+almaView.time+' · 刷新可读取最新分工，页面调整只用于本次模拟。';
+ $('reset').onclick=()=>{stopClock();s=fresh();logs=[];$('brief').value=s.brief;cards();renderHistory();update('已恢复本次分工')};
+ document.querySelector('.subtitle').textContent='分工快照生成于 '+boardView.time+' · 刷新可读取最新分工，页面调整只用于本次模拟。';
  document.querySelector('footer').textContent='本地分工预览 · 消耗按模拟参数预测 · 页面调整不影响真实账户或插件配置';
- if(almaView.local){
+ if(boardView.local){
    document.title='RouteLab · 本机调度台';
    document.querySelector('.subtitle').textContent='重新运行本机匹配可刷新采集数据，页面改动仅供试算。';
    $('reset').lastChild.textContent='恢复本机快照';
