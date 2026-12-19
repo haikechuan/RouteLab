@@ -8,6 +8,7 @@ RouteLab 把同一批子任务分配给 Codex、Antigravity 和 DeepSeek。当�
 
 | 我想做什么 | 入口 |
 | --- | --- |
+| 验证通用 MCP 接入 | `node examples/plan.cjs` 立即体验。`node bench/contract.cjs` 验证受控流程。详见[宿主接入契约](HARNESS.md) |
 | 立即试三模型 | 下载并双击 [模型调度台.html](模型调度台.html)，无需安装任何东西 |
 | 只用本机检测到的命令试分工 | Windows 双击 [本机匹配.cmd](本机匹配.cmd)，或运行 `node cli.cjs --desktop` 后打开生成的本机调度台 |
 | 由当前会话模型拆分，再按本地规则调度 | 在支持本地 stdio 的 MCP 客户端配置 [mcp.cjs](mcp.cjs) |
@@ -43,10 +44,10 @@ node cli.cjs --desktop
 | DeepSeek Harness | 用 `--dsh` 生成 Cordis 组件行，加入所选 profile 的 MCP 客户端配置。[官方客户端说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md) |
 | 其他 Agent | 使用标准 MCP stdio。命令是 Node 的绝对路径，参数为 mcp.cjs 的绝对路径及 `--live`。未接 MCP 时可直接调用 cli.cjs |
 
-默认启用本机探测。检查固定命令、Alma 的本地模型与本月统计、Ollama 和 LM Studio 默认的本机端口。会启动 Codex 和 agy 的只读查询，可能访问对应厂商服务。它不会遍历硬盘、导出对话或提取其他应用密钥。仅在信任本机 PATH 和对应工具时启用。命令存在不代表已登录，模型目录也不等于本地已下载权重。
+默认检查固定命令、Ollama 和 LM Studio 的本机端口。v0.5.0 起只在指定 `--alma` 时读取 Alma 模型与本月统计。已有用户如需保留这项读取，可用 `node cli.cjs --config --live --alma --board` 打印新配置自行核对。会启动 Codex 和 agy 的只读查询，可能访问对应厂商服务。它不会遍历硬盘、导出对话或提取其他应用密钥。仅在信任本机 PATH 和对应工具时启用。命令存在不代表已登录，模型目录也不等于本地已下载权重。
 
 - Codex 使用 [App Server](https://developers.openai.com/codex/app-server/) 的模型、额度、用量接口。仅自动采用已验证的 300 和 10080 分钟窗口，缺少数据、过期或不支持的组合不派单。
-- Antigravity 优先用 [agy usage](https://antigravity.google/docs/cli/commands/usage/)，兼容的旧版本可走 `-p /usage --output-format json`。仅读取 Gemini 共享组。可用环境变量 `ROUTELAB_AGY_GROUP` 精确选择一个其他组。遇到多个未匹配的组时暂停。
+- Antigravity 优先用 [agy usage](https://antigravity.google/docs/cli/commands/usage/)，兼容的旧版本可走 `-p /usage --output-format json`。默认选择 Gemini 共享组。有单独双窗口的合作组独立参与人工规划。可用环境变量 `ROUTELAB_AGY_GROUP` 精确选择一个其他组。遇到多个未匹配的组时暂停。
 - DeepSeek 只在进程环境提供 `DEEPSEEK_API_KEY` 时访问官方 [余额接口](https://api-docs.deepseek.com/api/get-user-balance/) 和模型列表。不接受由模型传入密钥。本版按人民币金额比较，向下取整到分，按账户余额和项目上限取小值。没有独立密钥时，Alma 的月度 Token 只能反映该宿主的历史用量。
 
 ## 分层与隐私
@@ -90,7 +91,7 @@ node cli.cjs --config --profile "D:\RouteLab\routelab.profile.json"
 | --- | --- |
 | `--demo` | 内置三模型和模拟余量，适合首次体验 |
 | 不加参数或 `--live` | 启动即采集，按需刷新。无项目配置时不使用余额未知的 API |
-| `--live --profile 文件路径` | 实测窗口与用户偏好结合。若 Alma 配有 DeepSeek 但未提供独立密钥，可用明确设置的项目预算试算，结果标示余额未知 |
+| `--live --profile 文件路径` | 实测窗口与用户偏好结合。同时指定 `--alma` 且 Alma 配有 DeepSeek 时，若未提供独立密钥，可用明确设置的项目预算试算，结果标示余额未知 |
 | `--verified-only` | 排除自定义模拟上限，只让已核实资源参与规划，可结合 `--profile` 使用 |
 | `--profile 文件路径` | 使用「导出插件配置」下载的 JSON。将命令示例路径改为实际绝对路径。每次规划或重算都会重新读取文件，错误时停止规划 |
 
@@ -118,9 +119,9 @@ node cli.cjs --config --profile "D:\RouteLab\routelab.profile.json"
 - 本机模式另提供 `routelab_status`，参数 `{"refresh":true}` 可跳过 60 秒读数缓存。越过重置点会提前失效。插件默认不写分工快照。若需要持续自动调整，打开演示页模拟推进时钟。MCP 模式由宿主发起重算，没有常驻轮询。规划工具的 `executed` 恒为 false。执行工具只在实际落盘后标记为 true。
 - 单独试命令可运行 `"改按钮文案；设计并发库存控制" | node cli.cjs --demo`。去掉 `--demo` 按本机检测结果试算。`node cli.cjs --scan` 输出本地采集 JSON。
 
-### 可选的 Alma 分工快照
+### 可选的本地分工快照
 
-在 MCP 启动参数的资源选项前加 `--board`，例如 `node mcp.cjs --board --live --profile "D:\RouteLab\Alma调度.profile.json"`。也可以用 `node cli.cjs --config --board --demo` 生成配置片段。启用后两项工具会额外更新项目目录内的 `Alma分工台.local.html`，保留最近一份分工，重启可恢复这一份计划的编号。对话与页面使用同一个本地调度器。请勿将包含项目描述的本机快照公开。
+在 MCP 启动参数的资源选项前加 `--board`，例如 `node mcp.cjs --board --live --profile "D:\RouteLab\Alma调度.profile.json"`。也可以用 `node cli.cjs --config --board --demo` 生成配置片段。启用后两项工具会额外更新项目目录内的 `Alma分工台.local.html`，沿用旧文件名，`--board` 本身不启用 Alma 探测。页面保留最近一份分工，重启可恢复这一份计划的编号。对话与页面使用同一个本地调度器。请勿将包含项目描述的本机快照公开。
 
 - 快照用编号替代任务正文和分析理由，包含资源读数及澄清问题。不要公开此文件。再次生成时覆盖。重启只恢复本版格式的结构化分工，旧版快照可单独打开。
 - 未启用 `--board` 时保持原来的只读模式。启用此模式需要同时保留 `preview.cjs`、`build.cjs`、页面源文件与路由模块。使用 [Alma 的工具输出设置](https://alma.now/docs/settings/mcp)中定义的 `exact` 标记保留结构化回执。
@@ -147,11 +148,12 @@ node cli.cjs --config --profile "D:\RouteLab\routelab.profile.json"
 node build.cjs
 node build.cjs --check
 node bench/check.cjs
+node bench/contract.cjs
 node bench/measure.cjs
 ```
 
 - `router.js` 实现任务拆解、能力分配、组合调度和模拟扣减。`app.js`、`index.html` 和 `style.css` 实现页面。修改后重新构建单文件。`bridge.cjs` 负责本机命令检测、配置校验和只读输出。
-- `node bench/measure.cjs` 验证历史静态结果，并分别计时静态、批内边际与反向依赖场景。维护者发布前用 `node bench/measure.cjs --write` 在本机刷新带版本号的 `bench/results.json`。CI 默认只打印结果。
+- `node bench/measure.cjs` 验证历史静态结果，并分别计时静态、批内边际与反向依赖场景。维护者发布前用 `node bench/measure.cjs --write` 在本机刷新带版本号的 `bench/results.json`。CI 默认只打印结果。稳定版本的 `bench/check.cjs` 同时核对当前版本的基准、变更记录、验证报告与交接清单。改动版本号时，请先刷新基准和对应标题。
 - `test.cjs` 覆盖 11 个场景、27 种首选组合、难度与依赖、锁定与降级、MCP 约束和 3,000 组随机检查。
 - `integration.cjs` 使用临时配置启动本地 MCP 子进程，验证同一 planId 复算，并测试 AutoLoop 适配器。可额外传入已安装的、可信的 AutoLoop app 源码目录作为参数，以隔离模式测试其加载器、提示构造和回执解析。无需实际启动模型。
 - GitHub 分享时只打包本目录的通用代码、文档与演示页面。本机匹配页、机器路径配置、导出的资源快照、账号资料和个人数据不应放进公开包。
