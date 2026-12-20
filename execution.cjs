@@ -4,6 +4,7 @@ const {createHash}=require('node:crypto');
 const {permit,rootOf,checkTicket}=require('./approve.cjs');
 const R=require('./router.js'),B=require('./bridge.cjs'),T=require('./telemetry.cjs');
 const formats=['js','html','json','css','md','txt','py'];
+const sameSettings=(a,b)=>a.model===b.model&&a.effort===b.effort;
 const defaultPolicy={maxCalls:4,timeoutSeconds:90,stopAfterTokens:80000,switchAfterTokens:24000,apiCents:0};
 function policy(values={}){
  const p={...defaultPolicy,...values};
@@ -133,7 +134,10 @@ function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').
    if(k<0)return stop('paused');
    const row=result.rows[k],i=original[k],id=row.id,part=parts[i];
    if(part.privacy==='local_only')return stop('privacy_stop');
-   const route=R.recommend(s,row,{automatic:true,escalate:attempts[i]||0});
+   const previous=attempts[i],escalate=previous?.attempt||0;
+   const route=R.recommend(s,row,{automatic:true,escalate});
+   // A rescan may remove the model that made escalation possible.
+   if(previous?.pool===id&&sameSettings(previous,route)){avoid.add(id);continue}
    if(!R.slug(route.model))return stop('unsupported');
    const target=job.targets[i];
    const task={target,request:part.text,role:R.roleNames(s)[part.role],
@@ -144,7 +148,7 @@ function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').
     if(upper>s.pools.ds.cash||price.hit>price.miss||price.miss<=0||price.output<=0){avoid.add('ds');continue}
    }
    if(job.tokens+row.n>p.stopAfterTokens)return stop('budget_stop');
-   const rec={task:i+1,target,...route,estimatedTokens:row.n,durationMs:null,attempt:(attempts[i]||0)+1,before:readings(t),state:'running'};
+   const rec={task:i+1,target,...route,estimatedTokens:row.n,durationMs:null,attempt:escalate+1,before:readings(t),state:'running'};
    job.receipts.push(rec);
    job.stage='worker';
    let raw;
@@ -173,8 +177,11 @@ function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').
     rec.state=response.error||'invalid_output';
     if(rec.attempt>=2||!['invalid_output','provider_limit','missing','launch'].includes(rec.state))return stop(rec.state);
     if(rec.state==='invalid_output'&&!rec.usage)return stop('missing_usage');
-    attempts[i]=rec.attempt;
-    if(rec.state!=='invalid_output'||route.tier==='deep')avoid.add(id);
+    attempts[i]=rec;
+    if(rec.state==='invalid_output'){
+     const upgraded=R.recommend(s,row,{automatic:true,escalate:rec.attempt});
+     if(!R.slug(upgraded.model)||sameSettings(rec,upgraded))avoid.add(id);
+    }else avoid.add(id);
     continue;
    }
    job.stage='output';
