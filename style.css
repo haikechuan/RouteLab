@@ -197,7 +197,12 @@ dialog{overflow-wrap:anywhere}
 .poolName b,.candidate b{overflow-wrap:anywhere}
 .poolName>div{min-width:0}
 .card .between{gap:6px}
-.resourceMeta{flex-wrap:wrap}
+.resourceMeta{flex-wrap:wrap;line-height:1.55;overflow-wrap:anywhere}
+.localCard{display:flex;flex-direction:column;gap:12px}
+.localCard .between{flex-wrap:wrap}
+.localCard p{color:var(--muted);font-size:13px;margin:0;overflow-wrap:anywhere}
+.localCard .usage{margin-top:auto}
+.localCard .switchbar{cursor:pointer}
 .history summary,.history p{overflow-wrap:anywhere}
 .inlineCaption{display:none}
 @media(max-width:1140px){

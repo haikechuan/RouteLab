@@ -13,7 +13,7 @@ function page(snapshot,raw){
   });
   return nodes.get(id);
  }
- const document={getElementById:element,querySelector:element,querySelectorAll:()=>[],addEventListener(){},createElement:element};
+ const document={documentElement:{},getElementById:element,querySelector:element,querySelectorAll:()=>[],addEventListener(){},createElement:element};
  element('routelab-state').textContent=JSON.stringify(snapshot?{ROUTELAB_ALMA:{state:snapshot}}:{});
  let blob;
  const ctx=vm.createContext({Router:R,document,Blob,URL:{createObjectURL(b){blob=b}},setTimeout(){},setInterval(){},clearTimeout(){},clearInterval(){},
@@ -26,7 +26,62 @@ function page(snapshot,raw){
   return JSON.parse(await blob.text());
  }};
 }
+async function dashboard(){
+ const p=page(),el=p.element;
+ const texts=['余量偏低','能力 68 低于目标 70','高原与低地','预算偏低','按难度和角色初选，按剩余额度、成本和重置时间调整。'];
+ p.run('document.labels='+JSON.stringify(texts)+'.map(data=>({data,parentElement:{closest(){return false}}}));'+
+  'document.createTreeWalker=()=>{let i=0;return {nextNode:()=>document.labels[i++]}}');
+ const labels=()=>Array.from(p.run('document.labels.map(n=>n.data)'));
+ el('lang').onclick();
+ assert.deepEqual(labels().slice(0,4),['Low quota','ability 68 below target 70',texts[2],'Low budget']);
+ assert.equal(p.run("new RegExp('^'+escapeKey('a+b.c[0](x)')+'$').test('a+b.c[0](x)')"),true);
+ assert.equal(p.run("new RegExp('^'+escapeKey('a+b.c[0](x)')+'$').test('aabXc0x')"),false);
+ el('lang').onclick();assert.deepEqual(labels(),texts);
+ const submit=tokens=>{
+  p.run('editTask(0)');
+  el('editor').onsubmit({preventDefault(){},target:new Map(Object.entries({text:'edited',level:'normal',role:'0',tokens}))});
+ };
+ for(const value of ['0','-1','4.6','Infinity','NaN','1000001',' ']){
+  const previous=p.run('s.parts[0]');submit(value);
+  assert.equal(p.run('s.parts[0]'),previous,value);
+ }
+ for(const n of ['1','1000000','']){submit(n);assert.equal(p.run('s.parts[0].tokens'),n?Number(n):null)}
+ const before=p.saved(),input=R.init();
+ const pricing={hit:0.125,miss:1.25,output:3.75},tiers={fast:'deepseek-flash'},rules={marginal:false};
+ Object.assign(input.pools.ds,{pricing,tiers});input.rules=rules;input.mode='value';
+ const load=async profile=>el('profile').onchange({target:{files:[{size:512,text:async()=>JSON.stringify(profile)}]}});
+ for(const only of ['pricing','tiers','rules']){
+  const one=R.profile(R.init());one.mode='value';
+  if(only==='rules')one.rules=rules;else one.pools.ds[only]=input.pools.ds[only];
+  await load(one);assert.match(el('alert').textContent,/仅本次.*导出/);
+  assert.deepEqual(p.saved(),before);
+ }
+ await load(R.profile(input));
+ p.run("R.applyPreset(s,'apiLow');render()");
+ const meta=el('meta-ds').innerHTML;
+ assert.match(meta,/阶梯费率.*0\.125.*1\.25.*3\.75/);assert.doesNotMatch(meta,/¥6 /);
+ p.run("configure('ds')");assert.doesNotMatch(el('body').innerHTML,/name="rate"/);
+ el('editor').onsubmit({preventDefault(){},target:new Map(Object.entries({budget:'35',cash:'5',enabled:'on',used:'0'}))});
+ const exported=B.validate(await p.exported());
+ assert.equal(exported.pools.ds.budget,3500);
+ assert.deepEqual(exported.pools.ds.pricing,pricing);assert.deepEqual(exported.pools.ds.tiers,tiers);assert.deepEqual(exported.rules,rules);
+ assert.deepEqual(p.saved(),before);
+ input.pools.ollama={kind:'local',enabled:true,used:0};input.abilities.ollama=[99,99,99];
+ await load(R.profile(input));
+ assert.match(el('pools').innerHTML,/data-local="ollama"/);
+ p.run("s.parts=[{text:'private',role:0,level:'normal',after:[],privacy:'local_only'}];render()");
+ const toggle=(local,checked)=>el('pools').onchange({target:{type:'checkbox',dataset:{local},checked}});
+ toggle('ds',false);assert(p.run('s.pools.ds.enabled'));
+ for(const on of [false,true]){
+  toggle('ollama',on);assert.equal(el('local-ollama').checked,on);
+  assert.equal(p.run('current.rows[0].id'),on?'ollama':'stop');
+  assert.equal((await p.exported()).pools.ollama.enabled,on);
+ }
+ assert.deepEqual(p.saved(),before);
+ await load(R.profile(R.init()));assert.doesNotMatch(el('alert').textContent,/仅本次/);
+}
 async function test(){
+ await dashboard();
  const a=page(null,'{"version":3,"logs":[{}]}');
  a.run('s.parts[0].text="PRIVATE_PROJECT"; s.title="PRIVATE_TITLE"; execute()');
  const saved=a.saved();
@@ -48,6 +103,11 @@ async function test(){
  assert.match(neutral.element('detected').innerHTML,/个人窗口.*已登录/);
  assert.match(neutral.element('detected').innerHTML,/核对目录/);
  assert.equal(neutral.element('used-ds').textContent,'未知');
+ for(const enabled of [false,true]){
+  const advanced=R.copy(plain);
+  Object.assign(advanced.pools.ds,{enabled,pricing:{hit:1,miss:2,output:3}});
+  assert.match(page(advanced).element('meta-ds').textContent,/阶梯费率/);
+ }
  const grouped=R.copy(plain);
  grouped.pools.agyPartner={...grouped.pools.agy,used:0};
  grouped.abilities.agyPartner=[91,91,91];
@@ -90,6 +150,6 @@ async function test(){
  const css=read('style.css');
  assert.doesNotMatch(css,/\.(?:roleIcon|mobileLabel|taskTools)\b/);
  assert.match(read('index.html'),/connect-src 'none'/);
- console.log('调度台 · 偏好白名单、单卡改写、数值取整和插件配置校验通过。');
+ console.log('调度台 · 偏好白名单、单卡改写、整数、双语、分档计价、本地池和配置往返通过。');
 }
 test().catch(e=>{console.error(e);process.exitCode=1});
