@@ -51,8 +51,95 @@ async function retries(){
   }
  }
 }
+const one={parts:data.parts.slice(0,1)};
+const hasNoOutput=job=>assert.deepEqual(fs.readdirSync(path.join(dir,job.planId)),[]);
+const elapsed=n=>Number.isInteger(n)&&n>=0;
+async function accounting(){
+ for(const error of ['missing','launch','no_key','context_limit']){
+  const job=await operators(open({limits:{maxCalls:1},work:async()=>({error})}),one);
+  const [rec]=job.receipts;
+  assert.equal(rec.usageStatus,'not_submitted');assert.equal(rec.usage,null);
+  assert.equal(job.unaccountedCalls,0);assert.equal(job.tokens,0);hasNoOutput(job);
+ }
+ for(const result of [{error:'timeout'},{error:'cancelled'},{error:'provider_limit'},{error:'invalid_output'},
+  {error:'launch',submitted:true},{error:'transport'},{content:success.content},{...success,usage:{total:0}},
+  {...success,usage:{...usage,total:1}},{...success,usage:{total:'60'}},null]){
+  const job=await operators(open({work:async()=>result}));
+  assert.equal(job.receipts.length,1);assert.equal(job.unaccountedCalls,1);
+  assert.equal(job.tokens,null);assert.equal(job.confirmedTokens,0);
+  const [rec]=job.receipts;
+  assert.equal(rec.usageStatus,'unknown');assert.equal(rec.usage,null);
+  assert.equal(job.executed,false);hasNoOutput(job);
+  if(result?.content)assert.equal(job.state,'missing_usage');
+  if(result?.error)assert.equal(rec.state,result.error);
+ }
+ const conflict=await operators(open({work:async()=>({...success,submitted:false})}));
+ assert.equal(conflict.state,'protocol');assert.equal(conflict.unaccountedCalls,1);hasNoOutput(conflict);
+ const stale=await operators(open({work:async({onSubmission})=>{
+  onSubmission(true);onSubmission(false);return {error:'launch',submitted:false};
+ }}));
+ assert.equal(stale.receipts.length,1);assert.equal(stale.unaccountedCalls,1);hasNoOutput(stale);
+ const thrown=await operators(open({work:async()=>{throw Error('secret detail')}}));
+ assert.equal(thrown.unaccountedCalls,1);assert(!JSON.stringify(thrown).includes('secret detail'));hasNoOutput(thrown);
+ for(const first of [{error:'launch',submitted:false},{error:'provider_limit',usage}]){
+  let n=0;
+  const job=await operators(open({work:async()=>n++?success:first}),one);
+  assert.equal(job.state,'completed');assert.equal(job.unaccountedCalls,0);
+  assert.equal(job.tokens,first.usage?120:60);assert.deepEqual(job.receipts.map(r=>r.pool),['codex','agy']);
+ }
+ let n=0;
+ const partial=await operators(open({work:async()=>n++?{error:'provider_limit'}:success}));
+ assert.equal(partial.unaccountedCalls,1);assert.equal(partial.tokens,null);
+ assert.equal(partial.confirmedTokens,60);assert.deepEqual(partial.completed,[1]);
+ assert.deepEqual(fs.readdirSync(path.join(dir,partial.planId)),['task1.js']);
+ const lateCharge=await operators(open({work:async()=>({error:'timeout',usage})}));
+ assert.equal(lateCharge.state,'timeout');assert.equal(lateCharge.tokens,60);
+ assert.equal(lateCharge.receipts.length,1);assert.equal(lateCharge.unaccountedCalls,0);hasNoOutput(lateCharge);
+ const reported={...usage,reasoning:5};
+ const runner=open({work:async()=>({content:success.content,usage:reported})});
+ const completed=await operators(runner,one);
+ reported.total=123;reported.reasoning=9;
+ assert.equal(completed.receipts[0].usage.reasoning,5);
+ assert.deepEqual(runner.begin(completed.planId,one),completed);
+ assert.equal(completed.confirmedTokens,60);assert.equal(completed.tokens,60);
+ assert.deepEqual(fs.readdirSync(path.join(dir,completed.planId)),['task1.js']);
+}
+async function interrupted(){
+ for(const mode of ['before','during','timeout','scan']){
+  let release,started,calls=0,reads=0;
+  const ready=new Promise(resolve=>{started=resolve});
+  const runner=open({limits:{timeoutSeconds:1},scan:async()=>{
+   if(mode==='scan'&&++reads===2)return new Promise(resolve=>{release=()=>resolve(scan());started()});
+   return scan();
+  },work:({onSubmission})=>{
+   if(calls++||mode==='scan')return success;
+   onSubmission(mode!=='before');
+   return new Promise(resolve=>{release=()=>{onSubmission(true);resolve(success)};started()});
+  }});
+  const id=randomUUID();approve(dir,id);runner.begin(id,one);
+  await Promise.race([ready,runner.wait().then(()=>{throw Error('fixture did not start')})]);
+  const before=runner.status(id);
+  assert.equal(before.unaccountedCalls,+['during','timeout'].includes(mode));
+  if(mode!=='timeout')runner.cancel(id);
+  let timer;
+  try{
+   await Promise.race([runner.wait(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('ignored stop')),3000)})]);
+  }finally{clearTimeout(timer)}
+  const result=runner.status(id),[rec]=result.receipts;
+  assert.equal(result.state,mode==='timeout'?'timeout':'cancelled');
+  assert.equal(rec.usageStatus,mode==='before'?'not_submitted':mode==='scan'?'confirmed':'unknown');
+  assert.equal(result.tokens,mode==='before'?0:mode==='scan'?60:null);
+  assert.equal(result.unaccountedCalls,+(rec.usageStatus==='unknown'));
+  assert(elapsed(rec.durationMs));assert(mode==='scan'?elapsed(rec.scanMs):rec.scanMs===null);
+  hasNoOutput(result);assert.equal(calls,1);
+  const next=await operators(runner,one);assert.equal(next.state,'completed');
+  release();await new Promise(resolve=>setImmediate(resolve));
+  hasNoOutput(result);assert.deepEqual(runner.status(next.planId),next);
+  assert.equal(next.tokens,60);assert.equal(next.receipts.length,1);
+ }
+}
 async function main(){
- await retries();
+ await retries();await accounting();await interrupted();
  const stdout=JSON.stringify({content:'ok'});
  assert.equal(W.decode('agy',JSON.stringify({event:'result',result:{status:'SUCCESS',num_turns:1,structured_output:{content:'ok'},usage:{input_tokens:4,output_tokens:3}}})).usage.total,7);
  const step=(step_index,state='DONE',step_type='user_input')=>({event:'step_update',step_update:{step_index,state,step_type}});
@@ -97,6 +184,8 @@ async function main(){
   if(task.target==='task2.js')assert.equal(task.dependencies[0].content,success.content);
   return success;
  }}));
+ assert.equal(a.unaccountedCalls,0);assert(elapsed(a.initialScanMs));
+ assert(a.receipts.every(x=>x.usageStatus==='confirmed'&&elapsed(x.scanMs)&&x.usage.reasoning===null));
  assert.equal(a.state,'completed');assert.equal(a.tokens,120);assert.equal(probes,3);
  assert.deepEqual(a.receipts.map(x=>x.pool),['codex','agy']);
  assert(a.receipts.every(x=>x.estimatedTokens===20000&&Number.isInteger(x.durationMs)&&x.durationMs>=0&&x.usage.total===60));
@@ -154,7 +243,12 @@ async function main(){
     assert.equal(req.id,'ds');assert.equal(req.model,model);return success;
    }}),{parts:[{...data.parts[0],level:'easy'}]});
    assert.equal(test.state,'completed');assert.equal(test.receipts[0].model,model);
+   assert.equal(test.estimatedCents,1);assert.equal(test.unaccountedCalls,0);
   }
+  const unknown=await operators(open({profile,limits:{apiCents:100},scan:async()=>live,
+   work:async()=>({...success,usage:{total:60}})}),one);
+  assert.equal(unknown.state,'missing_usage');assert.equal(unknown.tokens,null);
+  assert.equal(unknown.estimatedCents,null);assert.equal(unknown.unaccountedCalls,1);hasNoOutput(unknown);
  }finally{
   if(previous===undefined)delete process.env.DEEPSEEK_API_KEY;else process.env.DEEPSEEK_API_KEY=previous;
  }
@@ -179,6 +273,6 @@ async function main(){
  assert(invoke('routelab_execute',{...ref,apiKey:'x'}).isError);
  approve(dir,ref.planId);invoke('routelab_execute',ref);await r.wait();
  assert.equal(invoke('routelab_progress',ref).structuredContent.state,'completed');
- console.log('隔离执行 · 计划确认、防重、实测反馈模拟、升级、取消、隐私、熔断与 MCP 回执通过。');
+ console.log('隔离执行 · 确认、防重、升级、记账、迟到回执、超时、取消、隐私与预算保护通过。');
 }
 main().finally(()=>fs.rmSync(dir,{force:true,recursive:true}));

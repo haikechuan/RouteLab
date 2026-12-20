@@ -89,11 +89,31 @@ async function main(){
   const result=await tool('progress',{...ref,waitSeconds:2});
   assert.equal(result.state,'completed');
   assert.deepEqual(result.receipts.map(r=>r.pool),['codex','agy']);
-  assert.equal(result.tokens,120);
+  assert.equal(result.tokens,120);assert.equal(result.confirmedTokens,120);
+  assert.equal(result.unaccountedCalls,0);
+  assert(result.receipts.every(r=>r.usageStatus==='confirmed'&&r.usage.reasoning===4&&Number.isInteger(r.scanMs)));
+  assert.deepEqual(await tool('execute',ref),result);
   assert.equal(result.decisions[1].changes[0].reason,'fresh_quota_or_reservation');
   assert.equal((await tool('status',{})).codex.windows[0].remaining,0);
   assert.equal(fs.readFileSync(path.join(dir,ref.planId,'task2.md'),'utf8'),'fixture');
  });
+ for(const [text,expected] of [['Rate limited','provider_limit'],['Missing usage','missing_usage'],['Launch failed','completed']]){
+  await connect(execute,async({tool})=>{
+   const {planId}=await tool('plan',{tasks:[{...tasks[0],text}]});
+   approve(dir,planId);await tool('execute',{planId});
+   const result=await tool('progress',{planId,waitSeconds:2});
+   assert.equal(result.state,expected);
+   if(expected==='completed'){
+    assert.deepEqual(result.receipts.map(r=>r.usageStatus),['not_submitted','confirmed']);
+    assert.equal(result.tokens,60);assert.equal(result.unaccountedCalls,0);
+   }else{
+    assert.equal(result.receipts.length,1);assert.equal(result.receipts[0].usageStatus,'unknown');
+    assert.equal(result.tokens,null);assert.equal(result.unaccountedCalls,1);
+    assert.deepEqual(fs.readdirSync(path.join(dir,planId)),[]);
+   }
+   assert.deepEqual(await tool('execute',{planId}),result);
+  });
+ }
  await connect(execute,async({request,tool})=>{
   const {planId}=await tool('plan',{tasks:[{...tasks[0],text:'Wait for cancellation'}]});
   approve(dir,planId);await tool('execute',{planId});
@@ -101,6 +121,8 @@ async function main(){
   const start=performance.now(),pending=tool('progress',{planId,waitSeconds:15});
   const [ping,cancel,final]=await Promise.all([request('ping'),tool('cancel',{planId}),pending]);
   assert.deepEqual(ping,{});assert.equal(cancel.planId,planId);
+  assert.equal(final.unaccountedCalls,1);assert.equal(final.tokens,null);
+  assert.equal(final.receipts[0].usageStatus,'unknown');assert.equal(final.receipts[0].scanMs,null);
   assert.equal(final.state,'cancelled');assert.deepEqual(final.completed,[]);
   assert(performance.now()-start<2000,'cancel blocked by progress');
  });
@@ -117,6 +139,6 @@ async function main(){
   assert.equal(tools.length,3);
   await assert.rejects(tool('execute',{}),/Unknown tool/);
  });
- console.log('独立 MCP stdio 客户端 · 默认只读、可选宿主、双回执、资源、提示、重排、即时取消与两种预算限制通过。');
+ console.log('独立 MCP stdio 客户端 · 默认只读、可选宿主、双回执、三态记账、资源、提示、重排、即时取消与两种预算限制通过。');
 }
 main().finally(()=>fs.rmSync(dir,{force:true,recursive:true}));
