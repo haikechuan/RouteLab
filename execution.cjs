@@ -3,6 +3,7 @@ const fs=require('node:fs'),path=require('node:path');
 const {createHash}=require('node:crypto');
 const {permit,rootOf,checkTicket}=require('./approve.cjs');
 const R=require('./router.js'),B=require('./bridge.cjs'),T=require('./telemetry.cjs');
+const W=require('./workers.cjs');
 const formats=['js','html','json','css','md','txt','py'];
 const sameSettings=(a,b)=>a.model===b.model&&a.effort===b.effort;
 const defaultPolicy={maxCalls:4,timeoutSeconds:90,stopAfterTokens:80000,switchAfterTokens:24000,apiCents:0};
@@ -35,17 +36,56 @@ function valid(name,content){
   return true;
  }catch{return false}
 }
-// An injected probe may ignore cancellation. Never resume routing on a late result.
-async function readFresh(scan,signal){
+// Probes and workers may ignore cancellation. Only the winning result may reach the job.
+async function abortable(operation,signal){
  signal.throwIfAborted();
  let reject;
  const aborted=new Promise((_,fail)=>{reject=fail});
  const cancel=()=>reject(signal.reason);
  signal.addEventListener('abort',cancel,{once:true});
- try{return await Promise.race([scan(signal),aborted])}
+ try{
+  // Capture a synchronous throw even if the operation fired abort first.
+  const pending=new Promise(resolve=>resolve(operation(signal)));
+  return await Promise.race([aborted,pending]);
+ }
  finally{signal.removeEventListener('abort',cancel)}
 }
-function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').work}){
+async function measure(record,key,operation){
+ const start=performance.now();
+ try{return await operation()}
+ finally{record[key]=Math.round(performance.now()-start)}
+}
+async function dispatch(work,args,signal,rec){
+ const deadline=new AbortController(),stop=AbortSignal.any([signal,deadline.signal]);
+ const timer=setTimeout(()=>deadline.abort(),args.timeoutSeconds*1000);
+ let submitted,active=true;
+ // Only the adapter can prove that no prompt was sent. Never downgrade a known submission.
+ function onSubmission(value){
+  if(!active||stop.aborted||submitted===true||typeof value!=='boolean')return;
+  submitted=value;rec.usageStatus=value?'unknown':'not_submitted';
+ }
+ try{
+  const result=await abortable(signal=>work({...args,signal,onSubmission}),stop);
+  if(!result||typeof result!=='object')return {error:'protocol',submitted};
+  const sent=submitted===true||result.submitted===true?true:result.submitted??submitted;
+  if(sent===false&&(result.content!=null||result.usage!=null))return {error:'protocol'};
+  return {...result,submitted:sent};
+ }catch{
+  return {error:signal.aborted?'cancelled':deadline.signal.aborted?'timeout':'transport',submitted};
+ }finally{active=false;clearTimeout(timer)}
+}
+function account(rec,response){
+ const usage=W.normalizeUsage(response.usage??{});
+ // A metered request needs an input/output split to price the receipt.
+ if(usage&&(rec.pool!=='ds'||usage.input!==null&&usage.output!==null)){
+  rec.usage=usage;rec.usageStatus='confirmed';
+ }else{
+  const preflight=response.submitted===false||response.submitted==null&&
+   ['missing','launch','context_limit','no_key'].includes(response.error);
+  rec.usageStatus=preflight&&response.error&&response.usage==null?'not_submitted':'unknown';
+ }
+}
+function executor({dir,limits,profile,scan=T.scan,work=W.work}){
  const root=rootOf(dir),p=policy(limits);
  let current,controller,completion;
  // Both the approval preview and each dispatch start from a fresh resource state.
@@ -70,7 +110,13 @@ function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').
  }
  function status(id){
   if(!current||id!==current.planId)throw Error('本进程没有这项执行。');
-  return structuredClone(current);
+  const view=structuredClone(current);
+  const unknown=view.receipts.filter(r=>r.usageStatus==='unknown');
+  view.unaccountedCalls=unknown.length;
+  view.confirmedTokens=view.tokens;
+  if(unknown.length)view.tokens=null;
+  if(unknown.some(r=>r.pool==='ds'))view.estimatedCents=null;
+  return view;
  }
  function cancel(id){
   status(id);controller.abort();return status(id);
@@ -88,7 +134,7 @@ function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').
   fs.mkdirSync(out,{mode:0o700});
   fs.unlinkSync(ticket);
   controller=new AbortController();
-  current={planId,state:'running',executed:false,limits:p,targets,receipts:[],decisions:[],tokens:0,estimatedCents:0,completed:[]};
+  current={planId,state:'running',executed:false,limits:p,targets,initialScanMs:null,receipts:[],decisions:[],tokens:0,estimatedCents:0,completed:[]};
   const job=current,signal=controller.signal;
   completion=run(job,signal,parts,out).catch(()=>{
    const rec=job.receipts.at(-1);
@@ -104,7 +150,8 @@ function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').
  async function run(job,signal,parts,out){
   const done=new Map(),spent={},avoid=new Set(),attempts={},order=R.topology(parts);
   job.stage='scan';
-  let t=await readFresh(scan,signal),last={},cost=0;
+  const refresh=()=>abortable(scan,signal);
+  let t=await measure(job,'initialScanMs',refresh),last={},cost=0;
   const stop=state=>{job.state=state};
   while(done.size<parts.length){
    if(signal.aborted)return stop('cancelled');
@@ -148,35 +195,35 @@ function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').
     if(upper>s.pools.ds.cash||price.hit>price.miss||price.miss<=0||price.output<=0){avoid.add('ds');continue}
    }
    if(job.tokens+row.n>p.stopAfterTokens)return stop('budget_stop');
-   const rec={task:i+1,target,...route,estimatedTokens:row.n,durationMs:null,attempt:escalate+1,before:readings(t),state:'running'};
+   const rec={task:i+1,target,...route,estimatedTokens:row.n,durationMs:null,scanMs:null,usage:null,
+    usageStatus:'unknown',attempt:escalate+1,before:readings(t),state:'running'};
    job.receipts.push(rec);
-   job.stage='worker';
-   let raw;
-   const start=performance.now();
-   try{raw=await work({id,model:route.model,effort:route.effort,task,signal,timeoutSeconds:p.timeoutSeconds})}
-   finally{rec.durationMs=Math.round(performance.now()-start)}
-   const response=id==='agy'&&!raw.error?require('./workers.cjs').artifact(raw,target):raw;
-   rec.usage=response.usage||null;rec.state=response.error||'returned';
-   if(response.stream)rec.stream=response.stream;
-   job.attempted=true;
+   job.stage='worker';job.attempted=true;
+   const args={id,model:route.model,effort:route.effort,task,timeoutSeconds:p.timeoutSeconds};
+   const raw=await measure(rec,'durationMs',()=>dispatch(work,args,signal,rec));
+   const response=id==='agy'&&!raw.error?W.artifact(raw,target):raw;
+   account(rec,response);
+   rec.state=response.error||(rec.usage?'returned':'missing_usage');
+   if(response.stream)rec.stream=structuredClone(response.stream);
    if(rec.usage){
     spent[id]=(spent[id]||0)+rec.usage.total;job.tokens+=rec.usage.total;
     if(id==='ds'){
-     if(rec.usage.input===null||rec.usage.output===null){rec.usage=null}
-     else {
      rec.estimatedCents=R.apiCost(s.pools.ds,{...rec.usage,cached:rec.usage.cached??0});
-     job.estimatedCents+=rec.estimatedCents;}
+     job.estimatedCents+=rec.estimatedCents;
     }
    }
-   if(signal.aborted)return stop('cancelled');
+   if(signal.aborted||rec.state==='cancelled'){rec.state='cancelled';return stop('cancelled')}
+   if(rec.state==='timeout')return stop('timeout');
    job.stage='scan';
-   t=await readFresh(scan,signal);rec.after=readings(t);
-   if(signal.aborted)return stop('cancelled');
-   if(id==='ds')cost+=Math.max(rec.estimatedCents||0,rec.after.dsCents===null?0:rec.before.dsCents-rec.after.dsCents);
+   t=await measure(rec,'scanMs',refresh);rec.after=readings(t);
+   if(signal.aborted){rec.state='cancelled';return stop('cancelled')}
+   // A balance delta can include unrelated activity. It cannot repair missing usage.
+   if(rec.usageStatus==='unknown')return stop(rec.state==='invalid_output'?'missing_usage':rec.state);
+   if(id==='ds'&&rec.usage)cost+=Math.max(rec.estimatedCents,rec.after.dsCents===null?0:rec.before.dsCents-rec.after.dsCents);
    if(response.error||!valid(target,response.content)){
     rec.state=response.error||'invalid_output';
     if(rec.attempt>=2||!['invalid_output','provider_limit','missing','launch'].includes(rec.state))return stop(rec.state);
-    if(rec.state==='invalid_output'&&!rec.usage)return stop('missing_usage');
+    if(rec.state==='invalid_output'&&rec.usageStatus!=='confirmed')return stop('missing_usage');
     attempts[i]=rec;
     if(rec.state==='invalid_output'){
      const upgraded=R.recommend(s,row,{automatic:true,escalate:rec.attempt});
@@ -189,7 +236,6 @@ function executor({dir,limits,profile,scan=T.scan,work=require('./workers.cjs').
    fs.writeFileSync(path.join(out,target),response.content,{flag:'wx',mode:0o600});
    rec.sha256=createHash('sha256').update(response.content).digest('hex');
    rec.state='written';job.executed=true;done.set(i,response.content);job.completed.push(i+1);
-   if(!rec.usage)return stop('missing_usage');
   }
   stop('completed');
  }

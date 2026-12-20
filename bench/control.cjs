@@ -78,12 +78,30 @@ async function cancel(){
   await Promise.race([Promise.all([waiting,ping,cancelled]),new Promise((_,fail)=>{timer=setTimeout(()=>fail(Error('blocked')),1000)})]);
  }finally{clearTimeout(timer);release({})}
  assert(sent.some(x=>x.id===5));assert.equal(sent.find(x=>x.id===3).result.structuredContent.state,'cancelled');
+ const result=runner.status(planId);
+ assert.equal(result.unaccountedCalls,0);assert.equal(result.tokens,0);
+ assert.deepEqual(result.receipts,[]);assert(Number.isInteger(result.initialScanMs));
  await blocked;
  const ac=new AbortController();ac.abort();await assert.rejects(T.scan(ac.signal),{name:'AbortError'});
 }
 async function errors(){
  const id=randomUUID(),r=executor({dir,scan:async()=>{throw Error('private data')}});
  approve(dir,id);r.begin(id,data);await r.wait();assert.equal(r.status(id).state,'interrupted');
+ let scans=0;
+ const other=randomUUID(),after=executor({dir,scan:async()=>{
+  if(scans++)throw Error('private data');
+  return {at:new Date().toISOString(),codex:{state:'ok',models:['gpt-sol'],
+   windows:[300,10080].map(minutes=>({minutes,remaining:90,reset:null}))},
+   agy:{state:'missing',models:[],windows:[]},ds:{state:'noKey',models:[]}};
+ },work:async()=>({content:'fixture',usage:{total:15}})});
+ approve(dir,other);after.begin(other,data);await after.wait();
+ const job=after.status(other);
+ assert.equal(job.state,'interrupted');assert.equal(job.tokens,15);
+ assert.equal(job.unaccountedCalls,0);assert.equal(job.receipts[0].usageStatus,'confirmed');
+ assert(Number.isInteger(job.receipts[0].scanMs));assert.deepEqual(fs.readdirSync(path.join(dir,other)),[]);
+ const syncId=randomUUID(),sync=executor({dir,scan:()=>{sync.cancel(syncId);throw Error('private data')}});
+ approve(dir,syncId);sync.begin(syncId,data);await sync.wait();
+ assert.equal(sync.status(syncId).state,'cancelled');
 }
 async function main(){
  const stderr=[],log=console.error;

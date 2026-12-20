@@ -27,13 +27,17 @@ if(process.argv.includes('--execute')){
    agy:{...frame(80),models:['gemini-medium'],capabilities:{model:true,structured:true}},
    ds:{state:'noKey',models:[]}};
  };
- require('../workers.cjs').work=async({task,signal})=>{
-  calls++;
+ require('../workers.cjs').work=async({task,signal,onSubmission})=>{
+  calls++;onSubmission(false);
+  if(task.request==='Launch failed'&&calls===1)return {error:'launch',submitted:false};
+  onSubmission(true);
+  if(task.request==='Rate limited')return {error:'provider_limit'};
+  if(task.request==='Missing usage')return {content:'fixture'};
   if(task.request==='Wait for cancellation'){
    await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
    return {error:'cancelled'};
   }
   if(task.dependencies.length)assert.equal(task.dependencies[0].content,'fixture');
-  return {content:'fixture',usage:{input:40,output:20,total:60,cached:0}};
+  return {content:'fixture',usage:{input:40,output:20,total:60,cached:0,reasoning:4}};
  };
 }
