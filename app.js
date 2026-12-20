@@ -88,7 +88,7 @@ if(!boardView&&!detected){
  try{s=readPreferences(localStorage.getItem(KEY))||s}catch{/* Invalid preferences never block the demo. */}
 }
 function persist(){
- if(boardView||detected||s.roleIds?.length>3||R.all(s).some(id=>!R.ids.includes(id)&&!/^extra[123]$/.test(id)))return;
+ if(s.sessionProfile||boardView||detected||s.roleIds?.length>3||R.all(s).some(id=>!R.ids.includes(id)&&!/^extra[123]$/.test(id)))return;
  try{localStorage.setItem(KEY,JSON.stringify(preferences(s)))}
  catch{document.querySelector('footer').textContent='仅本次页面有效 · 所有数据均为模拟值，不会调用模型或产生费用'}
 }
@@ -123,15 +123,21 @@ function freshness(){
  n.textContent=english?(left>0?'Snapshot expires in '+left+'s':'Expired snapshot · refresh via host. Estimates only.'):(left>0?'采集快照 · '+left+' 秒后过期':'快照已过期 · 请用宿主刷新额度，当前结果仅供试算');
 }
 let english=false;
+const sessionNote='导入的配置仅本次页面有效，未覆盖已保存的偏好。请导出插件配置以便下次使用。';
 const translations={
  '模型调度台':'Model routing','离线模拟':'Simulation','按难度和角色初选，按剩余额度、成本和重置时间调整。':'Assign by difficulty and role. Adjust for quota, cost and reset time.',
  '调度说明':'Guide','重置':'Reset','全栈开发项目':'Full stack','均衡':'Balanced','能力优先':'Quality','性价比优先':'Value','模拟执行一轮':'Simulate','项目拆解':'Tasks','外部助手分析':'Ask assistant','项目难度':'Difficulty','自动判断':'Auto','分析并拆分':'Analyze','试一试':'Try','混合项目':'Mixed','简单项目':'Simple','常规开发':'Standard','复杂项目':'Complex','单个小任务':'One task',
  '模拟场景':'Scenarios','日常开发':'Daily','告急':'low','消耗过快':'spending fast','仅剩几分':'almost empty','耗尽':'empty','月末临期':'Month end','订阅趋紧':'Low quota','订阅临期':'Reset soon','双订阅':'Both subscriptions','全部':'All','可用':'Ready','编辑':'Edit','模拟累计':'Simulated','按量':'Metered','短期额度剩余':'Short quota','剩余预算':'Budget left','总预算':'Budget','周余':'Weekly','小时':'h','分钟':'min','后重置':'to reset','百万':'1M',
- '模拟时钟':'Clock','自动推进':'Auto advance','推进时间':'Advance','按本机 Agent 匹配':'Detect agents','自定义模型':'Add model','角色与任务':'Assignments','已切换':'switched','分工模板':'Template','自动调度':'Auto route','进阶设置 · 角色偏好与能力':'Advanced · role preferences & skills','子任务 · 点击修改':'Task · click to edit','角色':'Role','难度':'Level','任务初选':'Initial','本轮分配':'Assigned','调度原因':'Reason','前端开发':'Frontend','后端开发':'Backend','通用编码':'Coding','简单':'Easy','常规':'Standard','复杂':'Hard','自动':'Auto','暂停':'Paused','增加子任务':'Add task','对比固定分工':'Compare','导入插件配置':'Import','导出插件配置':'Export','预计消耗':'Estimated','预计 API 费用':'API estimate','模拟记录':'History','清空记录':'Clear','撤销上一轮':'Undo','本轮可执行':'Eligible','全栈均衡':'Balanced','主力':'first','双订阅优先':'Subscriptions','自定义分工':'Custom','保存设置':'Save','取消':'Cancel','知道了':'OK','仅限本地':'Local only','移除此项':'Remove','依赖':'requires','全局':'Global','需复核':'Review','预算偏低':'Low budget','已手动覆写':'Edited','采集快照':'Snapshot','本地规则':'Rules','项任务':'tasks','混合难度':'Mixed','全部按初选':'No changes','按任务定位执行':'Role match','资源充足':'Available','订阅':'subscription','能力':'ability','高':'High','低':'Low',
+ '模拟时钟':'Clock','自动推进':'Auto advance','推进时间':'Advance','按本机 Agent 匹配':'Detect agents','自定义模型':'Add model','角色与任务':'Assignments','已切换':'switched','分工模板':'Template','自动调度':'Auto route','进阶设置 · 角色偏好与能力':'Advanced · role preferences & skills','子任务 · 点击修改':'Task · click to edit','角色':'Role','难度':'Level','任务初选':'Initial','本轮分配':'Assigned','调度原因':'Reason','前端开发':'Frontend','后端开发':'Backend','通用编码':'Coding','简单':'Easy','常规':'Standard','复杂':'Hard','自动':'Auto','暂停':'Paused','增加子任务':'Add task','对比固定分工':'Compare','导入插件配置':'Import','导出插件配置':'Export','预计消耗':'Estimated','预计 API 费用':'API estimate','模拟记录':'History','清空记录':'Clear','撤销上一轮':'Undo','本轮可执行':'Eligible','全栈均衡':'Balanced','主力':'first','双订阅优先':'Subscriptions','自定义分工':'Custom','保存设置':'Save','取消':'Cancel','知道了':'OK','仅限本地':'Local only','移除此项':'Remove','依赖':'requires','全局':'Global','需复核':'Review','预算偏低':'Low budget','已手动覆写':'Edited','采集快照':'Snapshot','本地规则':'Rules','项任务':'tasks','混合难度':'Mixed','全部按初选':'No changes','按任务定位执行':'Role match','资源充足':'Available','订阅':'subscription','能力':'ability','余量偏低':'Low quota','低于目标':'below target',
+ '未启用':'Disabled','已停用':'Disabled','本地推理':'Local inference','本地 · 0 API':'Local · no API charge',
+ '阶梯费率 · 元 / 百万 Token':'Tiered rates · CNY / 1M tokens','缓存命中':'Cache hit','未命中':'Cache miss',' · 输出 ':' · Output ',
+ '项能力分低于目标，建议人工复核。':'tasks below target. Review recommended.',
+ [sessionNote]:'This profile applies to this page only. Saved preferences are unchanged. Export to reuse it.',
  '点击「模拟执行一轮」，查看每个子任务的模拟分配和预计扣减。':'Simulate a round to see task assignments and projected usage.',
  '所有额度、能力分与费用均为模拟值 · 仅保存资源偏好，任务和记录仅在本页有效 · 不调用模型，不产生真实费用':'Simulation only · Only preferences are saved · No model calls or charges'
 };
-const keys=new RegExp(Object.keys(translations).sort((a,b)=>b.length-a.length).join('|'),'g');
+const escapeKey=key=>key.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+const keys=new RegExp(Object.keys(translations).sort((a,b)=>b.length-a.length).map(escapeKey).join('|'),'g');
 const original=new WeakMap();
 function localize(){
  if(!document.createTreeWalker)return;
@@ -153,7 +159,11 @@ $('profile').onchange=async e=>{
    if(file.size>64000)throw Error();
    const data=R.validateProfile(JSON.parse((await file.text()).replace(/^\uFEFF/,'')));
    const next=Object.assign(R.init(),data,{brief:s.brief,title:s.title,parts:s.parts.map(t=>({...t,role:t.role<data.prefer.length?t.role:2})),preset:'custom'});
-   R.plan(next);stopClock();s=next;cards();update('已导入插件配置，额度仅作模拟');
+   // Never flatten advanced settings into a different, partial profile on reload.
+   next.sessionProfile=!!(boardView||detected||data.rules||data.roleIds||
+     R.all(next).some(id=>next.pools[id].pricing||next.pools[id].tiers||!R.ids.includes(id)&&!/^extra[123]$/.test(id)));
+   R.plan(next);stopClock();s=next;cards();
+   update(english?'Profile imported for simulation':'已导入插件配置，额度仅作模拟');
  }catch{toast(english?'Invalid profile':'配置无效，已保留当前设置')}
 };
 
@@ -177,7 +187,12 @@ function build(){
  cards();
 }
 function cards(){
- $('pools').innerHTML=R.all(s).map(id=>isLocal(id)?`<article class="card extra"><h2>${label(id)}</h2><p>${esc(s.resourceNotes?.[id]||"本地推理")}</p><p>本地 · 0 API</p></article>`:`<article class="card ${R.ids.includes(id)?id:'extra'}" id="card-${id}">
+ $('pools').innerHTML=R.all(s).map(id=>isLocal(id)?`<article class="card extra localCard" id="card-${id}">
+   <div class="between"><div class="poolName">${logo(id)}<b>${label(id)}</b></div>
+    <label class="switchbar"><span id="tag-${id}"></span><input class="switch" role="switch" type="checkbox" id="local-${id}" data-local="${id}" aria-label="${label(id)}"></label>
+   </div>
+   <p id="source-${id}"></p><div class="usage">${icon('token')}本地 · 0 API</div>
+  </article>`:`<article class="card ${R.ids.includes(id)?id:'extra'}" id="card-${id}">
   <div class="between">
     <div class="poolName">${logo(id)}<div><b>${label(id)}</b><small id="source-${id}">${desc[id]||(R.api(s,id)?'自定义 API':'自定义订阅')}</small></div></div>
     <div class="cap"><span id="tag-${id}" class="tag"></span><button class="iconBtn" data-config="${id}" title="${label(id)} 资源设置与启用开关" aria-label="${label(id)} 资源设置与启用开关">${icon('settings')}</button></div>
@@ -232,6 +247,11 @@ function liveReadings(){
   </details>`;
 }
 
+function rateText(p){
+ if(!p.pricing)return '¥'+p.rate+' / 百万 Token';
+ const {hit,miss,output}=p.pricing;
+ return '阶梯费率 · 元 / 百万 Token · 缓存命中 '+hit+' · 未命中 '+miss+' · 输出 '+output;
+}
 function render(){
  current=R.plan(s);
  $('project').innerHTML=`<span>${esc(s.title)}</span>${icon('edit')}`;
@@ -242,9 +262,14 @@ function render(){
    b.innerHTML=(active?icon('check'):'')+R.presets[key][0];
  });
  for(const id of R.all(s)){
-   if(isLocal(id))continue;
    const p=s.pools[id], ds=R.api(s,id), [kind,label]=R.status(s,id);
    $('card-'+id).classList.toggle('off',!p.enabled);
+   if(isLocal(id)){
+     $('local-'+id).checked=p.enabled;
+     $('tag-'+id).textContent=p.enabled?'可用':'已停用';
+     $('source-'+id).textContent=s.resourceNotes?.[id]||'本地推理';
+     continue;
+   }
    $('tag-'+id).className='tag '+kind;
    $('tag-'+id).textContent=label;
    $('amount-'+id).innerHTML=ds?'<em>¥</em>'+(p.cash/100).toFixed(2):p.left+'<em>%</em>';
@@ -252,7 +277,7 @@ function render(){
    range.max=ds?p.budget:100;range.value=ds?p.cash:p.left;
    range.setAttribute('aria-valuetext',ds?yuan(p.cash):p.left+'%');
    range.style.setProperty('--amount',100*range.value/range.max+'%');
-   $('meta-'+id).innerHTML=ds?`<span>总预算 ${yuan(p.budget)}</span><span>¥${p.rate} / 百万 Token</span>`:
+   $('meta-'+id).innerHTML=ds?`<span>总预算 ${yuan(p.budget)}</span><span>${esc(rateText(p))}</span>`:
       `<span>${duration(p.minutes)}后重置</span><span>周余 ${p.week}%${p.monthly?` · 月余 ${p.month}% (${duration(p.monthMinutes)})`:""}</span>`;
    $('used-'+id).textContent=fmt(p.used);
    $('unit-'+id).textContent='模拟累计';
@@ -264,8 +289,8 @@ function render(){
      $('unit-'+id).textContent=id==='ds'?(t.alma?'本月 · Alma':'本月用量'):'账户累计';
      if(id==='agy'||id==='agyPartner'||(id==='ds'&&!t.alma?.usage?.length)||(id==='codex'&&t.codex.lifetimeTokens==null))$('used-'+id).textContent='未知';
      if(!verified&&!p.enabled)$('amount-'+id).textContent='未知';
-     if(!verified&&!p.enabled)$('meta-'+id).textContent=s.resourceNotes[id];
-     if(ds&&!verified&&p.enabled)$('meta-'+id).textContent='项目上限 · 账户余额未知 · 模拟单价 ¥'+p.rate+'/百万';
+     if(!verified&&!p.enabled)$('meta-'+id).textContent=s.resourceNotes[id]+(ds&&p.pricing?' · '+rateText(p):'');
+     if(ds&&!verified&&p.enabled)$('meta-'+id).textContent='项目上限 · 账户余额未知 · '+rateText(p);
    }
  }
  $('template').value=Object.keys(R.templates).find(k=>R.templates[k][1].join()===s.prefer.join())||'custom';
@@ -284,7 +309,7 @@ function render(){
  $('addTask').disabled=rows.length>=R.cap;
  $('local').textContent=detected?'本机匹配 · '+detected.length+' 个命令':'按本机 Agent 匹配';
  if(boardView?.state?.telemetry)document.querySelector('.offline').lastChild.textContent=R.all(s).some(measured)?'本机快照 · 试算':'已切换模拟';
- const notices=[];
+ const notices=s.sessionProfile?[sessionNote]:[];
  if(s.telemetry)notices.push('资源来源　'+R.all(s).map(id=>R.name(s,id)+' '+(s.resourceNotes[id]||'未核验 · 模拟上限')).join('　/　'));
  const ds=s.pools.ds;
  if(ds.enabled&&!ds.cash)notices.push('DeepSeek 预算已用尽，已从可用候选中移除。补充预算后会重新参与。');
@@ -377,6 +402,7 @@ const toggle=(key,label,value)=>`<label class="switchbar">${label}<input class="
 function numeric(form,key,min,max,scale=1){
  const raw=form.get(key),n=Number(raw);
  if(raw===null||!String(raw).trim()||!Number.isFinite(n)||n<min||n>max)throw Error('请输入有效数值，范围 '+min+'–'+max);
+ if(key==='tokens'&&!Number.isSafeInteger(n))throw Error(english?'Enter a whole number of tokens.':'Token 数须为整数。');
  return Math.round(n*scale);
 }
 function configure(id){
@@ -385,10 +411,10 @@ function configure(id){
  form+=api?`<div class="pair">
   ${field('budget','本月项目预算（元）',(p.budget/100).toFixed(2),.01,100000,.01)}
   ${field('cash','剩余预算（元）',(p.cash/100).toFixed(2),0,100000,.01)}
-  ${field('rate','每百万 Token（元）',p.rate,.01,10000,.01)}
+  ${p.pricing?'':field('rate','每百万 Token（元）',p.rate,.01,10000,.01)}
   ${field('used','累计消耗 Token',p.used,0,1e14)}
   </div>${toggle('fast','模拟 API 消耗过快',p.fast)}
-  <p class="hint">按综合单价模拟，每个子任务的费用向上取整到分。消耗过快时优先使用订阅。仅预算偏低时，仍为可负担的简单任务保留 API。</p>`:
+  <p class="hint">${p.pricing?esc(rateText(p))+'。模拟按约 75% 未命中输入、25% 输出估算。':'按综合单价模拟。'}每个子任务的费用向上取整到分。消耗过快时优先使用订阅。仅预算偏低时，仍为可负担的简单任务保留 API。</p>`:
   `<div class="pair">
   ${field('left','短期额度剩余（%）',p.left,0,100)}
   ${field('minutes','短期重置倒计时（分钟）',p.minutes,1,300)}
@@ -408,7 +434,7 @@ function configure(id){
     if(api){
       const budget=numeric(f,'budget',.01,1e5,100),cash=numeric(f,'cash',0,1e5,100);
       if(cash>budget)throw Error('剩余预算不能超过本月总预算。');
-      Object.assign(values,{budget,cash,rate:numeric(f,'rate',.01,10000,100)/100,fast:f.has('fast')});
+      Object.assign(values,{budget,cash,rate:p.pricing?p.rate:numeric(f,'rate',.01,10000,100)/100,fast:f.has('fast')});
     }else{
       values.monthly=f.has('monthly');
       for(const k of ['left','week','month'])values[k]=numeric(f,k,0,100);
@@ -422,7 +448,7 @@ function configure(id){
 }
 function ability(r){
  modal(rolesFor()[r]+' · 角色偏好',`
-   ${field('tokens','常规任务默认 Token',s.tokens[r],1,1e6)}
+   ${field('tokens','常规任务默认 Token',s.tokens[r],1,1e6,1)}
    <h3>模型能力分</h3>
    <p>按你对此角色的判断打分，范围 0–100。分数越高表示越适合，0 分直接排除该模型。</p>
    <div class="pair">${R.all(s).sort((a,b)=>s.abilities[b][r]-s.abilities[a][r]).map(id=>field(id,label(id),s.abilities[id][r],0,100)).join('')}</div>
@@ -451,7 +477,7 @@ function editTask(i){
    const after=[...new Set((f.get('after')||'').split(/[\s,，、]+/).filter(Boolean).map(Number))];
    if(after.some(n=>!Number.isInteger(n)||n<1||n>s.parts.length||n===i+1))throw Error('请检查依赖编号');
    const parts=[...s.parts];
-   parts[i]={text,role,level,after,privacy:f.has('private')?'local_only':'any',tokens:Number(f.get('tokens'))||null,
+   parts[i]={text,role,level,after,privacy:f.has('private')?'local_only':'any',tokens:f.get('tokens')===''?null:numeric(f,'tokens',1,1e6),
      advice:text===t.text&&role===t.role&&level===t.level?t.advice:''};
    R.topology(parts);s.parts=parts;
    s.origin='人工调整';update('已按新任务重新分配');
@@ -556,6 +582,11 @@ document.addEventListener('change',e=>{
  if(level!==undefined){s.parts[level].level=e.target.value;s.parts[level].advice='';s.origin='人工调整';update()}
  if(r!==undefined){s.prefer[r]=e.target.value;update('已保存 '+rolesFor()[r]+' 的首选模型')}
 });
+$('pools').onchange=e=>{
+ const id=e.target.dataset.local;
+ if(e.target.type!=='checkbox'||!Object.hasOwn(s.pools,id)||!isLocal(id))return;
+ s.pools[id].enabled=e.target.checked;markManual(id);update();
+};
 $('pools').oninput=e=>{
  if(e.target.type!=='range')return;
  const id=e.target.id.slice(6);
