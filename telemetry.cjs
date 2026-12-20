@@ -107,7 +107,8 @@ function readCodex(file,signal){
 function resetAt(value,now=Date.now()){
  const raw=String(value||'').trim().replace(/^(?:resets?\s+(?:at|in)|in)\s+/i,'');
  if(!raw)return null;
- const duration=/^(?:(\d+)\s*(?:d(?:ays?)?|天)\s*)?(?:(\d+)\s*(?:h(?:ours?)?|小时)\s*)?(?:(\d+)\s*(?:m(?:in(?:ute)?s?)?|分钟)\s*)?(?:(\d+)\s*(?:s(?:ec(?:ond)?s?)?|秒))?$/i.exec(raw);
+ const units=raw.replace(/([a-z天时钟秒])\s*[,，]\s*(?=\d)/gi,'$1 ');
+ const duration=/^(?:(\d+)\s*(?:d(?:ays?)?|天)\s*)?(?:(\d+)\s*(?:h(?:rs?|ours?)?|小时)\s*)?(?:(\d+)\s*(?:m(?:in(?:ute)?s?)?|分钟)\s*)?(?:(\d+)\s*(?:s(?:ec(?:ond)?s?)?|秒))?$/i.exec(units);
  if(duration){
   const [,d=0,h=0,m=0,s=0]=duration,ms=(((+d*24 + +h)*60 + +m)*60 + +s)*1000;
   return ms<=31*86400000?new Date(now+ms).toISOString():null;
@@ -127,11 +128,11 @@ function resetAt(value,now=Date.now()){
 function parseAgy(text,group=process.env.ROUTELAB_AGY_GROUP,now=Date.now()){
  const rows=[];
  for(const line of text.split(/\r?\n/)){
-  const [model,label,left,when]=line.trim().split(/\t| {2,}|\s*\|\s*/).map(x=>x.trim());
+  const [model,label,left,...when]=line.trim().split(/\t| {2,}|\s*\|\s*/).map(x=>x.trim());
   const v=/^(\d+(?:\.\d+)?)\s*%$/.exec(left);
   const minutes=/five[\s-]*hour|\b5\s*h|5\s*小时/i.test(label)?300:/week|7\s*d|周/i.test(label)?10080:0;
   if(!minutes||!v||!pct(+v[1])||!validName(model)||/\bused\b|已用/i.test(label))continue;
-  rows.push({group:model,minutes,remaining:+v[1],reset:resetAt(when,now)});
+  rows.push({group:model,minutes,remaining:+v[1],reset:resetAt(when.join(' '),now)});
  }
  const groups=unique(rows.map(w=>w.group));
  const preferred=Array.isArray(group)?group:group?[group]:[];
