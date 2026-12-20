@@ -23,7 +23,36 @@ const operators=async(runner,plan=data)=>{
  await runner.wait();
  return runner.status(id);
 };
+async function retries(){
+ const front={parts:[{...data.parts[0],role:0}]};
+ for(const mode of ['same','removed','effort','model','blocked']){
+  let calls=0;
+  const r=await operators(open({scan:async()=>{
+   const t=scan(mode==='blocked'?0:75);
+   t.agy.capabilities.effort=mode==='effort';
+   t.agy.models=['gemini-medium'];
+   if(mode==='model'||mode==='removed'&&!calls)t.agy.models.push('gemini-high');
+   return t;
+  },work:async()=>calls++?success:{error:'invalid_output',usage}}),front);
+  const [first,second]=r.receipts;
+  assert.equal(first.pool,'agy');assert.equal(first.model,'gemini-medium');
+  if(mode==='blocked'){
+   assert.equal(calls,1);assert.equal(r.state,'paused');assert(!r.executed);
+   continue;
+  }
+  assert.equal(calls,2);assert.equal(r.state,'completed');
+  if(mode==='effort'){
+   assert.equal(second.model,first.model);assert.equal(second.effort,'high');
+  }else if(mode==='model'){
+   assert.equal(second.model,'gemini-high');assert.equal(second.effort,null);
+  }else{
+   assert.equal(second.pool,'codex',mode);
+   assert.equal(r.decisions.at(-1).changes[0].reason,'worker_unavailable');
+  }
+ }
+}
 async function main(){
+ await retries();
  const stdout=JSON.stringify({content:'ok'});
  assert.equal(W.decode('agy',JSON.stringify({event:'result',result:{status:'SUCCESS',num_turns:1,structured_output:{content:'ok'},usage:{input_tokens:4,output_tokens:3}}})).usage.total,7);
  const step=(step_index,state='DONE',step_type='user_input')=>({event:'step_update',step_update:{step_index,state,step_type}});
