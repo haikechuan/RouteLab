@@ -45,7 +45,12 @@ async function wrappers(){
 }
 const agyData='Gemini 旗舰 & 快速\tFive Hour Limit Remaining\t94%\t2h 15m\nGemini 旗舰 & 快速\tWeekly Limit Remaining\t91%\t2030-07-15T12:30:00Z';
 async function agy(){
- assert.equal(T.resetAt('2h 15m',now),iso(now+135*60000));
+ for(const duration of ['2h 15m','2hr 15min','2hrs, 15mins','2h, 15m','2hr,15m','Resets in 2 HOURS, 15 minutes','2h,  15m']){
+  assert.equal(T.resetAt(duration,now),iso(now+135*60000),duration);
+  assert.equal(T.parseAgy(agyData.replace('2h 15m',duration),undefined,now).windows[0].reset,iso(now+135*60000));
+ }
+ assert.equal(T.resetAt('1d, 1hr, 2min, 3sec',now),iso(now+90123000));
+ for(const invalid of ['2hr,','2hr,,15min','2hr 15hr','2hr 15min ago','2,000h'])assert.equal(T.resetAt(invalid,now),null);
  assert.equal(T.resetAt('2030/07/15 12:30:00',now),new Date(2030,6,15,12,30).toISOString());
  assert.equal(T.resetAt('2030年7月15日 12:30:00',now),new Date(2030,6,15,12,30).toISOString());
  assert.equal(T.resetAt('123',now),null);

@@ -10,6 +10,26 @@ const v2=R.profile(s),extended=R.validateProfile(v2);
 assert.deepEqual(R.profile(extended),v2);
 R.fit(extended,['codex']);assert.equal(extended.prefer[3],'codex');
 const t=(role,after=[],privacy='any')=>({role,level:'normal',text:'test',after,privacy});
+{
+ const state=R.init(),pricing={hit:0.5,miss:2,output:8},tiers={fast:'deepseek-flash'};
+ Object.assign(state.pools.ds,{pricing,tiers});
+ const original=R.need(state,'ds',1000000);
+ for(const scene of Object.keys(R.presets)){
+  R.applyPreset(state,scene);
+  assert.deepEqual(state.pools.ds.pricing,pricing);
+  assert.deepEqual(state.pools.ds.tiers,tiers);
+  assert.deepEqual(R.need(state,'ds',1000000),original);
+ }
+ const pool=state.pools.codex;
+ const cost=(left,week,month)=>R.opportunity({...pool,monthly:true},{left,week,month},{left:0,week:0,month:0},4000,R.defaults);
+ assert.equal(cost(0,0,0),0);assert.equal(cost(-1,0,0),0);assert.equal(cost(0,1,0),5);
+ for(const marginal of [false,true]){
+  state.rules={marginal};
+  for(const [parts,order] of [[[],[]],[[t(0)],[0]],[[t(0),t(1,[1])],[0,1]],[[t(0,[2]),t(1)],[1,0]]]){
+   state.parts=parts;assert.deepEqual(R.plan(state).order,order);
+  }
+ }
+}
 s.parts=[t(3,[2]),t(0,[],'local_only')];
 assert.deepEqual(R.topology(s.parts),[1,0]);
 assert.throws(()=>R.topology([t(0,[2]),t(0,[1])]),/循环/);

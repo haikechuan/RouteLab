@@ -290,6 +290,7 @@
     for(const id of ids){
       const old=s.pools[id],keep={enabled:old.enabled};
       if(old.tiers)keep.tiers=old.tiers;
+      if(old.pricing)keep.pricing=old.pricing;
       if(api(s,id))Object.assign(keep,{rate:old.rate,budget:old.budget,cash:Math.round(old.budget*.656)});
       s.pools[id]={...base[id],...keep,...presets[key][1][id]};
     }
@@ -347,6 +348,7 @@
   }
   function opportunity(p,req,free,n,c){
     function ratio(d,u,r){
+      if(u<=0)return 0;
       return (Math.max(0,d+u-r)-Math.max(0,d-r))/u;
     }
     const loss=Math.max(ratio(Math.ceil(p.minutes*c.shortRate),req.left,free.left),
@@ -441,7 +443,7 @@
     const order=topology(s.parts,priority);
     const privateTasks=new Set();
     for(const i of order)if(s.parts[i].privacy==='local_only'||s.parts[i].after?.some(n=>privateTasks.has(n-1)))privateTasks.add(i);
-    if(!privateTasks.size&&order.every((id,i)=>id===i))return solve(s,tasks,rules);
+    if(!privateTasks.size&&order.every((id,i)=>id===i))return {...solve(s,tasks,rules),order};
     const mapped=order.map(index=>({...s.parts[index],privacy:privateTasks.has(index)?'local_only':'any',
       after:(s.parts[index].after||[]).map(n=>order.indexOf(n-1)+1)}));
     const sorted=order.map((index,i)=>{tasks[index].index=i;return tasks[index]});
