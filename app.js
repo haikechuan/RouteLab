@@ -55,7 +55,9 @@ function readPreferences(raw){
  const d=JSON.parse(raw);
  const keys=(obj,allowed)=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&Object.keys(obj).every(k=>allowed.includes(k));
  const integer=(n,min,max)=>Number.isInteger(n)&&n>=min&&n<=max;
- const roles=(list,test)=>Array.isArray(list)&&list.length===R.roles.length&&list.every(test);
+ const count=d?.prefer?.length;
+ if(![3,R.roles.length].includes(count))return null;
+ const roles=(list,test)=>Array.isArray(list)&&list.length===count&&list.every(test);
  if(!keys(d,['version','mode','auto','locked','prefer','tokens','models'])||d.version!==3||
     typeof d.mode!=='string'||!Object.hasOwn(R.policies,d.mode)||typeof d.auto!=='boolean'||
     !roles(d.locked,x=>typeof x==='boolean')||!roles(d.tokens,x=>integer(x,1,1e6))||
@@ -81,14 +83,16 @@ function readPreferences(raw){
    p.enabled=enabled;state.abilities[id]=scores;
  }
  if(!R.ids.every(k=>seen.has(k))||!roles(d.prefer,id=>seen.has(id)))return null;
- return Object.assign(state,{mode:d.mode,auto:d.auto,locked:d.locked,prefer:d.prefer,tokens:d.tokens});
+ Object.assign(state,{mode:d.mode,auto:d.auto,locked:d.locked,prefer:d.prefer,tokens:d.tokens});
+ R.fillLegacyRoles(state,[...seen]);
+ return state;
 }
 let s=fresh(),logs=[],undo=null,current,timer,ticker=null;
 if(!boardView&&!detected){
  try{s=readPreferences(localStorage.getItem(KEY))||s}catch{/* Invalid preferences never block the demo. */}
 }
 function persist(){
- if(s.sessionProfile||boardView||detected||s.roleIds?.length>3||R.all(s).some(id=>!R.ids.includes(id)&&!/^extra[1-6]$/.test(id)))return;
+ if(s.sessionProfile||boardView||detected||s.roleIds?.length>R.defaultRoles.length||R.all(s).some(id=>!R.ids.includes(id)&&!/^extra[1-6]$/.test(id)))return;
  try{localStorage.setItem(KEY,JSON.stringify(preferences(s)))}
  catch{document.querySelector('footer').textContent='仅本次页面有效 · 所有数据均为模拟值，不会调用模型或产生费用'}
 }
@@ -128,7 +132,7 @@ const translations={
  '模型调度台':'Model routing','离线模拟':'Simulation','按难度和角色初选，按剩余额度、成本和重置时间调整。':'Assign by difficulty and role. Adjust for quota, cost and reset time.',
  '调度说明':'Guide','重置':'Reset','全栈开发项目':'Full stack','均衡':'Balanced','能力优先':'Quality','性价比优先':'Value','模拟执行一轮':'Simulate','项目拆解':'Tasks','外部助手分析':'Ask assistant','项目难度':'Difficulty','自动判断':'Auto','分析并拆分':'Analyze','试一试':'Try','混合项目':'Mixed','简单项目':'Simple','常规开发':'Standard','复杂项目':'Complex','单个小任务':'One task',
  '模拟场景':'Scenarios','日常开发':'Daily','告急':'low','消耗过快':'spending fast','仅剩几分':'almost empty','耗尽':'empty','月末临期':'Month end','订阅趋紧':'Low quota','订阅临期':'Reset soon','双订阅':'Both subscriptions','全部':'All','可用':'Ready','编辑':'Edit','模拟累计':'Simulated','按量':'Metered','短期额度剩余':'Short quota','剩余预算':'Budget left','总预算':'Budget','周余':'Weekly','小时':'h','分钟':'min','后重置':'to reset','百万':'1M',
- '模拟时钟':'Clock','自动推进':'Auto advance','推进时间':'Advance','按本机 Agent 匹配':'Detect agents','自定义模型':'Add model','角色与任务':'Assignments','已切换':'switched','分工模板':'Template','自动调度':'Auto route','进阶设置 · 角色偏好与能力':'Advanced · role preferences & skills','子任务 · 点击修改':'Task · click to edit','角色':'Role','难度':'Level','任务初选':'Initial','本轮分配':'Assigned','调度原因':'Reason','前端开发':'Frontend','后端开发':'Backend','通用编码':'Coding','简单':'Easy','常规':'Standard','复杂':'Hard','自动':'Auto','暂停':'Paused','增加子任务':'Add task','对比固定分工':'Compare','导入插件配置':'Import','导出插件配置':'Export','预计消耗':'Estimated','预计 API 费用':'API estimate','模拟记录':'History','清空记录':'Clear','撤销上一轮':'Undo','本轮可执行':'Eligible','全栈均衡':'Balanced','主力':'first','双订阅优先':'Subscriptions','自定义分工':'Custom','保存设置':'Save','取消':'Cancel','知道了':'OK','仅限本地':'Local only','移除此项':'Remove','依赖':'requires','全局':'Global','需复核':'Review','预算偏低':'Low budget','已手动覆写':'Edited','采集快照':'Snapshot','本地规则':'Rules','项任务':'tasks','混合难度':'Mixed','全部按初选':'No changes','按任务定位执行':'Role match','资源充足':'Available','订阅':'subscription','能力':'ability','余量偏低':'Low quota','低于目标':'below target',
+ '模拟时钟':'Clock','自动推进':'Auto advance','推进时间':'Advance','按本机 Agent 匹配':'Detect agents','自定义模型':'Add model','角色与任务':'Assignments','已切换':'switched','分工模板':'Template','自动调度':'Auto route','进阶设置 · 角色偏好与能力':'Advanced · role preferences & skills','子任务 · 点击修改':'Task · click to edit','角色':'Role','难度':'Level','任务初选':'Initial','本轮分配':'Assigned','调度原因':'Reason','前端与交互':'Frontend & UX','后端与数据':'Backend & data','通用编码':'Coding','架构与方案':'Architecture & planning','审查与红队':'Review & red team','测试与排错':'Testing & debugging','文档与文案':'Docs & writing','简单':'Easy','常规':'Standard','复杂':'Hard','自动':'Auto','暂停':'Paused','增加子任务':'Add task','对比固定分工':'Compare','导入插件配置':'Import','导出插件配置':'Export','预计消耗':'Estimated','预计 API 费用':'API estimate','模拟记录':'History','清空记录':'Clear','撤销上一轮':'Undo','本轮可执行':'Eligible','全栈均衡':'Balanced','主力':'first','双订阅优先':'Subscriptions','自定义分工':'Custom','保存设置':'Save','取消':'Cancel','知道了':'OK','仅限本地':'Local only','移除此项':'Remove','依赖':'requires','全局':'Global','需复核':'Review','预算偏低':'Low budget','已手动覆写':'Edited','采集快照':'Snapshot','本地规则':'Rules','项任务':'tasks','混合难度':'Mixed','全部按初选':'No changes','按任务定位执行':'Role match','资源充足':'Available','订阅':'subscription','能力':'ability','余量偏低':'Low quota','低于目标':'below target',
  '未启用':'Disabled','已停用':'Disabled','本地推理':'Local inference','本地 · 0 API':'Local · no API charge',
  '阶梯费率 · 元 / 百万 Token':'Tiered rates · CNY / 1M tokens','缓存命中':'Cache hit','未命中':'Cache miss',' · 输出 ':' · Output ',
  '项能力分低于目标，建议人工复核。':'tasks below target. Review recommended.',
@@ -514,7 +518,7 @@ function ask(){
   <p>仅在需求含糊、存在隐含风险或复杂依赖时使用。检查下方内容，去掉敏感信息，再自行发给你选的助手。外部服务可能收费。</p>
   <textarea id="prompt" rows="4" readonly aria-label="分析提示词">${esc(R.promptFor(text,rolesFor()))}</textarea>
   <button type="button" id="copy" class="textbtn">复制分析提示词</button>
-  <label class="field">粘贴助手返回的 JSON<textarea id="reply" name="reply" rows="5" required maxlength="8000" placeholder='{"tasks":[{"text":"修改文案","role":"前端开发","level":"简单","why":"仅改文字","after":[]}]}'></textarea></label>
+  <label class="field">粘贴助手返回的 JSON<textarea id="reply" name="reply" rows="5" required maxlength="8000" placeholder='{"tasks":[{"text":"修改文案","role":"前端与交互","level":"简单","why":"仅改文字","after":[]}]}'></textarea></label>
   <div id="preview"></div><p class="hint">确认后会替换当前拆分。助手返回的模型名、预算和命令均不生效，之后的重算完全在本地完成。</p>`,f=>{
    const data=R.parseAdvice(f.get('reply'),rolesFor());
    Object.assign(s,data,{brief:text,projectLevel:'auto',origin:'外部助手'});
@@ -571,7 +575,7 @@ $('clear').onclick=()=>modal('清空模拟记录','<p>仅清空本页的模拟�
 $('template').onchange=e=>{
  const k=e.target.value;
  if(R.templates[k]){
-   s.prefer=[...R.templates[k][1],...s.prefer.slice(3)];s.locked=s.prefer.map(()=>false);
+   s.prefer=[...R.templates[k][1],...s.prefer.slice(R.defaultRoles.length)];s.locked.fill(false,0,R.defaultRoles.length);
    update('已应用模板并解除角色锁定');
  }
 };

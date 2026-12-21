@@ -78,6 +78,10 @@ async function test(){
   await ui('confirm',{id:'invalid',consent:true},{},400);
   await ui('resolve',{},{},400);
   assert.equal((await ui('draft',{text:'1+1'}))[0].level,'简单');
+  assert.deepEqual((await ui('state')).roles,require('../router.js').roles);
+  const draft=await ui('draft',{text:'系统架构设计；对 Diff 做红队审查；回归测试；翻译接口文档'});
+  assert.deepEqual(draft.map(t=>t.role),['架构与方案','审查与红队','测试与排错','文档与文案']);
+  assert.equal(draft.at(-1).level,'简单');
   const demo=await ui('demo',{tasks:[task()]});
   assert.equal(demo.execution.mode,'plan_only');
   assert.equal((await ui('state')).list.length,0);

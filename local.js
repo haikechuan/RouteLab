@@ -200,8 +200,8 @@ handle($('scan'),async()=>{await api('scan');await refresh()});
 handle($('recover'),async()=>{const r=await api('recover');note('已处理 '+r.recovered+' 笔异常退出记录。未知用量仍需人工核对。',true);await refresh()});
 handle($('sample'),()=>{
  $('brief').value='制作一个可离线打开的 AA 分账网页，金额以整数分计算。';
- editor([{text:'用浏览器脚本实现 splitCents(total,n)，返回 n 个整数分，余数从第一人起分配。',role:'通用编码',level:'简单',format:'js',after:[]},
- {text:'生成中文 AA 分账网页，加载 task1.js 并调用 splitCents。校验金额和人数，列出每人金额。',role:'前端开发',level:'常规',format:'html',after:[1]}]);
+ editor([{text:'用浏览器脚本实现 splitCents(total,n)，返回 n 个整数分，余数从第一人起分配。',role:state.roles[2],level:'简单',format:'js',after:[]},
+ {text:'生成中文 AA 分账网页，加载 task1.js 并调用 splitCents。校验金额和人数，列出每人金额。',role:state.roles[0],level:'常规',format:'html',after:[1]}]);
 });
 $('back').onclick=()=>$('review').close();
 handle($('send'),async()=>{

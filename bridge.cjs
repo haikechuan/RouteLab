@@ -29,10 +29,10 @@ function resources({profile,demo=false,found,telemetry,strict}={}){
  R.fit(s,found??discover());
  return {s,source:'本机命令检测，余量为模拟值'};
 }
+function roleId(s,part){return (s.roleIds||R.defaultRoles)[part.role]}
 function checkRoles(s,parts){
- const ids=s.roleIds||R.defaultRoles;
  for(const part of parts){
-  const id=ids[part.role];
+  const id=roleId(s,part);
   if(!id||part.roleKey!==undefined&&part.roleKey!==id)throw Error('角色已删除或顺序已改变，请重新创建计划。');
  }
 }
@@ -62,7 +62,7 @@ function advise({parts,question=''},opts,loaded=resources(opts)){
   ...(evalOut?.rechargeReminder?{rechargeReminder:true}:{}),
   source,simulation:true,executed:false,project:R.levels[p.project],question,
   candidates:R.all(s).filter(k=>s.pools[k].enabled).map(k=>R.name(s,k)),
-  items:p.rows.map(t=>({task:t.index+1,role:R.roleNames(s)[t.role],routing:R.recommend(s,t,{automatic:!!opts?.runner}),level:R.levels[t.level],
+  items:p.rows.map(t=>({task:t.index+1,roleId:roleId(s,t),role:R.roleNames(s)[t.role],routing:R.recommend(s,t,{automatic:!!opts?.runner}),level:R.levels[t.level],
    after:parts[t.index].after||[],initial:R.name(s,t.position),assigned:R.name(s,t.id),
    tokens:bandFor(t)?.expected??t.n,...(opts?.runner?{reservedTokens:t.reservedTokens,...(bandFor(t)?{estimateBand:bandFor(t)}:{})}:{}),estimated:true,reason:t.reason,review:t.review})),
   ...(opts?.runner?{admission:{...s.executionBudget,shared:prepared.shared,

@@ -8,7 +8,7 @@ s.locked.push(false);s.tokens.push(2500);s.prefer.push('agy');
 for(const a of Object.values(s.abilities))a.push(83);
 const v2=R.profile(s),extended=R.validateProfile(v2);
 assert.deepEqual(R.profile(extended),v2);
-R.fit(extended,['codex']);assert.equal(extended.prefer[3],'codex');
+R.fit(extended,['codex']);assert.equal(extended.prefer.at(-1),'codex');
 const t=(role,after=[],privacy='any')=>({role,level:'normal',text:'test',after,privacy});
 {
  const state=R.init(),pricing={hit:0.5,miss:2,output:8},tiers={fast:'deepseek-flash'};
@@ -30,7 +30,7 @@ const t=(role,after=[],privacy='any')=>({role,level:'normal',text:'test',after,p
   }
  }
 }
-s.parts=[t(3,[2]),t(0,[],'local_only')];
+s.parts=[t(R.defaultRoles.length,[2]),t(0,[],'local_only')];
 assert.deepEqual(R.topology(s.parts),[1,0]);
 assert.throws(()=>R.topology([t(0,[2]),t(0,[1])]),/循环/);
 assert.equal(R.plan(s).paused,2);
@@ -39,7 +39,7 @@ reversed.parts=[t(1,[2]),t(0)];reversed.locked[0]=true;reversed.pools.agy.enable
 const blocked=R.plan(reversed);
 assert.equal(blocked.rows[0].reason,'等待前序任务 2');
 for(const id of ['ds','codex'])assert.equal(blocked.quotes[0][id].block,'等待前序任务 2');
-s.pools.ollama={kind:'local',enabled:true,used:0,models:['tiny']};s.abilities.ollama=[82,82,82,82];
+s.pools.ollama={kind:'local',enabled:true,used:0,models:['tiny']};s.abilities.ollama=s.prefer.map(()=>82);
 const p=R.run(s);assert.equal(p.cash,0);assert.equal(p.paused,0);
 assert(p.rows.every((r,i)=>r.index===i&&r.id==='ollama'));assert.equal(s.pools.ollama.used,12500);
 assert.equal(R.guessRole('make a button'),0);assert.equal(R.guessRole('implement endpoint'),1);
@@ -143,7 +143,7 @@ for(let i=0;i<500;i++){
  const s=R.init();s.mode=['quality','balanced','value'][rand(3)];
  for(const k of ['codex','agy'])Object.assign(s.pools[k],{left:rand(80)+5,week:rand(50)+5,minutes:rand(300)+1,weekMinutes:rand(10080)+1});
  s.pools.ds.cash=rand(30);s.locked=s.locked.map(()=>!rand(5));
- s.parts=Array.from({length:rand(4)+1},(_,j)=>({...t(rand(3),j&&!rand(3)?[1+rand(j)]:[]),level:['easy','normal','hard'][rand(3)],tokens:rand(30000)+1}));
+ s.parts=Array.from({length:rand(4)+1},(_,j)=>({...t(rand(R.roles.length),j&&!rand(3)?[1+rand(j)]:[]),level:['easy','normal','hard'][rand(3)],tokens:rand(30000)+1}));
  const actual=state=>{
   const p=R.plan(state);
   return {picks:p.rows.map(x=>x.id),score:p.scoreUnits};
@@ -159,7 +159,7 @@ for(let i=0;i<1000;i++){
  const s=R.init();R.applyPreset(s,i%2?'tight':'daily');
  s.pools.ds.cash=rand(20);
  s.pools.codex.minutes=1+rand(300);s.pools.agy.minutes=1+rand(300);
- s.parts=Array.from({length:2+rand(5)},(_,j)=>({...t(rand(3)),text:'item '+j,
+ s.parts=Array.from({length:2+rand(5)},(_,j)=>({...t(rand(R.roles.length)),text:'item '+j,
   level:['easy','normal','hard'][rand(3)],tokens:rand(4)?rand(35000)+1:12000}));
  const a=R.plan(s),idx=s.parts.map((_,j)=>j);
  for(let j=idx.length-1;j>0;j--){const k=rand(j+1);[idx[j],idx[k]]=[idx[k],idx[j]]}

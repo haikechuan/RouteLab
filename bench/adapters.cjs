@@ -140,6 +140,9 @@ async function testMultiAgentRouting(){
   decode(raw){return {content:A.parseContent(raw),usage:{input:10,output:5,cached:0,total:15,reasoning:null}}}
  });
  assert(A.has('custom_agent'));
+ assert.deepEqual(A.get('custom_agent').abilities,[98,98,98,98,98,98,98]);
+ for(const a of A.all())assert.equal(a.abilities.length,7);
+ assert.throws(()=>A.register({...A.get('custom_agent'),abilities:[1,2,3,4]}));
  const ledger2=openLedger({dir:path.join(dir,'ledger-custom'),limits:{calls:2,tokens:50000,apiCents:0}});
  const scan2=async()=>({
   at:new Date().toISOString(),
