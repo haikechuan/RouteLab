@@ -1,0 +1,71 @@
+'use strict';
+// Minimal host adapter. No shell, model credentials, approval or local execution fallback.
+const fs=require('node:fs'),net=require('node:net'),path=require('node:path');
+const {createHash}=require('node:crypto');
+const {home,ensure}=require('./ledger.cjs');
+function address(base=home()){
+ const root=ensure(base,false);
+ if(!root)throw Error('请先启动本机实验台。');
+ if(process.platform!=='win32')return path.join(root,'gateway.sock');
+ return '\\\\.\\pipe\\routelab-'+createHash('sha256').update(root.toLowerCase()).digest('hex').slice(0,32);
+}
+// Bound input even if a client never sends its terminating newline.
+function frames(stream,line,close){
+ stream.setEncoding('utf8');
+ let buffer='';
+ stream.on('data',chunk=>{
+  buffer+=chunk;
+  while(buffer.includes('\n')){
+   const i=buffer.indexOf('\n'),value=buffer.slice(0,i);buffer=buffer.slice(i+1);
+   if(Buffer.byteLength(value)>65536)return close();
+   if(value.trim())line(value);
+  }
+  if(Buffer.byteLength(buffer)>65536)close();
+ });
+}
+async function single(socket,wait){
+ const chunks=[];let size=0;
+ for await(const chunk of process.stdin){
+  if((size+=chunk.length)>48000)throw Error('请求过长');
+  chunks.push(chunk);
+ }
+ const input=JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(Buffer.concat(chunks)));
+ const lines=require('node:readline').createInterface({input:socket,crlfDelay:Infinity})[Symbol.asyncIterator]();
+ let seq=0;
+ async function rpc(method,params){
+  socket.write(JSON.stringify({jsonrpc:'2.0',id:++seq,method,params})+'\n');
+  const response=JSON.parse((await lines.next()).value);
+  if(response.id!==seq||response.error||response.result?.isError)throw Error('请求被拒绝');
+  return response.result;
+ }
+ await rpc('initialize',{protocolVersion:'2025-11-25'});
+ const tool=async(name,args)=>(await rpc('tools/call',{name:'routelab_'+name,arguments:args})).structuredContent;
+ const plan=await tool('plan',input);
+ console.log(JSON.stringify(plan));
+ if(!wait||plan.execution.next!=='await_confirmation')return;
+ const ref={planId:plan.planId};
+ let job=await tool('execute',ref);
+ while(job.state==='awaiting_confirmation'||job.state==='running'){
+  if(job.state==='awaiting_confirmation'){
+   await new Promise(resolve=>setTimeout(resolve,1200));
+   job=await tool('execute',ref);
+  }else job=await tool('progress',{...ref,waitSeconds:10});
+ }
+ console.log(JSON.stringify(job));
+ if(job.state!=='completed')process.exitCode=2;
+}
+function main(args){
+ if(process.env.ROUTELAB_IN_WORKER||!['','--submit','--submit --wait'].includes(args.join(' ')))throw Error('仅支持 MCP 或 --submit [--wait]');
+ const socket=net.createConnection(address());
+ const failed=()=>{console.error('RouteLab 通道不可用或请求被拒绝。请检查实验台和任务格式，停止派单。');process.exitCode=1;socket.destroy();process.stdin.destroy()};
+ socket.on('error',failed);
+ if(args.length)single(socket,args.length===2).then(()=>socket.end(),failed);
+ else{
+  socket.on('close',()=>process.stdin.destroy());
+  process.stdin.pipe(socket).pipe(process.stdout);
+ }
+}
+if(require.main===module)try{main(process.argv.slice(2))}catch{
+ console.error('请先启动 RouteLab 实验台。连接失败时请停止，不要直调 Agent。');process.exitCode=1;
+}
+module.exports={address,frames};

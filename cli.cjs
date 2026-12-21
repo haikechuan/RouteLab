@@ -9,7 +9,7 @@ const help='RouteLab '+version+'\n'+
   '  node cli.cjs [--stdin] [--live | --verified-only] [--profile 文件]\n'+
   '  node cli.cjs --scan | --desktop  [--profile 文件] [--verified-only]\n'+
   '  node cli.cjs --config | --codex | --dsh  [--board] [--demo | --live | --verified-only] [--profile 文件]\n'+
-  '  node cli.cjs --config --execute 已有输出目录 [--profile 文件]\n  node cli.cjs --help | --version\n'+
+  '  node cli.cjs --config | --codex | --dsh  --gateway  （连接本机实验台）\n  node cli.cjs --config --execute 已有输出目录 [--profile 文件]\n  node cli.cjs --help | --version\n'+
   '--alma 额外读取本机 Alma 模型与月度用量，默认不访问宿主接口。\n'+
   '默认采集本机资源。单独指定 --profile 时只读取快照。--scan 和 --desktop 总会采集。\n'+
   '--demo 使用模拟资源，不能与 --profile 合用。接入配置只打印，不写入宿主。';
@@ -21,7 +21,7 @@ function options(args){
   parsed=parseArgs({args,strict:true,allowPositionals:false,tokens:true,options:{
    help:{...flag,short:'h'},version:{...flag,short:'v'},demo:flag,live:flag,'verified-only':flag,
    profile:{type:'string'},stdin:flag,scan:flag,desktop:flag,config:flag,codex:flag,dsh:flag,
-   board:flag,alma:flag,execute:{type:'string'},autoloop:{type:'string'}
+   board:flag,alma:flag,gateway:flag,execute:{type:'string'},autoloop:{type:'string'}
   }});
  }catch{
   // Parser diagnostics may contain an accidentally supplied task or credential.
@@ -42,6 +42,7 @@ function options(args){
   v.profile=path.resolve(v.profile);
  }
  if(v.demo&&(v.profile||v.scan||v.desktop||v.alma))throw Error('模拟模式与本机采集、配置文件互斥。');
+ if(v.gateway&&(!(v.config||v.codex||v.dsh)||names.length!==2))throw Error('--gateway 仅与一种宿主配置输出选项搭配。');
  if(v.execute!==undefined){
   if(!(v.config||v.codex||v.dsh)||v.demo||!v.execute.trim())throw Error('--execute 仅用于打印本机执行配置。');
   v.execute=require('./approve.cjs').rootOf(path.resolve(v.execute));
@@ -51,13 +52,13 @@ function options(args){
 }
 
 function config(v){
- const command=process.execPath,args=[path.join(__dirname,'mcp.cjs')];
+ const command=process.execPath,args=[path.join(__dirname,v.gateway?'gateway.cjs':'mcp.cjs')];
  if(v.execute)args.push('--execute',v.execute);
  if(v.board)args.push('--board');
  if(v.alma)args.push('--alma');
  if(v.demo)args.push('--demo');
  else if(v['verified-only'])args.push('--verified-only');
- else if(v.live||!v.profile)args.push('--live');
+ else if(!v.gateway&&(v.live||!v.profile))args.push('--live');
  if(v.profile)args.push('--profile',v.profile);
  if(v.dsh)return '- id: mcp-routelab\n  name: "@deepseek-ai/dsh-mcp-client"\n  config:\n    serverName: routelab\n    transport: stdio\n    command: '+JSON.stringify(command)+'\n    args: '+JSON.stringify(args);
  if(v.codex)return '[mcp_servers.routelab]\ncommand = '+JSON.stringify(command)+'\nargs = '+JSON.stringify(args);
