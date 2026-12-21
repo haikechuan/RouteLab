@@ -23,8 +23,8 @@ function home(){
 }
 function ensure(dir,create){
  if(!path.isAbsolute(dir)||/^[\\/]{2}/.test(dir)||path.parse(dir).root===path.resolve(dir))throw Error('数据目录无效。');
- const chain=[];
- for(let d=dir;d!==path.dirname(d);d=path.dirname(d))chain.push(d);
+ const target=path.resolve(dir),chain=[];
+ for(let d=target;d!==path.dirname(d);d=path.dirname(d))chain.push(d);
  for(const d of chain.reverse()){
   let st=fs.lstatSync(d,{throwIfNoEntry:false});
   if(!st){
@@ -32,9 +32,10 @@ function ensure(dir,create){
    try{fs.mkdirSync(d,{mode:0o700})}catch(e){if(e.code!=='EEXIST')throw e}
    st=fs.lstatSync(d);
   }
+  if(d!==target&&st.isSymbolicLink()&&process.platform==='darwin'&&['/var','/tmp'].includes(d)&&fs.realpathSync(d)==='/private'+d)continue;
   if(!st.isDirectory()||st.isSymbolicLink())corrupt();
  }
- return rootOf(dir);
+ return rootOf(target);
 }
 function caps(env=process.env){
  return {calls:Number(env.ROUTELAB_SHARED_CALLS??4),tokens:Number(env.ROUTELAB_SHARED_TOKENS??80000),
