@@ -6,6 +6,7 @@ const {executor}=require('../execution.cjs');
 const {queue,session}=require('../mcp.cjs');
 const R=require('../router.js'),T=require('../telemetry.cjs');
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rl-control-'));
+process.env.ROUTELAB_HOME=path.join(dir,'home');
 const init={id:0,jsonrpc:'2.0',method:'initialize',params:{protocolVersion:'2025-11-25'}};
 const rpc=(id,method,params)=>({id,jsonrpc:'2.0',method,params});
 const call=(id,name,args)=>rpc(id,'tools/call',{name:'routelab_'+name,arguments:args});

@@ -18,6 +18,13 @@ childProcess.spawn=(file,args,opts)=>{
  return child;
 };
 const W=require('../workers.cjs');
+const tmp=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'rl-worker-test-'));
+const ledger=require('../ledger.cjs').openLedger({dir:tmp,limits:{calls:100,tokens:100000,apiCents:100}});
+async function authorized(options){
+ const id=require('node:crypto').randomUUID()+':1:1';
+ ledger.reserve({id,pool:options.id,tokens:60,apiCents:options.id==='ds'?1:0});
+ return W.work({...options,grant:ledger.submit(id,options)});
+}
 function decode(id,...frames){return W.decode(id,frames.map(x=>JSON.stringify(x)).join('\n'))}
 const reply={type:'item.completed',item:{type:'agent_message',text:'{"content":"ok"}'}};
 const end={type:'turn.completed',usage:{input_tokens:3,output_tokens:5,reasoning_output_tokens:2}};
@@ -25,6 +32,7 @@ const agy={event:'result',result:{status:'SUCCESS',num_turns:1,structured_output
 const opts=(id='codex',signal=new AbortController().signal)=>({id,signal,model:'fixture',effort:'medium',
  task:{request:'fixture text'},timeoutSeconds:2});
 async function main(){
+ assert.deepEqual(await W.work(opts()),{error:'not_authorized',submitted:false});
  const base={prompt_tokens:3,completion_tokens:5};
  for(const extra of [{reasoning_output_tokens:2},{output_tokens_details:{reasoning_tokens:2}},
   {completion_tokens_details:{reasoning_tokens:2}},{reasoning_tokens:2}]){
@@ -51,7 +59,7 @@ async function main(){
  AbortSignal.any=function(signals){return inner=any.call(this,signals)};
  const run=async(action,options=opts())=>{
   const changes=[];launch=action;handle=null;
-  const result=await W.work({...options,onSubmission:value=>changes.push(value)});
+  const result=await authorized({...options,onSubmission:value=>changes.push(value)});
   assert.equal(getEventListeners(inner,'abort').length,0);
   if(handle)assert(!fs.existsSync(handle.cwd));
   assert.equal(result.submitted,changes.at(-1));
@@ -83,13 +91,13 @@ async function main(){
  let requests=0;
  global.fetch=async()=>{requests++;return {ok:false,status:429}};
  delete process.env.DEEPSEEK_API_KEY;
- assert.equal((await W.work(opts('ds'))).submitted,false);assert.equal(requests,0);
+ assert.equal((await authorized(opts('ds'))).submitted,false);assert.equal(requests,0);
  process.env.DEEPSEEK_API_KEY='fixture-only';
- const limit=await W.work(opts('ds'));
+ const limit=await authorized(opts('ds'));
  assert.equal(limit.error,'provider_limit');assert.equal(limit.submitted,true);assert.equal(requests,1);
  global.fetch=async()=>{throw Error('offline')};
- const lost=await W.work(opts('ds'));assert.equal(lost.error,'transport');assert.equal(lost.submitted,true);
+ const lost=await authorized(opts('ds'));assert.equal(lost.error,'transport');assert.equal(lost.submitted,true);
  await tick();
  console.log('执行适配器 · 提交边界、推理用量、重复终帧、信号解绑和临时目录清理通过。');
 }
-main().catch(e=>{console.error(e);process.exitCode=1});
+main().finally(()=>fs.rmSync(tmp,{recursive:true,force:true})).catch(e=>{console.error(e);process.exitCode=1});

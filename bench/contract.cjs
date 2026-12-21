@@ -11,7 +11,7 @@ const tasks=['Define an interface','Document the interface'].map((text,i)=>({
 }));
 async function connect(args,check,limits={}){
  const child=spawn(process.execPath,['--require',path.join(__dirname,'fixture.cjs'),path.resolve(__dirname,'../mcp.cjs'),...args],
-  {env:{...childEnv(),...limits},cwd:dir,windowsHide:true,stdio:['pipe','pipe','inherit']});
+  {env:{...childEnv(),ROUTELAB_HOME:path.join(dir,require('node:crypto').randomUUID()),...limits},cwd:dir,windowsHide:true,stdio:['pipe','pipe','inherit']});
  let sequence=0;
  const pending=new Map(),closed=once(child,'close');
  const timeout=setTimeout(()=>child.kill(),12000);
@@ -63,6 +63,7 @@ async function main(){
   const status=await tool('status',{});
   assert(!('alma' in status));
   const first=await tool('plan',{tasks});
+  assert.equal(first.execution.mode,'plan_only');assert.equal(first.execution.directAgentCalls,false);
   assert.equal(first.executed,false);assert.equal(first.paused,2);
   const args={planId:first.planId};
   assert.deepEqual((await tool('replan',args)).items,first.items);
@@ -81,6 +82,7 @@ async function main(){
  await connect(execute,async({tool,tools})=>{
   assert.equal(tools.length,6);
   const plan=await tool('plan',{tasks});
+  assert.equal(plan.execution.mode,'controlled');assert.equal(plan.admission.shared.revision,0);
   const ref={planId:plan.planId};
   assert.equal((await tool('execute',ref)).state,'awaiting_confirmation');
   assert(!fs.existsSync(path.join(dir,ref.planId)));
@@ -89,6 +91,7 @@ async function main(){
   const result=await tool('progress',{...ref,waitSeconds:2});
   assert.equal(result.state,'completed');
   assert.deepEqual(result.receipts.map(r=>r.pool),['codex','agy']);
+  assert.equal(result.shared.spent.tokens,120);assert.equal(result.shared.held.calls,0);
   assert.equal(result.tokens,120);assert.equal(result.confirmedTokens,120);
   assert.equal(result.unaccountedCalls,0);
   assert(result.receipts.every(r=>r.usageStatus==='confirmed'&&r.usage.reasoning===4&&Number.isInteger(r.scanMs)));

@@ -13,7 +13,7 @@ function scan(left=75){
 }
 const data={parts:[0,1].map(i=>({text:'build a fixture',role:1,level:'normal',after:i?[1]:[],format:'js'}))};
 const usage={input:40,output:20,cached:5,total:60},success={usage,content:'function split() {return 42}'};
-const open=(extra={})=>executor({dir,scan:async()=>scan(),work:async()=>success,...extra});
+const open=(extra={})=>executor({dir,scan:async()=>scan(),work:async()=>success,ledger:require('../ledger.cjs').openLedger({dir:path.join(dir,randomUUID()),limits:{calls:100,tokens:500000,apiCents:100}}),...extra});
 const operators=async(runner,plan=data)=>{
  const id=randomUUID();
  assert.equal(runner.begin(id,plan).state,'awaiting_confirmation');

@@ -14,6 +14,7 @@ const task=object({
  why:string(80,0),after:{type:'array',items:{type:'integer',minimum:1,maximum:R.cap},maxItems:5,uniqueItems:true,description:'填写无环依赖编号，从 1 开始'}
 },['text','role','level','after']);
 const E=require('./execution.cjs');
+const noFallback=' RouteLab 为唯一派单入口。禁止通过 Shell、外部工具或 API 直调 Agent、代替用户确认，或以重发规避拒绝。无法执行时停止并说明原因。';
 const typed=value=>({structuredContent:value,content:[{type:'text',text:JSON.stringify(value)}]});
 const actions=['execute','progress','cancel'].map((action,i)=>({
  name:'routelab_'+action,description:[
@@ -79,7 +80,7 @@ function session(opts={}){
   if(name==='routelab_status'){
    if(!fields(args??{},['refresh'])||(args?.refresh!==undefined&&typeof args.refresh!=='boolean'))throw Error('只能设置 refresh 布尔值。');
    const {s}=B.resources(current);
-   return typed({...telemetry,notes:s.resourceNotes});
+   return typed({...telemetry,notes:s.resourceNotes,...(opts.runner?{shared:opts.runner.budget()}:{})});
   }
   const loaded=B.resources(current),labels=R.roleNames(loaded.s);
   const roleIds=loaded.s.roleIds||R.defaultRoles;
@@ -93,7 +94,8 @@ function session(opts={}){
    const long=args.tasks.findIndex(t=>typeof t.text==='string'&&t.text.length>task.properties.text.maxLength);
    if(long!==-1)throw Error('第 '+(long+1)+' 项 text 超过 500 字，请保留接口和验收条件，压缩后重新提交计划。');
    data=R.parseAdvice(JSON.stringify(args),labels);
-   if([data.question,...data.parts.flatMap(t=>[t.text,t.advice])].some(unsafe))throw Error('请移除密钥、路径、URL 和命令，仅描述工作目标。');
+   const invalid=data.parts.findIndex(t=>unsafe(t.text)||unsafe(t.advice));
+   if(invalid>=0||unsafe(data.question))throw Error((invalid>=0?'第 '+(invalid+1)+' 项':'澄清问题')+'请移除密钥、路径、URL 和命令，仅描述工作目标。');
    data.parts.forEach(p=>{p.roleKey=roleIds[p.role]});
    if(opts.runner)data.parts.forEach((p,i)=>{
      const fmt=args.tasks[i].format??'md';
@@ -119,7 +121,10 @@ function session(opts={}){
    saved.set(planId,data);
    if(saved.size>16)saved.delete(saved.keys().next().value);
   }
-  return typed({planId,...answer,...(opts.runner?{targets:E.files(data.parts),limits:opts.runner.limits,confirmation:'需要计划专属本地确认'}:{})});
+  const response={planId,...answer,...(opts.runner?{targets:E.files(data.parts),limits:opts.runner.limits,
+   confirmation:opts.onPlan?'请由使用者在独立实验台核对并确认。':'需要计划专属本地确认'}:{})};
+  opts.onPlan?.(response,structuredClone(data));
+  return typed(response);
  }
  return (message,telemetry=opts.telemetry)=>{
   if(!record(message)||message.jsonrpc!=='2.0'||typeof message.method!=='string')return error(null,-32600,'Invalid Request');
@@ -133,7 +138,7 @@ function session(opts={}){
    initialized=true;
    return result(id,{protocolVersion:versions.includes(params.protocolVersion)?params.protocolVersion:versions[0],
     capabilities:{tools:{},resources:{},prompts:{}},serverInfo:{name:'routelab',version},
-    instructions:opts.runner?'先 plan 拆分。每项明确文件 format。实际执行须用户要求及本机确认。用 progress 确认结果。':'用户要求分工时，由你分析难度并调用 routelab_plan。资源变化用 routelab_replan。只返回计划，禁止声称已调用或完成任务。'});
+    instructions:noFallback+(opts.runner?'先 plan 拆分。每项明确文件 format。实际执行须用户要求及本机确认。用 progress 确认结果。':'用户要求分工时，由你分析难度并调用 routelab_plan。资源变化用 routelab_replan。只返回计划，禁止声称已调用或完成任务。')});
   }
   if(!initialized)return error(id,-32002,'Initialize first');
   const uri='routelab://rules';
@@ -153,7 +158,7 @@ function session(opts={}){
      t=structuredClone(t);t.inputSchema.properties.tasks.items.properties.role.enum=discoverRoles();
      if(opts.runner)t.inputSchema.properties.tasks.items.properties.format={type:"string",enum:E.formats};
     }
-    return {...t,description:t.description+(opts.preview?' 自动更新本机分工快照。':''),
+    return {...t,description:t.description+noFallback+(opts.preview?' 自动更新本机分工快照。':''),
      annotations:{...t.annotations,openWorldHint:!!opts.live,readOnlyHint:!opts.preview}};
   })});
   if(method!=='tools/call')return error(id,-32601,'Method not found');
@@ -186,12 +191,7 @@ function main(args){
  else if(args.length){console.error('Usage: node mcp.cjs [--execute dir] [--board] [--alma] [--live | --verified-only] [--demo | --profile path]');process.exitCode=1;return}
  const T=require('./telemetry.cjs');
  const collect=options.live?T.collector(signal=>T.scan(signal,{includeAlma:options.includeAlma})):null;
- if(dir)options.runner=E.executor({dir,scan:collect.fresh,profile:options.profile,limits:{
-   maxCalls:Number(process.env.ROUTELAB_MAX_CALLS??4),
-   switchAfterTokens:Number(process.env.ROUTELAB_SWITCH_TOKENS??24000),
-   stopAfterTokens:Number(process.env.ROUTELAB_STOP_TOKENS??80000),
-   apiCents:Number(process.env.ROUTELAB_API_CENTS??0)
- }});
+ if(dir)options.runner=E.executor({dir,scan:collect.fresh,profile:options.profile,limits:E.environment()});
  const dispatch=session(options);
  if(collect)collect().catch(()=>{}); // Warm in background without delaying the MCP handshake.
  const input=readline.createInterface({input:process.stdin,crlfDelay:Infinity});
