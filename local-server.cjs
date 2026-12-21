@@ -26,7 +26,12 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
  if(process.env.ROUTELAB_IN_WORKER)throw Error('子任务不能启动调度服务。');
  const dir=ensure(path.join(base,'outputs'),true);
  const socketPath=address(base);
- const collect=T.collector(scan),plans=new Map(),clients=new Set(),runners=new Set();
+ const plans=new Map(),clients=new Set(),runners=new Set();
+ const collect=T.collector(async signal=>{
+  const t=await scan(signal);
+  if(!signal?.aborted&&(!latest||Date.parse(t.at)>=Date.parse(latest.at)))latest=safeStatus(t);
+  return t;
+ });
  const secret=randomBytes(32).toString('hex');
  let origin,closed=false,latest=null;
  function prune(){
@@ -50,7 +55,15 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
    const owned=[...plans.values()].filter(x=>x.runner===runner&&!x.job);
    if(!prev&&owned.length>=16)plans.delete(owned[0].preview.planId);
    const tasks=data.parts.map(({text,privacy,format})=>({text,privacy:privacy||'any',format}));
-   plans.set(id,{source,preview,tasks,runner,time:now(),nonce:randomUUID(),run:async()=>{
+   plans.set(id,{source,preview,tasks,runner,time:now(),nonce:randomUUID(),
+    replan:async()=>{
+     const telemetry=await collect(true);
+     if(closed||plans.get(id)?.preview!==preview||plans.get(id)?.job)throw Error('计划状态已变化。');
+     const answer=dispatch(request('replan',{planId:id}),telemetry);
+     if(!answer?.result?.structuredContent)throw Error('原会话无法复算，请重新规划。');
+     return answer.result.structuredContent;
+    },
+    run:async()=>{
     if(closed||plans.get(id)?.preview!==preview)throw Error('计划已过期');
     allowed=id;
     try{
@@ -73,6 +86,14 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
     const id=tool.arguments?.planId,item=plans.get(id);
     if(!item||item.runner!==runner||(!item.job&&now()-item.time>ttl))
      return {jsonrpc:'2.0',id:message.id,error:{code:-32602,message:'计划不属于本会话或已过期，请停止执行。'}};
+   }
+   if(tool?.name==='routelab_cancel'&&Object.keys(tool.arguments||{}).length===1){
+    const id=tool.arguments.planId;
+    if(!plans.get(id).job){
+     plans.delete(id);
+     const value={planId:id,state:'cancelled',executed:false};
+     return {jsonrpc:'2.0',id:message.id,result:{structuredContent:value,content:[{type:'text',text:JSON.stringify(value)}]}};
+    }
    }
    return core(message,telemetry);
   }
@@ -108,12 +129,11 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
    return {dir,limits,formats:require('./execution.cjs').formats,budget:ledger.view(),latest,list,roles:R.roleNames(B.resources(profile?{profile}:{demo:true}).s)};
   }
   if(action==='recover')return {recovered:ledger.recover()};
-  if(action==='scan')return latest=safeStatus(await collect(true));
+  if(action==='scan'){await collect(true);return latest}
   if(action==='draft')return draft(body.text);
   if(action==='plan'||action==='demo'){
    const preview=action==='demo';
    const t=preview?null:await collect(true);
-   if(t)latest=safeStatus(t);
    if(!Array.isArray(body.tasks))throw Error('请检查任务列表。');
    const tasks=body.tasks.map(input=>{
     if(!preview)return input;
@@ -125,6 +145,7 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
   }
   const item=plans.get(id);
   if(!item||!nonce||nonce!==item.nonce)throw Error('计划已变更，请重新核对。');
+  if(action==='replan'&&!item.job)return item.replan();
   if(action==='dismiss'&&item.job?.state!=='running'){plans.delete(id);return {removed:true}}
   if(action==='cancel'&&item.job?.state==='running')return item.runner.cancel(id);
   if(action==='confirm'&&!item.job&&item.preview.execution.next==='await_confirmation'&&body.consent===true){

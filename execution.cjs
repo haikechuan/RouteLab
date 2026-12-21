@@ -25,7 +25,44 @@ function boundaries(before,after){
  }
  return events;
 }
-const formats=['js','html','json','css','md','txt','py'];
+// The worker may supply file contents only. Names are fixed before approval.
+const sets=Object.freeze({
+ web:Object.freeze(['index.html','app.js','style.css']),
+ android:Object.freeze(['MainActivity.kt','activity_main.xml','AndroidManifest.xml'])
+});
+const formats=['js','html','json','css','md','txt','py',...Object.keys(sets)];
+const bundle=fmt=>Object.hasOwn(sets,fmt)?sets[fmt]:null;
+function manifest(parts){
+ return files(parts).map((file,i)=>bundle(parts[i].format)?.map(n=>file+'/'+n)??[file]);
+}
+function outputs(task,content){
+ if(!valid(task.target,content))return null;
+ if(!task.files)return [[task.target,content]];
+ let entries;
+ try{entries=JSON.parse(content)}catch{return null}
+ if(!entries||Array.isArray(entries)||typeof entries!=='object'||Object.keys(entries).length!==task.files.length)return null;
+ if(task.files.some(name=>!Object.hasOwn(entries,name)||!valid(name,entries[name])))return null;
+ return task.files.map(name=>[name,entries[name]]);
+}
+function writeOutputs(out,task,entries){
+ const many=!!task.files,final=path.join(out,task.target);
+ let base=out;
+ if(many){
+  if(fs.lstatSync(final,{throwIfNoEntry:false}))throw Error('目标已存在。');
+  base=fs.mkdtempSync(path.join(out,'.partial-'));
+ }
+ const written=[];
+ for(const [name,body] of entries){
+  if(rootOf(base)!==base)throw Error('目录发生变化。');
+  fs.writeFileSync(path.join(base,name),body,{flag:'wx',mode:0o600});
+  written.push({file:many?task.target+'/'+name:name,sha256:createHash('sha256').update(body).digest('hex')});
+ }
+ if(many){
+  if(rootOf(base)!==base||rootOf(out)!==out||fs.lstatSync(final,{throwIfNoEntry:false}))throw Error('目录发生变化。');
+  fs.renameSync(base,final);
+ }
+ return written;
+}
 const sameSettings=(a,b)=>a.model===b.model&&a.effort===b.effort;
 const defaultPolicy={maxCalls:4,timeoutSeconds:90,stopAfterTokens:80000,switchAfterTokens:24000,apiCents:0};
 function policy(values={}){
@@ -45,6 +82,7 @@ function files(parts){
  return parts.map((t,i)=>{
   const ext=t.format??'md';
   if(!formats.includes(ext))throw Error('文件格式不受支持。');
+  if(bundle(ext))return 'task'+(i+1)+'-'+ext;
   const name=(ext==='html'&&!seen.has(ext)?'index':'task'+(i+1))+'.'+ext;
   seen.add(ext);return name;
  });
@@ -115,6 +153,7 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
   const targets=job?.targets??files(parts);
   const shared=ledger.view();
   s.executionBudget={
+   floors:shared.floors,
    calls:Math.min(shared.remaining.calls,Math.max(0,p.maxCalls-(job?.receipts.length??0))),
    tokens:Math.min(shared.remaining.tokens,Math.max(0,p.stopAfterTokens-(job?.tokens??0)))
   };
@@ -141,7 +180,8 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
   const original=parts.map((_,i)=>i).filter(i=>!done.has(i)),requests=[];
   s.parts=original.map(i=>{
    const part=parts[i],deps=part.after??[];
-   const task={target:targets[i],request:part.text,role:R.roleNames(s)[part.role],
+   const names=bundle(part.format);
+   const task={target:targets[i],...(names?{files:names}:{}),request:part.text,role:R.roleNames(s)[part.role],
     dependencies:deps.map(n=>({file:targets[n-1],content:done.get(n-1)??''}))};
    requests.push(task);
    const guardCents=s.pools.ds.enabled?R.apiCost(s.pools.ds,{
@@ -238,13 +278,13 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
    const key=job.planId+':'+rec.task+':'+rec.attempt;
    const hold=id==='ds'?result.quotes[k].ds.hold:0;
    job.stage='ledger';
-   const outcome=ledger.reserve({id:key,pool:id,tokens:row.n,apiCents:hold,revision:shared.revision});
+   const outcome=ledger.reserve({id:key,pool:id,tokens:row.reservedTokens,estimate:row.n,apiCents:hold,revision:shared.revision});
    if(outcome==='changed'&&++conflicts<=5){
     t=await refresh();continue;
    }
    if(outcome!=='reserved')return stop(outcome==='duplicate'?'duplicate_attempt':'shared_budget_stop');
    conflicts=0;
-   rec.callId=key;rec.heldApiCents=hold;
+   rec.callId=key;rec.heldApiCents=hold;rec.reservedTokens=row.reservedTokens;
    job.receipts.push(rec);
    job.stage='worker';job.attempted=true;
    const args={id,model:route.model,effort:route.effort,task,timeoutSeconds:p.timeoutSeconds};
@@ -256,6 +296,7 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
    rec.state=response.error||(rec.usage?'returned':'missing_usage');
    if(response.stream)rec.stream=structuredClone(response.stream);
    if(rec.usage){
+    rec.overReservation=Math.max(0,rec.usage.total-rec.reservedTokens);
     spent[id]=(spent[id]||0)+rec.usage.total;job.tokens+=rec.usage.total;
     if(id==='ds'){
      rec.estimatedCents=R.apiCost(s.pools.ds,{...rec.usage,cached:rec.usage.cached??0});
@@ -274,10 +315,14 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
    // A balance delta can include unrelated activity. It cannot repair missing usage.
    if(rec.usageStatus==='unknown')return stop(rec.state==='invalid_output'?'missing_usage':rec.state);
    if(id==='ds'&&rec.usage)cost+=Math.max(rec.estimatedCents,rec.after.dsCents===null?0:rec.before.dsCents-rec.after.dsCents);
-   if(response.error||!valid(target,response.content)){
+   const entries=response.error?null:outputs(task,response.content);
+   if(!entries){
     rec.state=response.error||'invalid_output';
     if(rec.attempt>=2||!['invalid_output','provider_limit','missing','launch'].includes(rec.state))return stop(rec.state);
     if(rec.state==='invalid_output'&&rec.usageStatus!=='confirmed')return stop('missing_usage');
+    if(job.receipts.length>=p.maxCalls||!job.shared.remaining.calls){
+     rec.retryBlockedBy='call_limit';return stop(rec.state);
+    }
     attempts[i]=rec;
     if(rec.state==='invalid_output'){
      const upgraded=R.recommend(s,row,{automatic:true,escalate:rec.attempt});
@@ -287,12 +332,13 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
    }
    job.stage='output';
    if(rootOf(out)!==out)return stop('directory_changed');
-   fs.writeFileSync(path.join(out,target),response.content,{flag:'wx',mode:0o600});
-   rec.sha256=createHash('sha256').update(response.content).digest('hex');
+   rec.artifacts=writeOutputs(out,task,entries);
+   if(!task.files)rec.sha256=rec.artifacts[0].sha256;
+   rec.verification={files:'written',checks:'basic_format',build:'not_run',functional:'not_run'};
    rec.state='written';job.executed=true;done.set(i,response.content);job.completed.push(i+1);
   }
   stop('completed');
  }
  return {begin,status,cancel,prepare,budget:()=>safeSummary(ledger.view()),limits:{...p},wait:()=>completion,close:()=>controller?.abort()};
 }
-module.exports={executor,formats,files,policy,environment,boundaries};
+module.exports={executor,formats,files,manifest,policy,environment,boundaries};

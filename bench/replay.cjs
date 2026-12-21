@@ -42,5 +42,32 @@ async function run(restore){
   assert.equal(job.shared.held.calls,0);
  }finally{Date.now=now}
 }
-run(false).then(()=>run(true)).then(()=>console.log('Six tasks · reset while tasks 2 / 5 were running; rechecked before 3 / 6; tested both retaining and switching.'))
+async function underestimated(){
+ const ledger=openLedger({dir:path.join(dir,randomUUID()),limits:{calls:4,tokens:80000,apiCents:0}});
+ const scan=async()=>({at:new Date().toISOString(),codex:{state:'missing',models:[],windows:[]},
+  agy:{state:'ok',windows:[300,10080].map(minutes=>({minutes,remaining:90,reset:null})),
+   models:['gemini-medium'],capabilities:{model:true,structured:true}},ds:{state:'noKey',models:[]}});
+ const request={parts:[parts[0]]};
+ const run=async()=>{
+  const runner=executor({dir,ledger,scan,work:async()=>({usage:{total:50000},content:'fixture'})});
+  const id=randomUUID();approve(dir,id);runner.begin(id,request);await runner.wait();return runner.status(id);
+ };
+ const job=await run();
+ assert.equal(job.receipts[0].reservedTokens,15000);assert.equal(job.receipts[0].overReservation,35000);
+ assert.equal(ledger.view().floors.agy[15000],50000);
+ assert.equal((await run()).state,'budget_stop');
+ assert.equal(ledger.view().spent.calls,1);
+ const R=require('../router.js');
+ const st=R.init();st.parts=[parts[0],parts[0]];st.pools.ds.enabled=false;st.pools.codex.enabled=false;
+ st.executionBudget={calls:4,tokens:60000,floors:{agy:{15000:50000}}};
+ const planned=R.plan(st);assert.equal(planned.paused,1);
+ const t=require('../telemetry.cjs');
+ const caps=t.agyCapabilities('--model X --effort (low|high|xhigh)','1.6.0');
+ const model='gemini-fixture-xhigh',row={id:'agy',level:'normal'};
+ st.pools.agy.models=[model];st.telemetry={agy:{models:[model],capabilities:caps}};
+ assert.equal(R.recommend(st,row,{automatic:true}).effort,'xhigh');
+ caps.xhigh=false;assert.equal(R.recommend(st,row,{automatic:true}).effort,null);
+ assert.throws(()=>require('../workers.cjs').invocation('codex',model,'fixture','xhigh'));
+}
+run(false).then(()=>run(true)).then(underestimated).then(()=>console.log('Six tasks · reset while tasks 2 / 5 were running; rechecked before 3 / 6; tested both retaining and switching.'))
  .finally(()=>fs.rmSync(dir,{recursive:true,force:true}));

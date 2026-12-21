@@ -49,6 +49,8 @@ function pools(){
   node.append(el('strong',value,ok?'':'unknown'));
   node.append(el('small',sub?(ok?'五小时剩余 · 周余 '+num(week?.remaining)+'% · '+when(short?.reset)+' 重置':'五小时 / 每周窗口'):
    '按量 API · 单计划上限 '+money(state.limits.apiCents)));
+  const usage=state.budget.byPool?.[id];
+  if(usage?.calls)node.append(el('div','已结算 '+usage.calls+' 次 · '+num(usage.tokens)+' Token','hint'));
   $('resources').append(node);
  }
 }
@@ -100,8 +102,9 @@ function approval(x){
  selected=x;
  const {preview:p,tasks}=x;
  $('scope').replaceChildren(el('b',(x.source==='local'?'本机计划':'外部宿主提交')+' · '+p.planId));
- for(const t of p.items)$('scope').append(el('p',t.task+'. '+tasks[t.task-1].text+' → '+p.targets[t.task-1]+' · '+t.assigned));
+ for(const t of p.items)$('scope').append(el('p',t.task+'. '+tasks[t.task-1].text+' → '+(p.manifest?.[t.task-1]||[p.targets[t.task-1]]).join('、')+' · '+t.assigned));
  $('scope').append(el('p','批准范围为已核实的 Codex、Antigravity'+(p.limits.apiCents?'、DeepSeek':'')+'。最多 '+p.limits.maxCalls+' 次，每次 '+p.limits.timeoutSeconds+' 秒，API 上限 '+money(p.limits.apiCents)+'。'));
+ $('scope').append(el('small','单计划 Token 上限 '+num(p.limits.stopAfterTokens)+' · 切换阈值 '+num(p.limits.switchAfterTokens)+' · 共享可用 '+num(state.budget.remaining.tokens)));
  $('review').showModal();
 }
 function queue(){
@@ -122,24 +125,26 @@ function queue(){
   for(const t of p.items){
    const info=x.tasks[t.task-1],d=el('div',undefined,'task');
    d.append(el('p',t.task+'. '+info.text),
-    el('small',t.role+' · '+t.level+' · '+p.targets[t.task-1]+(t.after.length?' · 依赖 '+t.after.join('、'):'')+(info.privacy==='local_only'?' · 仅限本地':'')),
+    el('small',t.role+' · '+t.level+' · '+(p.manifest?.[t.task-1]||[p.targets[t.task-1]]).join('、')+(t.after.length?' · 依赖 '+t.after.join('、'):'')+(info.privacy==='local_only'?' · 仅限本地':'')),
     el('b','计划选择 '+t.assigned+(t.routing.model?' / '+t.routing.model:'')+(t.routing.effort?' · '+t.routing.effort:'')),
-    el('small',t.reason));
+    el('small',t.reason+(t.reservedTokens>t.tokens?' · 同类任务预留上调至 '+num(t.reservedTokens)+' Token':'')));
    for(const note of t.routing.notes||[])d.append(el('small',note));
    for(const change of (j?.decisions||[]).flatMap(e=>e.changes).filter(c=>c.task===t.task))
     d.append(el('b','改派 '+names[change.from]+' → '+names[change.to]+' · '+({token_threshold:'用量阈值',worker_unavailable:'执行器不可用',fresh_quota_or_reservation:'额度或预留变化'}[change.reason]||change.reason)));
    for(const r of j?.receipts.filter(r=>r.task===t.task)||[]){
     d.append(el('b','实际 '+r.model+' · '+(r.state==='running'?'进行中':states[r.usageStatus])+' · '+(r.usage?num(r.usage.total)+' Token':'待核实')),
      el('small',r.callId+' · '+r.state+(r.durationMs===null?'':' · '+r.durationMs+' ms')));
+    if(r.overReservation>0)d.append(el('small','实际超出单项预留 '+num(r.overReservation)+' Token，后续同池同档估算已上调。'));
     for(const w of r.resetBoundaries||[])d.append(el('small',names[w.pool]+' 跨越预计重置时间，已复查。'));
    }
    n.append(d);
   }
-  if(j)n.append(el('p','已写入 '+j.completed.length+'/'+p.items.length+' · 已确认 '+num(j.confirmedTokens)+' Token · 用量未知 '+j.unaccountedCalls+' 次','hint'));
+  if(j)n.append(el('p','已写入 '+j.completed.length+'/'+p.items.length+' 项 · 已确认 '+num(j.confirmedTokens)+' Token · 用量未知 '+j.unaccountedCalls+' 次','hint'));
   if(j?.completed.length)n.append(el('small','文件位置　'+state.dir+' / '+p.planId+'　请另行审查和运行。'));
   const line=row();line.classList.add('actions');
   if(j?.state==='running')line.append(btn('停止后续派单',async()=>{await api('cancel',params);await refresh()}));
   else line.append(btn('移除卡片',async()=>{await api('dismiss',params);await refresh()}));
+  if(!j)line.append(btn('刷新并复算',async()=>{await api('replan',params);await refresh()}));
   if(!j&&p.execution.next==='await_confirmation')line.append(btn('核对并执行',()=>approval(x),'primary'));
   n.append(line);$('queue').append(n);
  }

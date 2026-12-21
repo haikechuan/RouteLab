@@ -54,7 +54,7 @@ function advise({parts,question=''},opts,loaded=resources(opts)){
   candidates:R.all(s).filter(k=>s.pools[k].enabled).map(k=>R.name(s,k)),
   items:p.rows.map(t=>({task:t.index+1,role:R.roleNames(s)[t.role],routing:R.recommend(s,t,{automatic:!!opts?.runner}),level:R.levels[t.level],
    after:parts[t.index].after||[],initial:R.name(s,t.position),assigned:R.name(s,t.id),
-   tokens:t.n,estimated:true,reason:t.reason,review:t.review})),
+   tokens:t.n,...(opts?.runner?{reservedTokens:t.reservedTokens}:{}),estimated:true,reason:t.reason,review:t.review})),
   ...(opts?.runner?{admission:{...s.executionBudget,shared:prepared.shared,
    nextTask:(p.rows.find(t=>t.id!=='stop'&&!parts[t.index].after?.length)?.index??-1)+1||null,
    reservedApiCents:p.rows.reduce((n,t)=>n+(t.id==='ds'?p.quotes[t.index].ds.hold:0),0)}}:{}),

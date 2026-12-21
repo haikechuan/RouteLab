@@ -121,7 +121,7 @@ function session(opts={}){
    saved.set(planId,data);
    if(saved.size>16)saved.delete(saved.keys().next().value);
   }
-  const response={planId,...answer,...(opts.runner?{targets:E.files(data.parts),limits:opts.runner.limits,
+  const response={planId,...answer,...(opts.runner?{targets:E.files(data.parts),manifest:E.manifest(data.parts),limits:opts.runner.limits,
    confirmation:opts.onPlan?'请由使用者在独立实验台核对并确认。':'需要计划专属本地确认'}:{})};
   opts.onPlan?.(response,structuredClone(data));
   return typed(response);
@@ -156,7 +156,7 @@ function session(opts={}){
     if(t.name==='routelab_status'||actions.includes(t))return t;
     if(t.name==='routelab_plan'){
      t=structuredClone(t);t.inputSchema.properties.tasks.items.properties.role.enum=discoverRoles();
-     if(opts.runner)t.inputSchema.properties.tasks.items.properties.format={type:"string",enum:E.formats};
+     if(opts.runner)t.inputSchema.properties.tasks.items.properties.format={type:"string",enum:E.formats,description:'单文件后缀，或 web（三个静态文件）、android（三个源码片段）。仅生成文件，不能自行构建、安装或修改现有目录。'};
     }
     return {...t,description:t.description+noFallback+(opts.preview?' 自动更新本机分工快照。':''),
      annotations:{...t.annotations,openWorldHint:!!opts.live,readOnlyHint:!opts.preview}};
