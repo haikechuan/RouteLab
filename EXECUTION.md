@@ -26,6 +26,18 @@ node approve.cjs (Resolve-Path ../RouteLab-output).Path <planId> --confirm-once
 4. 让宿主调用 `routelab_execute`，只提供 planId。空的授权标记有效期 5 分钟，首次启动时消耗。过期后可重新核对并运行同一批准命令。只续期未启动计划下的原始普通空文件，遇到链接或异常内容会拒绝。计划目录一经建立即拒绝重复启动。启动前状态为 awaiting_confirmation 时没有调用执行器。用 `routelab_progress` 查询同一个 planId，可加 `waitSeconds` 等待 0 到 15 秒。用 `routelab_cancel` 中止后续派单。已发出的请求可能计费，远端不保证中断。保持 MCP 进程运行，关闭后不会自动恢复。
 5. 在输出目录中的 planId 子目录检查文件。completed 仅表示所有目标已写入。JS 只做语法解析，JSON 做结构解析，HTML 只检查基本标记。请先审查代码再另行运行。执行器不执行产出的代码或安装依赖。回执包含内容摘要、观测窗口和用量，保存在进程内。宿主的对话持久化由宿主控制。
 
+### 等待风险确认时
+
+`--confirm-once` 只批准计划启动。实际执行遇到 `confirmation_required` 时，先核对进度返回的 `decision.prompt` 和 `decision.grant`。实验台由本人在页面逐轮确认。独立 stdio 方式由本人在独立终端核对本轮字段后按以下顺序签发票据，不要让宿主代办。
+
+```text
+node approve.cjs <绝对输出目录> <planId> --continue <decisionId> <pool> <kind> <task> <attempt> <maxTokens> <expectedTokens>
+```
+
+`calls` 固定为 1。`maxTokens` 是本次最大预留量，实际用量可能更高。票据有效期 5 分钟，消费时校验轮次和全部字段。旧的布尔放行参数已停用。批准后由宿主只携带原计划编号请求执行。出现新决策需再次核对。等待中取消即终止，不能使用旧票继续。
+
+若出现 `reconciliationRequired: true`，即使同时报告限流或耗尽，也必须先按[账本核对说明](LEDGER.md)核查。禁止自行换池重试。
+
 ## 读懂受控分工预览
 
 启用执行器时，`admission.calls` 和 `admission.tokens` 表示预算上限，`admission.nextTask` 给出当前预计可先执行的任务编号，无可用任务时为 `null`。仍需独立确认。候选池见 `candidates`，任务实际建议看 `items[].assigned` 和 `reason`。
