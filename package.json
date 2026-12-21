@@ -1,8 +1,8 @@
 {
   "name": "routelab",
-  "version": "0.6.0",
+  "version": "0.7.0-beta.1",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "SEE LICENSE IN LICENSE",
   "description": "Local quota-aware routing for MCP clients",
   "engines": {
     "node": ">=24"
