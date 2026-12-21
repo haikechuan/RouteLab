@@ -24,6 +24,7 @@ async function peer(){
  await rpc('initialize',{protocolVersion:'2025-11-25'});
  const {tools}=await rpc('tools/list');
  assert(!tools.some(t=>/approve|confirm|shell|spend|resolve/.test(t.name)));
+ assert.match(tools.find(t=>t.name==='routelab_plan').description,/routelab_execute/);
  return async(name,args)=>{const x=await rpc('tools/call',{name:'routelab_'+name,arguments:args});return x.structuredContent};
 }
 const task=(i=0)=>({text:'local fixture '+i,role:'后端开发',level:'常规',after:i?[1]:[],format:'js'});
@@ -129,6 +130,9 @@ async function test(){
   assert.equal((await second('cancel',{planId:extra.planId})).state,'cancelled');
   await assert.rejects(second('execute',{planId:extra.planId}));
   const final=await ui('plan',{tasks:[task()]});
+  const blocked=startChild(['--submit','--wait']),exit=once(blocked,'exit');
+  blocked.stdout.resume();blocked.stdin.end(JSON.stringify({tasks:[task()]}));
+  assert.equal((await exit)[0],2);assert.equal(calls,3);
   assert.equal(final.paused,1);
   assert.equal(final.admission.shared.remaining.calls,0);
   await confirm(final.planId,(await pending(final.planId)).nonce,400);
