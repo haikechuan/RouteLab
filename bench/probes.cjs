@@ -44,6 +44,13 @@ async function wrappers(){
  assert.equal(P.resolveCli(cmd),null);
 }
 const agyData='Gemini 旗舰 & 快速\tFive Hour Limit Remaining\t94%\t2h 15m\nGemini 旗舰 & 快速\tWeekly Limit Remaining\t91%\t2030-07-15T12:30:00Z';
+const agyJson=JSON.stringify({status:'SUCCESS',num_turns:0,response:agyData,session_id:'private-fixture',
+ usage:{id:'private-fixture'},command:{name:'usage',data:{groups:[
+  {name:'Gemini 旗舰 & 快速',description:'private-fixture',buckets:[
+   {id:'private-fixture',window:'5h',remaining_fraction:0.29},
+   {id:'private-fixture',window:'weekly',remaining_fraction:0.72}
+  ]}
+ ]}}});
 async function agy(){
  for(const duration of ['2h 15m','2hr 15min','2hrs, 15mins','2h, 15m','2hr,15m','Resets in 2 HOURS, 15 minutes','2h,  15m']){
   assert.equal(T.resetAt(duration,now),iso(now+135*60000),duration);
@@ -58,11 +65,13 @@ async function agy(){
  assert.equal(x.state,'ok');assert.deepEqual(x.groups,['Gemini 旗舰 & 快速']);
  assert.equal(x.windows[0].reset,iso(now+135*60000));
  assert.equal(x.windows[1].reset,'2030-07-15T12:30:00.000Z');
- const probe=async(version,direct,num_turns)=>{
+ const probe=async(version,direct,num_turns,expectedJson=false,output=agyJson)=>{
   let calls=0;
-  const answer=await T.readAgy('agy',async(file,[arg])=>{
+  const answer=await T.readAgy('agy',async(file,args)=>{
+   const [arg]=args;
+   if(arg==='usage')assert.deepEqual(args,expectedJson?['usage','--json']:['usage']);
    const help='  models   list\n  --print --output-format --disable-slash-commands --input-format --json-schema --settings --sandbox --model\n'+(direct?' usage  stats':'');
-   const out={'--version':version,'--help':help,models:'new-model:free\tSynthetic',usage:agyData,
+   const out={'--version':version,'--help':help,models:'new-model:free\tSynthetic',usage:expectedJson?output:agyData,
      '-p':JSON.stringify({response:agyData,command:{name:'usage'},status:'SUCCESS',num_turns})}[arg];
    if(arg==='-p'||arg==='usage'){assert.equal(arg,direct?'usage':'-p');calls++}
    return {ok:true,out,help};
@@ -72,11 +81,26 @@ async function agy(){
  const legacy=await probe('1.5.19',false,0);
  assert.deepEqual(legacy.answer.hints,[]);
  assert.equal(legacy.answer.state,'ok');assert.deepEqual(legacy.answer.models,['new-model:free']);
- assert.equal((await probe('1.5.22',true,0)).answer.state,'ok');
+ for(const version of ['1.5.21','unknown']){
+  const old=await probe(version,true,0);
+  assert.equal(old.answer.state,'ok');assert.equal(old.answer.windows[0].remaining,94);
+ }
+ for(const version of ['1.5.22','1.6.0','2.0.0']){
+  const modern=await probe(version,true,0,true);
+  assert.equal(modern.answer.state,'ok');assert.equal(modern.answer.source,'agy usage --json');
+  assert.equal(modern.calls,1);assert.equal(modern.answer.windows[0].remaining,29);
+  assert(!JSON.stringify(modern.answer).includes('private-fixture'));
+ }
+ for(const bad of [agyData,'{private-fixture',JSON.stringify({status:'SUCCESS',num_turns:0,command:{name:'usage'},response:agyData}),
+   agyJson.replace('SUCCESS','ERROR'),agyJson.replace('"num_turns":0','"num_turns":1'),agyJson.replace('"usage","data"','"other","data"')]){
+  const broken=await probe('1.6.0',true,0,true,bad);
+  assert.equal(broken.calls,1);assert.equal(broken.answer.state,'invalid');assert.deepEqual(broken.answer.windows,[]);
+ }
  assert.equal((await probe('2.1.0',false,0)).calls,0);
  assert.equal((await probe('1.5.13',false,1)).answer.state,'invalid');
  let listing=false;
- async function slowUsage(file,[arg],deadline){
+ async function slowUsage(file,args,deadline){
+  const [arg]=args;
   if(arg==='--help')return {help:'  models   list\n  usage   stats'};
   if(arg==='--version')return {out:'1.6.0'};
   if(arg==='models'){
@@ -85,14 +109,14 @@ async function agy(){
    listing=false;
    return {ok:true,out:'gemini-medium'};
   }
-  assert.equal(arg,'usage');
+  assert.deepEqual(args,['usage','--json']);
   assert(listing,'dedicated quota and model probes must overlap');
   assert(deadline<=20000,'bounded wait');
-  return deadline>=10000?{ok:true,out:agyData}:{ok:false,error:'timeout'};
+  return deadline>=10000?{ok:true,out:agyJson}:{ok:false,error:'timeout'};
  }
  assert.equal((await T.readAgy('agy',slowUsage)).state,'ok');
  const mismatch=await T.readAgy('agy',(...args)=>args[1][0]==='models'?{ok:false,auth:true,error:'login'}:
-   args[1][0]==='usage'?{ok:true,out:agyData}:slowUsage(...args));
+   args[1][0]==='usage'?{ok:true,out:agyJson}:slowUsage(...args));
  assert.equal(mismatch.account,'check-account');assert.equal(mismatch.state,'ok');
  assert.equal(mismatch.models.length,0);assert.match(mismatch.hints[0],/账号/);
  const late=await T.readAgy('agy',(...args)=>args[1][0]==='usage'?{ok:false,error:'timeout'}:slowUsage(...args));
@@ -144,7 +168,7 @@ async function network(){
   await wrappers();await cache();
   console.error=(...xs)=>logs.push(xs.join(' '));
   await agy();await network();
-  assert(!logs.join('').includes('fixture-not-a-key'));
+  assert(!/fixture-not-a-key|private-fixture/.test(logs.join('')));
   for(const label of ['401','429','结构异常','超时','网络错误'])assert(logs.join('').includes(label));
   console.log('探测入口、窗口、分组、刷新竞争、故障分类与诊断脱敏通过。');
  }finally{

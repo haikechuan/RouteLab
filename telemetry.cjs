@@ -134,25 +134,81 @@ function parseAgy(text,group=process.env.ROUTELAB_AGY_GROUP,now=Date.now()){
   if(!minutes||!v||!pct(+v[1])||!validName(model)||/\bused\b|已用/i.test(label))continue;
   rows.push({group:model,minutes,remaining:+v[1],reset:resetAt(when.join(' '),now)});
  }
+ return agyWindows(rows,group,text);
+}
+function agyWindows(rows,group,text,allowSingle=true){
  const groups=unique(rows.map(w=>w.group));
  const preferred=Array.isArray(group)?group:group?[group]:[];
  const aliases=preferred.map(g=>String(g).trim().toLowerCase());
  const gemini=groups.filter(g=>/\bgemini\b/i.test(g));
  const selectedGroup=aliases.length?aliases.map(g=>groups.find(x=>x.toLowerCase()===g)).find(Boolean):
-   groups.find(g=>/^gemini models$/i.test(g))||(gemini.length===1?gemini[0]:groups.length===1?groups[0]:null);
+   groups.find(g=>/^gemini models$/i.test(g))||(gemini.length===1?gemini[0]:allowSingle&&groups.length===1?groups[0]:null);
  const windows=rows.filter(w=>w.group===selectedGroup);
  const plan=/\bPAYG\b|pay[- ]as[- ]you[- ]go/i.test(text)?'payg':/workspace team|(?:plan|tier)\s*:\s*team\b/i.test(text)?'team':
   windows.length===2?'personal-window':'unknown';
  return {groups,plan,selectedGroup:selectedGroup||null,windows,groupWindows:rows,
    state:windows.length===2&&new Set(windows.map(w=>w.minutes)).size===2?'ok':rows.length?'partial':'unknown'};
 }
+// The structured command may also echo a text table and session metadata.
+// Only use explicit group buckets. Any malformed group invalidates the snapshot.
+function parseAgyJson(text,group=process.env.ROUTELAB_AGY_GROUP,now=Date.now()){
+ const invalid={state:'invalid',groups:[],windows:[],groupWindows:[],selectedGroup:null,plan:'unknown'};
+ let root;try{root=JSON.parse(text)}catch{return invalid}
+ const record=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
+ const active=x=>record(x)&&['disabled','is_disabled','isDisabled'].every(k=>!Object.hasOwn(x,k)||x[k]===false)
+   &&['enabled','is_enabled','isEnabled'].every(k=>!Object.hasOwn(x,k)||x[k]===true);
+ if(!active(root)||root.error!=null||root.status!==undefined&&root.status!=='SUCCESS'||
+    [root.num_turns,root.numTurns].some(n=>n!==undefined&&n!==0))return invalid;
+ let data=root;
+ if(Object.hasOwn(root,'command')){
+  if(root.status!=='SUCCESS'||(root.num_turns??root.numTurns)!==0||root.command?.name!=='usage'||
+     !active(root.command)||!active(root.command.data)||Object.hasOwn(root,'groups'))return invalid;
+  data=root.command.data;
+ }
+ if(!Array.isArray(data.groups)||!data.groups.length||data.groups.length>80)return invalid;
+ const rows=[],names=new Set(),hints=[];
+ // Plan hints can veto execution, never supply quota values or enter the result.
+ const hint=x=>{
+  for(const v of [x.plan,x.tier,x.planType,x.plan_type])if(typeof v==='string')hints.push('plan: '+v);
+  for(const v of [x.name,x.description,x.response])if(typeof v==='string')hints.push(v);
+ };
+ hint(root);if(data!==root){hint(root.command);hint(data)}
+ for(const g of data.groups){
+  if(!active(g)||!validName(g.name)||/[@:/]/.test(g.name)||!Array.isArray(g.buckets)||!g.buckets.length||g.buckets.length>2)return invalid;
+  const name=g.name.trim(),key=name.toLowerCase().replace(/\s+/g,' ');
+  if(!name||names.has(key))return invalid;
+  names.add(key);hint(g);
+  const seen=new Set();
+  for(const b of g.buckets){
+   if(!active(b)||('remaining_fraction' in b&&'remainingFraction' in b)||('reset_time' in b&&'resetTime' in b))return invalid;
+   const minutes=b.window==='5h'?300:b.window==='weekly'?10080:0;
+   const fraction='remaining_fraction' in b?b.remaining_fraction:b.remainingFraction;
+   if(!minutes||seen.has(minutes)||!Number.isFinite(fraction)||fraction<0||fraction>1)return invalid;
+   seen.add(minutes);hint(b);
+   const raw='reset_time' in b?b.reset_time:b.resetTime;
+   let reset=null;
+   if(raw!==undefined){
+    if(typeof raw!=='string'||!/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(raw))return invalid;
+    const ts=Date.parse(raw),day=raw.slice(0,10);
+    if(!Number.isFinite(ts)||ts<=now||new Date(day).toISOString().slice(0,10)!==day)return invalid;
+    reset=new Date(ts).toISOString();
+   }
+   // Correct exact whole percentages such as 0.29 without rounding sub-percent values up.
+   const percent=fraction*100,whole=Math.round(percent);
+   rows.push({group:name,minutes,remaining:fraction===whole/100?whole:percent,reset});
+  }
+ }
+ return agyWindows(rows,group,hints.join('\n'),false);
+}
 function agyCapabilities(help,version){
  const command=name=>new RegExp('^[ \\t]*'+name+'(?:[ \\t]|$)','im').test(help);
  const [major,minor,patch]=version.split('.').map(Number);
  // Headless slash support must also be advertised. Never send a fallback prompt on unknown major releases.
+ const usage=command('usage');
+ const usageJson=usage&&(major>1||major===1&&(minor>5||minor===5&&patch>=22));
  const compat=major===1&&minor===5&&patch>=12;
  const slash=compat&&/--print\b/.test(help)&&/--output-format\b/.test(help)&&/--disable-slash-commands\b|\/usage\b/i.test(help);
- return {structured:['--input-format','--output-format','--json-schema','--disable-slash-commands','--settings','--sandbox'].every(x=>help.includes(x)),usage:command('usage'),models:command('models'),slash,model:/--model\b/.test(help),effort:/--effort\b/.test(help)};
+ return {structured:['--input-format','--output-format','--json-schema','--disable-slash-commands','--settings','--sandbox'].every(x=>help.includes(x)),usage,usageJson,models:command('models'),slash,model:/--model\b/.test(help),effort:/--effort\b/.test(help)};
 }
 async function readAgy(file,runCli=run){
  const r=await queryAgy(file,runCli);
@@ -175,7 +231,7 @@ async function queryAgy(file,runCli){
  // the models critical path. The legacy slash command still needs proof first.
  const [models,direct]=await Promise.all([
   caps.models?runCli(file,['models'],12000):null,
-  caps.usage?runCli(file,['usage'],16000):null
+  caps.usage?runCli(file,caps.usageJson?['usage','--json']:['usage'],16000):null
  ]);
  if(models?.auth||models&&!models.ok)info.catalogError=models.auth?'login':models.error||'unknown';
  if(models?.auth&&!direct)return {...info,state:'login'};
@@ -183,7 +239,7 @@ async function queryAgy(file,runCli){
    .map(s=>s.trim().replace(/^[-*]\s*/, '').split(/\t| {2,}/)[0]).filter(x=>!/^models?$|^fetching |^available /i.test(x)));
  const legacy=!caps.usage&&caps.slash&&models?.ok&&info.models.length;
  if(!caps.usage&&!legacy)return {...info,state:models?.error||help.error||'unsupported'};
- if(legacy)info.source='agy /usage';
+ info.source=legacy?'agy /usage':caps.usageJson?'agy usage --json':'agy usage';
  const quota=legacy?await runCli(file,['-p','/usage','--output-format','json'],11500):direct;
  if(!quota.ok||quota.auth)return {...info,state:quota.auth?'login':quota.error||'unknown'};
  let text=quota.out;
@@ -194,8 +250,8 @@ async function queryAgy(file,runCli){
   }
   text=x.response;
  }
- const parsed=parseAgy(text);
- if(parsed.state==='unknown'){warn('agy','invalid');parsed.state='invalid'}
+ const parsed=caps.usageJson?parseAgyJson(text):parseAgy(text);
+ if(parsed.state==='unknown'||parsed.state==='invalid'){warn('agy','invalid');parsed.state='invalid'}
  return {...info,...parsed};
 }
 async function json(url,headers={},timeout=2500,label,check=x=>x!==null&&typeof x==='object',signal){
@@ -363,4 +419,4 @@ function apply(s,t,{strict=false,profile}={}){
  s.telemetry=t;s.verified=verified;s.resourceNotes=notes;s.preset='custom';
  return {s,source:'本机采集 · 仅作规划，消耗与费用为预测'};
 }
-module.exports={inventory,executable,readCodex,readAgy,resetAt,agyCapabilities,deepseek,parseAgy,codexResult,balance,apply,scan,collector,labels};
+module.exports={inventory,executable,readCodex,readAgy,resetAt,agyCapabilities,deepseek,parseAgy,parseAgyJson,codexResult,balance,apply,scan,collector,labels};
