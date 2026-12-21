@@ -5,7 +5,7 @@ const {session,queue}=require('./mcp.cjs');
 const {executor,environment}=require('./execution.cjs');
 const {openLedger,home,ensure}=require('./ledger.cjs');
 const {address,frames}=require('./gateway.cjs');
-const R=require('./router.js'),T=require('./telemetry.cjs'),B=require('./bridge.cjs');
+const R=require('./router.js'),T=require('./telemetry.cjs'),B=require('./bridge.cjs'),A=require('./adapters.cjs');
 const now=()=>Date.now();
 const ttl=15*60000;
 const listen=(server,...args)=>new Promise((resolve,reject)=>{
@@ -14,7 +14,10 @@ const listen=(server,...args)=>new Promise((resolve,reject)=>{
 });
 function safeStatus(t){
  const pool=x=>({state:x.state,models:x.models,windows:x.windows,group:x.selectedGroup});
- return {at:t.at,codex:pool(t.codex),agy:pool(t.agy),ds:{state:t.ds.state,cents:t.ds.cents??null,models:t.ds.models}};
+ const extra=Object.fromEntries(A.all().filter(a=>a.quotaMode==='ledger'&&t[a.id]).map(a=>[a.id,{
+  state:t[a.id].state,models:t[a.id].models,version:t[a.id].version??null,quotaMode:'ledger',capabilities:t[a.id].capabilities
+ }]));
+ return {at:t.at,codex:pool(t.codex),agy:pool(t.agy),...extra,ds:{state:t.ds.state,cents:t.ds.cents??null,models:t.ds.models}};
 }
 function draft(text){
  if(typeof text!=='string'||text.length>1800)throw Error('请提供 1–1800 字需求。');
@@ -127,7 +130,8 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
     source:x.source,preview:x.preview,tasks:x.tasks,nonce:x.nonce,created:x.time,
     job:x.job?.state==='running'?x.runner.status(x.preview.planId):x.job
    }));
-   return {dir,limits,formats:require('./execution.cjs').formats,budget:ledger.view(),latest,list,roles:R.roleNames(B.resources(profile?{profile}:{demo:true}).s)};
+   const adapters=A.all().filter(a=>!a.legacy).map(({id,name,quotaMode,cli})=>({id,name,quotaMode,cli}));
+   return {dir,limits,formats:require('./execution.cjs').formats,budget:ledger.view(),latest,list,adapters,names:{...A.names(),stop:'暂停'},roles:R.roleNames(B.resources(profile?{profile}:{demo:true}).s)};
   }
   if(action==='recover')return {recovered:ledger.recover()};
   if(action==='scan'){await collect(true);return latest}

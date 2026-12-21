@@ -1,0 +1,276 @@
+'use strict';
+// Pluggable Coding Agent adapter registry. Zero external dependencies.
+// Each adapter defines how RouteLab probes, invokes, sandboxes and decodes one CLI agent.
+// Legacy metered HTTP API (`ds`) remains available for backward compatibility with v0.6/v0.7 profiles.
+const path=require('node:path');
+const schema={type:'object',properties:{content:{type:'string'}},required:['content'],additionalProperties:false};
+const count=n=>Number.isSafeInteger(n)&&n>=0&&n<1e10?n:null;
+const validSlug=id=>typeof id==='string'&&/^[a-z][a-z0-9_-]{1,23}$/.test(id);
+
+// Reasoning and cached tokens are breakdowns, never additional charges.
+function normalizeUsage({input,output,cached,total,reasoning}={}){
+ if([input,output,cached,total].some(n=>n!=null&&count(n)===null))return null;
+ input??=null;output??=null;cached??=null;
+ if(total==null&&input!==null&&output!==null)total=input+output;
+ if(!count(total)||total<(input??0)+(output??0)||cached>(input??total))return null;
+ return {input,output,cached,total,reasoning:count(reasoning)};
+}
+function tokens(u){
+ if(!u||typeof u!=='object')return null;
+ return normalizeUsage({
+  input:u.input_tokens??u.prompt_tokens??u.inputTokens??u.input,
+  output:u.output_tokens??u.completion_tokens??u.outputTokens??u.output,
+  cached:u.cached_input_tokens??u.cache_read_tokens??u.prompt_cache_hit_tokens??u.cacheReadTokens??u.cache?.read,
+  total:u.total_tokens??u.totalTokens??u.total,
+  reasoning:u.reasoning_output_tokens??u.output_tokens_details?.reasoning_tokens??
+    u.completion_tokens_details?.reasoning_tokens??u.reasoning_tokens??u.reasoningTokens??u.reasoning
+ });
+}
+function sumUsages(list){
+ if(!list.length||list.some(u=>!u))return null;
+ const add=(k)=>list.every(u=>u[k]!==null)?list.reduce((a,u)=>a+u[k],0):null;
+ const input=add('input'),output=add('output'),cached=add('cached'),reasoning=add('reasoning');
+ const total=list.reduce((a,u)=>a+u.total,0);
+ return normalizeUsage({input,output,cached,total,reasoning});
+}
+function parseContent(x){
+ if(typeof x==='string')try{x=JSON.parse(x.trim().replace(/^\x60{3}(?:json)?\s*/i,'').replace(/\s*\x60{3}$/,''))}catch{return null}
+ return x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===1&&typeof x.content==='string'?x.content:null;
+}
+function finishDecode({content,usage,ok,tool,stream}){
+ if(tool)return {error:'worker_tool',usage};
+ if(!ok)return {error:'worker_failed',usage};
+ if(!content?.trim()||content.includes('\0')||Buffer.byteLength(content)>65536)return {error:'invalid_output',usage};
+ return {content,usage,...(stream?{stream}:{})};
+}
+
+// Sandboxed DeepSeek Harness headless patch:
+// - enables local dsh credentials store (no raw API key forwarding required)
+// - isolates session persistence inside the ephemeral worker temp directory
+// - disables all shell, filesystem, web, MCP, subagent, goal and extra title-LLM plugins
+const DSH_DISABLED_PLUGINS=[
+ 'session-title-llm','session-log-deepseek','tool-bash','tool-pwsh','tool-jobs',
+ 'tool-fs','tool-fs-search','tool-skill','tool-agent-team','tool-subagent-control',
+ 'tool-subagent','tool-subagent-fork','tool-workflow','tool-todo','tool-goal',
+ 'tool-web','user-questions','mcp-resources','plan-mode','goal','goal-round-driver','command-goal'
+];
+function dshPatch({model,effort,cwd,provider=process.env.ROUTELAB_DSH_PROVIDER||'deepseek-official'}={}){
+ if(!/^[a-z0-9][a-z0-9_.-]{0,60}$/i.test(provider))throw Error('invalid dsh provider');
+ if(model&&!/^[a-z0-9][a-z0-9_.-]{0,90}$/i.test(model))throw Error('invalid dsh model');
+ if(effort!=null&&!['off','low','high','max'].includes(effort))throw Error('invalid effort');
+ const lines=['- id: credentials','  disabled: false'];
+ if(model){
+  lines.push('- id: agent-default-model','  config:','    provider: '+JSON.stringify(provider),'    model: '+JSON.stringify(model));
+  if(effort!=null)lines.push('    reasoningEffort: '+JSON.stringify(effort));
+ }
+ if(cwd){
+  const root=path.join(cwd,'dsh-sessions').replaceAll('\\','/');
+  lines.push('- id: session-persistence-jsonl','  config:','    root: '+JSON.stringify(root));
+ }
+ for(const id of DSH_DISABLED_PLUGINS)lines.push('- id: '+id,'  disabled: true');
+ return lines.join('\n')+'\n';
+}
+
+const registry=new Map();
+
+function register(spec){
+ if(!spec||typeof spec!=='object'||!validSlug(spec.id))throw Error('无效 Agent 适配器编号。');
+ if(typeof spec.name!=='string'||!spec.name.trim()||spec.name.length>32)throw Error('无效 Agent 名称。');
+ if(!['subscription','api'].includes(spec.kind))throw Error('无效计费类型。');
+ if(!['live','ledger'].includes(spec.quotaMode))throw Error('无效额度模式。');
+ if(!Array.isArray(spec.abilities)||spec.abilities.length!==3||spec.abilities.some(n=>!Number.isSafeInteger(n)||n<0||n>100))
+  throw Error('无效默认能力分。');
+ if(spec.cli!==null&&(typeof spec.cli!=='string'||!/^[a-z0-9_-]+$/i.test(spec.cli)))throw Error('无效 CLI 名称。');
+ if(typeof spec.decode!=='function')throw Error('适配器必须提供 decode。');
+ if(spec.cli!==null&&typeof spec.invocation!=='function')throw Error('CLI 适配器必须提供 invocation。');
+ const entry=Object.freeze({
+  models:[],efforts:null,legacy:false,
+  ...spec,
+  abilities:Object.freeze([...spec.abilities]),
+  models:Object.freeze([...(spec.models||[])])
+ });
+ registry.set(entry.id,entry);
+ return entry;
+}
+
+register({
+ id:'codex',name:'Codex',cli:'codex',kind:'subscription',quotaMode:'live',abilities:[89,97,96],
+ efforts:['low','medium','high'],
+ invocation(model,message,effort='low'){
+  if(effort!==null&&!['low','medium','high'].includes(effort))throw Error('invalid effort');
+  return {
+   args:['exec','--ephemeral','--ignore-user-config','--skip-git-repo-check','--sandbox','read-only',
+    '--disable','shell_tool','--disable','apps','--disable','plugins','-c','web_search="disabled"',
+    '-c','model_reasoning_effort='+JSON.stringify(effort),'--json','--model',model,'--output-schema','answer.json','-'],
+   stdin:message,
+   files:{'answer.json':JSON.stringify(schema)}
+  };
+ },
+ decode(raw){
+  const events=raw.split(/\r?\n/).filter(Boolean).map(l=>JSON.parse(l));
+  const terminals=events.filter(e=>e.type==='turn.completed'||e.type==='turn.failed');
+  if(terminals.length!==1||events.at(-1)!==terminals[0])return {error:'worker_failed',usage:null};
+  let reply,usage=null,ok=false,tool=false;
+  for(const e of events){
+   if(e.type==='item.completed'&&e.item?.type==='agent_message')reply=e.item.text;
+   if(['command_execution','file_change','mcp_tool_call','web_search','collab_tool_call'].includes(e.item?.type))tool=true;
+   if(e.type==='turn.completed'){usage=tokens(e.usage);ok=true}
+   if(e.type==='turn.failed')ok=false;
+  }
+  return finishDecode({content:parseContent(reply),usage,ok,tool});
+ }
+});
+
+register({
+ id:'agy',name:'Antigravity',cli:'agy',kind:'subscription',quotaMode:'live',abilities:[96,91,92],
+ efforts:['low','medium','high'],
+ invocation(model,message,effort=null){
+  if(effort!==null&&!['low','medium','high'].includes(effort)&&!(effort==='xhigh'&&/-xhigh$/i.test(model)))throw Error('invalid effort');
+  const settings={permissions:{deny:['command(*)','read_file(*)','write_file(*)','mcp(*)','read_url(*)','execute_url(*)']},toolPermission:'request-review'};
+  return {
+   args:['--input-format','stream-json','--output-format','stream-json','--disable-slash-commands',
+    '--sandbox','--settings',JSON.stringify(settings),'--model',model,...(effort?['--effort',effort]:[]),'--json-schema','answer.json'],
+   stdin:JSON.stringify({event:'user',message:{content:message}})+'\n',
+   files:{'answer.json':JSON.stringify(schema)}
+  };
+ },
+ decode(raw){
+  const events=raw.split(/\r?\n/).filter(Boolean).map(l=>JSON.parse(l));
+  const finals=events.filter(e=>e.event==='result');
+  if(finals.length!==1||events.at(-1)!==finals[0])return {error:'worker_failed',usage:null};
+  const result=finals[0].result;
+  const tool=events.some(e=>e.step_update?.step_type==='tool');
+  const usage=tokens(result?.usage);
+  // invocation() sends exactly one JSON line and closes stdin. With a schema
+  // agy can emit a second user_input before finish for the same result.
+  const inputs=events.map(e=>e.step_update).filter(s=>s?.step_type==='user_input');
+  const indices=new Set(inputs.map((s,i)=>s.step_index??('missing-'+i)));
+  const turns=count(result?.num_turns);
+  const stream={userSteps:indices.size,results:finals.length,providerTurns:turns};
+  const content=parseContent(result?.structured_output??result?.response);
+  const completed=inputs.filter(s=>s.state==='DONE');
+  const single=turns===1&&(!inputs.length||indices.size===1&&completed.length===1);
+  const schemaTurn=turns===2&&indices.size===2&&completed.length===2&&
+     completed.every(s=>Number.isSafeInteger(s.step_index))&&completed[0].step_index<completed[1].step_index&&
+     events.filter(e=>e.event==='init').length===1&&events.some(e=>e.event==='finish'||e.step_update?.step_type==='finish')&&
+     !!usage&&!!parseContent(result?.structured_output);
+  const ok=result?.status==='SUCCESS'&&(single||schemaTurn);
+  return finishDecode({content,usage,ok,tool,stream});
+ },
+ artifact(response,target){
+  // agy can pass the entire first JSON answer to the schema formatter as
+  // literal content. Unwrap once only for code files, never user JSON/text.
+  const s=response.stream;
+  if(s?.providerTurns!==2||s.userSteps!==2||s.results!==1||!/^.+\.(?:js|html)$/.test(target))return response;
+  let inner;
+  try{inner=JSON.parse(response.content)}catch{return response}
+  if(!inner||typeof inner!=='object'||Array.isArray(inner)||Object.keys(inner).length!==1||typeof inner.content!=='string')return response;
+  return {...response,content:inner.content,stream:{...s,unwrapped:true}};
+ }
+});
+
+register({
+ id:'dsh',name:'DeepSeek Harness',cli:'dsh',kind:'subscription',quotaMode:'ledger',abilities:[84,88,92],
+ models:['deepseek-flash','deepseek-v4-pro'],
+ efforts:['off','low','high'],
+ invocation(model,message,effort=null,cwd){
+  if(effort!==null&&!['off','low','high','max'].includes(effort))throw Error('invalid effort');
+  return {
+   args:['--profile','headless','--patch','worker.patch.yml','--json','-'],
+   stdin:message,
+   files:{'worker.patch.yml':dshPatch({model,effort,cwd})}
+  };
+ },
+ decode(raw){
+  const events=raw.split(/\r?\n/).filter(Boolean).map(l=>JSON.parse(l));
+  const finals=events.filter(e=>e.type==='final');
+  if(finals.length!==1||events.at(-1)!==finals[0])return {error:'worker_failed',usage:null};
+  const final=finals[0];
+  const tool=events.some(e=>e.type==='tool_call'||e.type==='tool_result');
+  const failed=events.some(e=>e.type==='error');
+  const steps=events.filter(e=>e.type==='status'&&e.phase==='step_end');
+  const usage=sumUsages(steps.map(s=>tokens(s.usage)));
+  const ok=!failed&&final.reason?.kind==='completed';
+  const stream={steps:steps.length,results:finals.length};
+  return finishDecode({content:parseContent(final.text),usage,ok,tool,stream});
+ }
+});
+
+register({
+ id:'qoder',name:'Qoder CLI',cli:'qoder',kind:'subscription',quotaMode:'ledger',abilities:[87,89,90],
+ models:['qoder-default'],
+ invocation(model,message){
+  if(model&&!/^[a-z0-9][a-z0-9_.-]{0,90}$/i.test(model))throw Error('invalid model');
+  return {
+   args:['-p','--output-format','stream-json',...(model&&model!=='qoder-default'?['--model',model]:[])],
+   stdin:message
+  };
+ },
+ decode(raw){
+  const lines=raw.split(/\r?\n/).filter(Boolean).map(l=>JSON.parse(l));
+  const tool=lines.some(e=>e.type==='tool_use'||e.type==='tool_call'||e.type==='tool_result'||e.item?.type==='tool_use');
+  const finals=lines.filter(e=>e.type==='result'||e.type==='final');
+  if(finals.length!==1||lines.at(-1)!==finals[0])return {error:'worker_failed',usage:null};
+  const final=finals[0];
+  const usage=tokens(final.usage??final.result?.usage);
+  const ok=!final.is_error&&final.status!=='error'&&final.status!=='ERROR';
+  const text=final.result?.text??final.result?.response??(typeof final.result==='string'?final.result:final.text??final.content);
+  return finishDecode({content:parseContent(text),usage,ok,tool});
+ }
+});
+
+register({
+ id:'opencode',name:'OpenCode',cli:'opencode',kind:'subscription',quotaMode:'ledger',abilities:[85,87,89],
+ models:['opencode-default'],
+ invocation(model,message){
+  if(model&&!/^[a-z0-9][a-z0-9_.\/:-]{0,90}$/i.test(model))throw Error('invalid model');
+  return {
+   args:['run','--format','json',...(model&&model!=='opencode-default'?['--model',model]:[])],
+   stdin:message
+  };
+ },
+ decode(raw){
+  const events=raw.split(/\r?\n/).filter(Boolean).map(l=>JSON.parse(l));
+  const tool=events.some(e=>e.type==='tool_use'||e.type==='tool_call'||e.part?.type==='tool');
+  const failed=events.some(e=>e.type==='error');
+  const finishes=events.filter(e=>e.type==='step_finish');
+  if(!finishes.length)return {error:'worker_failed',usage:null};
+  const usage=sumUsages(finishes.map(e=>tokens(e.part?.tokens??e.usage)));
+  const reply=events.filter(e=>e.type==='text').map(e=>e.part?.text??e.text??'').join('');
+  return finishDecode({content:parseContent(reply),usage,ok:!failed,tool});
+ }
+});
+
+// Legacy metered HTTP API adapter (kept for v0.6/v0.7 backward compatibility; disabled by default).
+register({
+ id:'ds',name:'DeepSeek',cli:null,kind:'api',quotaMode:'live',legacy:true,abilities:[83,87,91],
+ models:['deepseek-flash','deepseek-v4-pro','deepseek-chat','deepseek-reasoner'],
+ decode(raw){
+  const c=raw?.choices?.[0];
+  const usage=tokens(raw?.usage);
+  const ok=c?.finish_reason==='stop'&&!c.message?.tool_calls?.length;
+  return finishDecode({content:parseContent(c?.message?.content),usage,ok,tool:!!c?.message?.tool_calls?.length});
+ }
+});
+
+function quotaCap(id,sharedLimits,env=process.env){
+ const key='ROUTELAB_'+id.toUpperCase().replace(/[^A-Z0-9]/g,'_')+'_TOKENS';
+ const raw=env[key]??env.ROUTELAB_AGENT_WINDOW_TOKENS;
+ const parsed=raw!==undefined?Number(raw):sharedLimits.tokens;
+ if(!Number.isSafeInteger(parsed)||parsed<1)return sharedLimits.tokens;
+ return Math.min(parsed,sharedLimits.tokens);
+}
+
+const all=()=>[...registry.values()];
+const ids=()=>[...registry.keys()];
+const get=id=>registry.get(id)||null;
+const has=id=>registry.has(id);
+const cliIds=()=>all().filter(a=>a.cli).map(a=>a.id);
+const ledgerIds=()=>all().filter(a=>a.quotaMode==='ledger').map(a=>a.id);
+const liveIds=()=>all().filter(a=>a.quotaMode==='live').map(a=>a.id);
+const names=()=>Object.fromEntries(all().map(a=>[a.id,a.name]));
+
+module.exports={
+ register,all,ids,get,has,cliIds,ledgerIds,liveIds,names,
+ normalizeUsage,tokens,sumUsages,parseContent,dshPatch,quotaCap,validSlug,schema
+};

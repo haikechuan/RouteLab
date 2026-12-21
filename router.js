@@ -2,7 +2,8 @@
 (function (root) {
   'use strict';
   const ids = ['codex', 'agy', 'ds'];
-  const names = {codex:'Codex', agy:'Antigravity', ds:'DeepSeek', stop:'暂停',ollama:'Ollama',lmstudio:'LM Studio',agyPartner:'Antigravity · Partner'};
+  const knownAgents = ['codex', 'agy', 'ds', 'dsh', 'qoder', 'opencode'];
+  const names = {codex:'Codex', agy:'Antigravity', ds:'DeepSeek', dsh:'DeepSeek Harness', qoder:'Qoder CLI', opencode:'OpenCode', stop:'暂停',ollama:'Ollama',lmstudio:'LM Studio',agyPartner:'Antigravity · Partner'};
   const roles = ['前端开发','后端开发','通用编码'];
   const templates = {
     full: ['全栈均衡', ['agy','codex','ds']],
@@ -76,7 +77,7 @@
   const gemini=x=>/^gemini[-. ]/i.test(x);
   // Family names are hints, not a quality ranking. Explicit effort suffixes win.
   function inTier(agent,x,k){
-    if(agent==='ds')return dsModel(x)&&dsModels[x].includes(k);
+    if(agent==='ds'||agent==='dsh')return dsModel(x)&&dsModels[x].includes(k);
     const label=x.toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
     const strength=label.match(/\b(xhigh|extra high|high|medium|low|standard|fast)(?: thinking| effort)?$/);
     if(strength)return k===({low:0,fast:0,medium:1,standard:1,high:2,xhigh:2,'extra high':2})[strength[1]];
@@ -93,19 +94,21 @@
     const tier=tiers[k],notes=[];
     const empty={pool,tier,executor:agent,model:null,effort:null,notes};
     if(!p)return empty;
-    const r=s.telemetry?.[agent],isAgy=agent==='agy';
-    const list=(p.models??r?.models??[]).filter(x=>typeof x==='string'&&(agent!=='ds'||dsModel(x)));
-    const cli=list.filter(x=>slug(x)&&(!r||r.models?.includes(x)));
+    const r=s.telemetry?.[agent],isAgy=agent==='agy',isDsh=agent==='dsh';
+    const list=(p.models??r?.models??[]).filter(x=>typeof x==='string'&&(agent!=='ds'&&!isDsh||dsModel(x)));
+    const cli=list.filter(x=>slug(x)&&(!r||!r.models?.length||r.models.includes(x)));
     if(automatic&&isAgy&&!r?.capabilities?.model)return empty;
     const catalog=automatic?cli:[...new Set([...desktopModels,...list])];
     const override=p.tiers?.[tier];
     const match=override&&(!automatic||cli.includes(override))?override:catalog.find(x=>inTier(agent,x,k));
-    const fallback=agent==='ds'&&!automatic&&!catalog.length;
+    const fallback=(agent==='ds'||isDsh)&&!automatic&&!catalog.length;
     const model=match||(k===0?catalog.at(-1):catalog[0])||(fallback?(k===2?'deepseek-v4-pro':'deepseek-flash'):null);
     if(model&&!cli.includes(model))notes.push('仅供参考，当前执行端目录未确认');
     if(isAgy&&k===2&&!match)notes.push('本次深度档未在目录中找到，请核对账号和可用模型');
     if(automatic&&override&&!cli.includes(override))notes.push('指定档位未在执行目录中确认，按本机可用目录匹配');
-    let effort=agent==='ds'?(model==='deepseek-reasoner'||k===2&&model!=='deepseek-chat'?'enabled':'disabled'):agent==='codex'||isAgy&&(!automatic||r?.capabilities?.effort)?['low','medium','high'][k]:null;
+    let effort=agent==='ds'?(model==='deepseek-reasoner'||k===2&&model!=='deepseek-chat'?'enabled':'disabled'):
+      isDsh?['off','low','high'][k]:
+      agent==='codex'||isAgy&&(!automatic||r?.capabilities?.effort)?['low','medium','high'][k]:null;
     if(isAgy&&/-xhigh$/i.test(model||'')){
       // An embedded xhigh tier must never be silently contradicted by medium/high.
       effort=r?.capabilities?.xhigh&&r.capabilities.effort?'xhigh':null;
@@ -133,11 +136,11 @@
     if(!list(d.prefer,id=>models.includes(id))||!list(d.locked,x=>typeof x==='boolean')||!list(d.tokens,n=>num(n,1,1e6)))fail();
     const clean={};
     for(const id of models){
-      const p=d.pools[id],extra=/^extra[123]$/.test(id);
+      const p=d.pools[id],extra=/^extra[1-6]$/.test(id);
       if(!p||typeof p.enabled!=='boolean'||!num(p.used,0,1e14)||!list(d.abilities?.[id],n=>num(n,0,100)))fail();
       if(extra){
         if(!['api','subscription'].includes(p.kind)||typeof p.name!=='string'||!p.name.trim()||p.name.length>24||/[<>\r\n\x60]/.test(p.name))fail();
-      }else if(!['codex','agy','ds','agyPartner','ollama','lmstudio'].includes(id)||p.kind!==(id==='ds'?'api':['ollama','lmstudio'].includes(id)?'local':'subscription'))fail();
+      }else if(![...knownAgents,'agyPartner','ollama','lmstudio'].includes(id)||p.kind!==(id==='ds'?'api':['ollama','lmstudio'].includes(id)?'local':'subscription'))fail();
       const q=clean[id]={kind:p.kind,enabled:p.enabled,used:p.used};
       if(extra)q.name=p.name;
       if(p.tiers!==undefined){
@@ -251,7 +254,7 @@
     const label=title.trim();
     if(!label||label.length>24||all(s).some(id=>name(s,id).toLowerCase()===label.toLowerCase())||label===names.stop)throw Error('请输入不重复的模型名称，最多 24 字。');
     if(!['api','subscription'].includes(kind))throw Error('请选择计费类型');
-    if(all(s).filter(id=>/^extra/.test(id)).length>=3)throw Error('最多可同时配置 6 个模型。');
+    if(all(s).filter(id=>/^extra/.test(id)).length>=6)throw Error('最多可同时配置 9 个模型。');
     let i=1;while(s.pools['extra'+i])i++;
     const id='extra'+i;
     s.pools[id]={...(kind==='api'?{...init().pools.ds,used:0,cash:5000}:subscription()),name:label};
@@ -262,12 +265,12 @@
     if(s.prefer.includes(id))throw Error('请先将使用此模型的角色首选改为其他模型。');
     delete s.pools[id];delete s.abilities[id];
   }
-  // The catalog describes command names, not verified model versions or accounts.
+  // The catalog describes Coding Agent CLI names (no Claude Code, no bare LLM APIs).
   const catalog={
     codex:{name:'Codex',cli:'codex'},
     agy:{name:'Antigravity',cli:'agy'},
-    claude:{name:'Claude Code',cli:'claude'},
-    gemini:{name:'Gemini CLI',cli:'gemini'},
+    dsh:{name:'DeepSeek Harness',cli:'dsh'},
+    qoder:{name:'Qoder CLI',cli:'qoder'},
     opencode:{name:'OpenCode',cli:'opencode'}
   };
   function fit(s,found){
@@ -276,7 +279,7 @@
     for(const key of detected){
       const entry=catalog[key];
       let id=all(s).find(id=>name(s,id).toLowerCase()===entry.name.toLowerCase());
-      if(!id&&all(s).length<6)id=addModel(s,entry.name,'subscription');
+      if(!id&&all(s).length<9)id=addModel(s,entry.name,'subscription');
       if(id)active.push(id);
     }
     for(const id of all(s))s.pools[id].enabled=active.includes(id);

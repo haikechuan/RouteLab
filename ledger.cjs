@@ -4,7 +4,9 @@
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {randomUUID,createHash}=require('node:crypto');
 const {rootOf}=require('./approve.cjs');
-const PERIOD=300*60000, units=['calls','tokens','apiCents'],pools=['codex','agy','ds'];
+const A=require('./adapters.cjs');
+const PERIOD=300*60000, units=['calls','tokens','apiCents'];
+const validPool=pool=>A.has(pool)||A.validSlug(pool);
 const validId=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}:[1-6]:[12]$/;
 const hash=raw=>createHash('sha256').update(raw).digest('hex');
 const terminal=r=>['confirmed','not_submitted'].includes(r.state);
@@ -54,7 +56,7 @@ function apply(s,e){
  if(type==='reserve'){
   // Original v1 events had no separate estimate. The reserve was the estimate.
   const fields=['pool','tokens','apiCents','pid','limits'];
-  if(r||!(keys(d,fields)||keys(d,[...fields,'estimate'])&&integer(d.estimate,d.tokens)&&d.estimate>0)||!pools.includes(d.pool)||
+  if(r||!(keys(d,fields)||keys(d,[...fields,'estimate'])&&integer(d.estimate,d.tokens)&&d.estimate>0)||!validPool(d.pool)||
    !integer(d.tokens)||!d.tokens||!integer(d.apiCents)||d.pool!=='ds'&&d.apiCents||
    !integer(d.pid,4294967295)||!d.pid||!validCaps(d.limits))corrupt();
   if(!s.limits||at>=s.until){s.limits=d.limits;s.from=at;s.until=at+PERIOD}
@@ -76,8 +78,10 @@ function apply(s,e){
 function summary(s,limits,now){
  if(now<s.at)throw Error('本机时间回退，请核对时间后重试。');
  const active=s.limits&&now<s.until;
- const floors=Object.fromEntries(pools.map(pool=>[pool,{}]));
- const byPool=Object.fromEntries(pools.map(pool=>[pool,zero()]));
+ const known=new Set([...A.ids(),...[...s.records.values()].map(r=>r.pool)]);
+ const floors=Object.fromEntries([...known].map(pool=>[pool,{}]));
+ const byPool=Object.fromEntries([...known].map(pool=>[pool,zero()]));
+ const heldByPool=Object.fromEntries([...known].map(pool=>[pool,zero()]));
  const cap=zero(),spent=zero(),held=zero(),remaining=zero(),pending=[],blocked=new Set(),inFlight=new Set();
  for(const k of units)cap[k]=active?Math.min(limits[k],s.limits[k]):limits[k];
  for(const r of s.records.values()){
@@ -87,18 +91,19 @@ function summary(s,limits,now){
   const amounts=paid?spent:held;
   amounts.calls++;amounts.tokens+=r.tokens;amounts.apiCents+=r.apiCents;
   if(paid){
-   const p=byPool[r.pool];p.calls++;p.tokens+=r.tokens;p.apiCents+=r.apiCents;
-   const bucket=floors[r.pool];
+   const p=byPool[r.pool]??=zero();p.calls++;p.tokens+=r.tokens;p.apiCents+=r.apiCents;
+   const bucket=floors[r.pool]??={};
    if(r.tokens>r.estimate)bucket[r.estimate]=Math.max(bucket[r.estimate]||0,r.tokens);
   }
   if(!paid){
+   const h=heldByPool[r.pool]??=zero();h.calls++;h.tokens+=r.tokens;h.apiCents+=r.apiCents;
    const state=r.state==='submitted'&&!live(r.pid)?'unknown':r.state;
    pending.push({id:r.id,pool:r.pool,state,tokens:r.tokens,apiCents:r.apiCents});
    (state==='unknown'?blocked:inFlight).add(r.pool);
   }
  }
  for(const k of units)remaining[k]=Math.max(0,cap[k]-held[k]-spent[k]);
- return {revision:s.seq,limits:cap,spent,held,remaining,byPool,floors,until:active?new Date(s.until).toISOString():null,
+ return {revision:s.seq,limits:cap,spent,held,remaining,byPool,heldByPool,floors,until:active?new Date(s.until).toISOString():null,
   pending,blocked:[...blocked],inFlight:[...inFlight],overrun:units.filter(k=>held[k]+spent[k]>cap[k])};
 }
 // Unforgeable within the normal adapter API. This is not OS isolation from a

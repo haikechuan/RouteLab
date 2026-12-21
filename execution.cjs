@@ -3,6 +3,7 @@ const fs=require('node:fs'),path=require('node:path');
 const {createHash}=require('node:crypto');
 const {permit,rootOf,checkTicket}=require('./approve.cjs');
 const R=require('./router.js'),B=require('./bridge.cjs'),T=require('./telemetry.cjs');
+const A=require('./adapters.cjs');
 const W=require('./workers.cjs');
 const {openLedger}=require('./ledger.cjs');
 function environment(env=process.env){
@@ -75,7 +76,8 @@ function policy(values={}){
 }
 function readings(t){
  const window=id=>t[id]?.windows?.map(({minutes,remaining,reset,group})=>({minutes,remaining,reset,group}));
- return {at:t.at,codex:window('codex'),agy:window('agy'),dsCents:t.ds?.state==='ok'?t.ds.cents:null};
+ const ledger=Object.fromEntries(A.all().filter(a=>a.quotaMode==='ledger'&&t[a.id]).map(a=>[a.id,{state:t[a.id].state,version:t[a.id].version??null}]));
+ return {at:t.at,codex:window('codex'),agy:window('agy'),dsCents:t.ds?.state==='ok'?t.ds.cents:null,...(Object.keys(ledger).length?{ledger}:{})};
 }
 function files(parts){
  const seen=new Set();
@@ -159,13 +161,22 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
   };
   const t=s.telemetry;
   for(const id of R.all(s)){
-   const r=s.pools[id],wasEnabled=r.enabled;
-   r.models=(r.models||[]).filter(x=>R.slug(x)&&t?.[id]?.models?.includes(x));
-   if(!t||!R.ids.includes(id)||avoid.has(id)||!r.models.length)r.enabled=false;
+   const r=s.pools[id],wasEnabled=r.enabled,adapter=A.get(id);
+   r.models=(r.models||[]).filter(x=>R.slug(x)&&(!t?.[id]?.models?.length?false:t[id].models.includes(x)));
+   if(!t||!adapter||avoid.has(id)||!r.models.length)r.enabled=false;
    const blocked=shared.blocked.includes(id),busy=id!=='ds'&&shared.inFlight.includes(id);
    if(blocked||busy)r.enabled=false;
    if(id==='codex'&&t?.codex?.windows?.some(w=>w.minutes===300&&w.remaining<=1))r.enabled=false;
    if(id==='agy'&&(!t?.agy?.capabilities?.model||!t.agy.capabilities.structured||!r.models.every(R.gemini)))r.enabled=false;
+   if(adapter?.quotaMode==='ledger'){
+    if(t?.[id]?.state!=='ok'||t?.[id]?.capabilities?.structured===false)r.enabled=false;
+    const cap=A.quotaCap(id,shared.limits);
+    const used=(shared.byPool?.[id]?.tokens??0)+(shared.heldByPool?.[id]?.tokens??0);
+    const leftPct=Math.max(0,Math.floor((cap-used)/Math.max(1,cap)*100));
+    r.left=leftPct;r.week=leftPct;r.used=shared.byPool?.[id]?.tokens??0;
+    if(leftPct<=0)r.enabled=false;
+    if(r.enabled&&s.resourceNotes)s.resourceNotes[id]='本地账本配额 · 余 '+leftPct+'% ('+used+'/'+cap+' Token)';
+   }
    if(id==='ds'){
     r.cash=Math.max(0,Math.min(r.cash-shared.held.apiCents,Math.min(p.apiCents,profileCents)-cost,shared.remaining.apiCents));
     r.models=r.models.filter(R.dsModel);
@@ -247,7 +258,7 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
    const {original,requests,shared}=prepare(s,{avoid,cost,job,profileCents,parts,done});
    job.shared=shared;
    const pending=s.parts;
-   const pressured=R.ids.filter(id=>(spent[id]||0)>=p.switchAfterTokens);
+   const pressured=R.all(s).filter(id=>A.has(id)&&(spent[id]||0)>=p.switchAfterTokens);
    const first=R.plan(s);
    // Soft token threshold changes choices only if coverage and quality are preserved.
    const reduced=R.copy(s);
@@ -291,7 +302,7 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
    // Persist possible submission before crossing the external-worker boundary.
    args.grant=ledger.submit(key,args);
    const raw=await measure(rec,'durationMs',()=>dispatch(work,args,signal,rec));
-   const response=id==='agy'&&!raw.error?W.artifact(raw,target):raw;
+   const response=!raw.error?W.artifact(raw,target,id):raw;
    account(rec,response);
    rec.state=response.error||(rec.usage?'returned':'missing_usage');
    if(response.stream)rec.stream=structuredClone(response.stream);

@@ -2,7 +2,8 @@
 const $=id=>document.getElementById(id);
 const key=location.hash.slice(1)||sessionStorage.getItem('access');
 if(location.hash){sessionStorage.setItem('access',key);history.replaceState(null,'','/')}
-const names={codex:'Codex',agy:'Antigravity',ds:'DeepSeek',stop:'暂停'};
+const defaultNames={codex:'Codex',agy:'Antigravity',dsh:'DeepSeek Harness',qoder:'Qoder CLI',opencode:'OpenCode',ds:'DeepSeek',stop:'暂停'};
+const nameOf=id=>(state?.names?.[id]||defaultNames[id]||id);
 const states={completed:'文件已生成',cancelled:'已取消',running:'执行中',timeout:'执行超时',paused:'暂停',
  budget_stop:'达到预算上限',reconciliation_required:'等待核账',pool_busy:'订阅正在使用',shared_budget_stop:'共享预算不足',
  interrupted:'已中断',unknown:'待核对',confirmed:'已确认',not_submitted:'未提交',submitted:'已提交',reserved:'已预留',
@@ -39,17 +40,23 @@ function pools(){
  const latest=state.latest;
  $('scanned').textContent=latest?'上次探测 '+when(latest.at)+' · 派单前重新读取':'仅采集本机已接入的执行器';
  $('resources').replaceChildren();
- for(const id of ['codex','agy','ds']){
-  const p=latest?.[id],ok=p?.state==='ok',sub=id!=='ds';
+ const list=(state.adapters||[{id:'codex',quotaMode:'live'},{id:'agy',quotaMode:'live'},{id:'dsh',quotaMode:'ledger'}])
+  .filter(a=>['codex','agy','dsh'].includes(a.id)||latest?.[a.id]?.state==='ok'||state.budget.byPool?.[a.id]?.calls);
+ if(latest?.ds?.state==='ok'||state.limits.apiCents>0)list.push({id:'ds',quotaMode:'live',api:true});
+ for(const item of list){
+  const id=item.id,p=latest?.[id],ok=p?.state==='ok',isApi=id==='ds',isLedger=item.quotaMode==='ledger';
   const short=p?.windows?.find(w=>w.minutes===300),week=p?.windows?.find(w=>w.minutes===10080);
   const node=el('article',undefined,'pool');
-  const mark=state.budget.blocked.includes(id)?'待核对':state.budget.inFlight.includes(id)?'使用中':!p?'读取中':ok?'已读取':'待核实';
-  node.append(row(el('h3',names[id]),el('span',mark,ok&&mark==='已读取'?'pill':'pill warn')));
-  const value=!p?'等待探测':ok?(sub?num(short?.remaining)+'%':money(p.cents)):provider[p.state]||'用量未知';
+  const mark=state.budget.blocked.includes(id)?'待核对':state.budget.inFlight.includes(id)?'使用中':!p?'读取中':ok?(isLedger?'本地账本':'已读取'):'待核实';
+  node.append(row(el('h3',nameOf(id)),el('span',mark,ok&&['已读取','本地账本'].includes(mark)?'pill':'pill warn')));
+  const usage=state.budget.byPool?.[id],held=state.budget.heldByPool?.[id];
+  const cap=state.budget.limits.tokens,used=(usage?.tokens||0)+(held?.tokens||0);
+  const pct=Math.max(0,Math.floor((cap-used)/Math.max(1,cap)*100));
+  const value=!p?'等待探测':ok?(isLedger?pct+'%':isApi?money(p.cents):num(short?.remaining)+'%'):provider[p.state]||'用量未知';
   node.append(el('strong',value,ok?'':'unknown'));
-  node.append(el('small',sub?(ok?'五小时剩余 · 周余 '+num(week?.remaining)+'% · '+when(short?.reset)+' 重置':'五小时 / 每周窗口'):
-   '按量 API · 单计划上限 '+money(state.limits.apiCents)));
-  const usage=state.budget.byPool?.[id];
+  node.append(el('small',isLedger?(ok?'本地窗口余量 · 已占 '+num(used)+' / '+num(cap)+' Token'+(p.version?' · '+p.version:''):'本地账本配额 · Coding Agent CLI'):
+   isApi?'按量 API · 单计划上限 '+money(state.limits.apiCents):
+   (ok?'五小时剩余 · 周余 '+num(week?.remaining)+'% · '+when(short?.reset)+' 重置':'五小时 / 每周窗口')));
   if(usage?.calls)node.append(el('div','已结算 '+usage.calls+' 次 · '+num(usage.tokens)+' Token','hint'));
   $('resources').append(node);
  }
@@ -68,7 +75,7 @@ function budget(){
  $('pending').replaceChildren();
  if(overrun.length)$('pending').append(el('p','回执超出上限，已停止相应派单。','message'));
  if(!pending.length)$('pending').append(el('small','没有未结算调用。'));
- for(const r of pending)$('pending').append(el('small',names[r.pool]+' · '+states[r.state]+' · '+r.id+' · '+num(r.tokens)+' Token · '+money(r.apiCents)));
+ for(const r of pending)$('pending').append(el('small',nameOf(r.pool)+' · '+states[r.state]+' · '+r.id+' · '+num(r.tokens)+' Token · '+money(r.apiCents)));
  $('account').querySelector('summary').textContent='预留和待核对记录 · '+pending.length+' 条';
  if(overrun.length||pending.some(p=>p.state==='unknown'))$('account').open=true;
 }
@@ -103,7 +110,7 @@ function approval(x){
  const {preview:p,tasks}=x;
  $('scope').replaceChildren(el('b',(x.source==='local'?'本机计划':'外部宿主提交')+' · '+p.planId));
  for(const t of p.items)$('scope').append(el('p',t.task+'. '+tasks[t.task-1].text+' → '+(p.manifest?.[t.task-1]||[p.targets[t.task-1]]).join('、')+' · '+t.assigned));
- $('scope').append(el('p','批准范围为已核实的 Codex、Antigravity'+(p.limits.apiCents?'、DeepSeek':'')+'。最多 '+p.limits.maxCalls+' 次，每次 '+p.limits.timeoutSeconds+' 秒，API 上限 '+money(p.limits.apiCents)+'。'));
+ $('scope').append(el('p','批准范围为当前可用执行器（'+(p.candidates?.length?p.candidates.join('、'):'Codex、Antigravity、DeepSeek Harness')+'）。最多 '+p.limits.maxCalls+' 次，每次 '+p.limits.timeoutSeconds+' 秒，API 上限 '+money(p.limits.apiCents)+'。'));
  $('scope').append(el('small','单计划 Token 上限 '+num(p.limits.stopAfterTokens)+' · 切换阈值 '+num(p.limits.switchAfterTokens)+' · 共享可用 '+num(state.budget.remaining.tokens)));
  $('review').showModal();
 }
@@ -130,12 +137,12 @@ function queue(){
     el('small',t.reason+(t.reservedTokens>t.tokens?' · 同类任务预留上调至 '+num(t.reservedTokens)+' Token':'')));
    for(const note of t.routing.notes||[])d.append(el('small',note));
    for(const change of (j?.decisions||[]).flatMap(e=>e.changes).filter(c=>c.task===t.task))
-    d.append(el('b','改派 '+names[change.from]+' → '+names[change.to]+' · '+({token_threshold:'用量阈值',worker_unavailable:'执行器不可用',fresh_quota_or_reservation:'额度或预留变化'}[change.reason]||change.reason)));
+    d.append(el('b','改派 '+nameOf(change.from)+' → '+nameOf(change.to)+' · '+({token_threshold:'用量阈值',worker_unavailable:'执行器不可用',fresh_quota_or_reservation:'额度或预留变化'}[change.reason]||change.reason)));
    for(const r of j?.receipts.filter(r=>r.task===t.task)||[]){
     d.append(el('b','实际 '+r.model+' · '+(r.state==='running'?'进行中':states[r.usageStatus])+' · '+(r.usage?num(r.usage.total)+' Token':'待核实')),
      el('small',r.callId+' · '+r.state+(r.durationMs===null?'':' · '+r.durationMs+' ms')));
     if(r.overReservation>0)d.append(el('small','实际超出单项预留 '+num(r.overReservation)+' Token，后续同池同档估算已上调。'));
-    for(const w of r.resetBoundaries||[])d.append(el('small',names[w.pool]+' 跨越预计重置时间，已复查。'));
+    for(const w of r.resetBoundaries||[])d.append(el('small',nameOf(w.pool)+' 跨越预计重置时间，已复查。'));
    }
    n.append(d);
   }

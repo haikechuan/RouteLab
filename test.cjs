@@ -135,7 +135,7 @@ function example(key,scene='daily'){
  s.locked[1]=false;R.fit(s,['agy']);check(s,Array(3).fill('agy'));assert.deepEqual(s.prefer,Array(3).fill('agy'));
  R.fit(s,[]);check(s,Array(3).fill('stop'));R.fit(s,['codex','agy']);
  assert.deepEqual(s.prefer,['agy','codex','codex']);assert.equal(s.pools.ds.enabled,false);
- R.fit(s,['claude']);check(s,Array(3).fill('extra1'));
+ R.fit(s,['qoder']);check(s,Array(3).fill('extra1'));
 }
 {
  const s=init(),data={tasks:[{text:'改字',role:'通用编码',level:'简单',model:'codex'},{text:'同步库存',role:'后端开发',level:'复杂',after:[1]}],cash:0};
