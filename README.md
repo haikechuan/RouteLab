@@ -6,6 +6,12 @@ RouteLab 把同一批子任务分配给 Codex、Antigravity 和 DeepSeek。当�
 
 开发前和阶段切换时运行 `node checkpoint.cjs`，只读检查 Codex 的 5 小时窗口。剩余不超过 1% 时提示收尾。它不常驻、不自动提交，也不会替你调用模型。
 
+## 本机实验台 · 开发分支
+
+Windows 双击 [启动RouteLab.cmd](启动RouteLab.cmd)，也可在终端运行 `node local-server.cjs`。只读探测后可加载 AA 示例、模拟分工或按本机资源规划。真实请求由操作人在独立页面核对后单独批准，关闭终端会停止服务。详见[共享预算与恢复](LEDGER.md)。
+
+推荐用 `node cli.cjs --config --gateway` 生成连接本机实验台的配置。不同宿主在相同数据目录下共用预算和统一派单入口。接入端没有通用命令工具。若要限制宿主自行发出的独立请求，还需在宿主侧限制终端、其他模型工具和网络权限。安装插件不会自动接管其他进程。
+
 | 我想做什么 | 入口 |
 | --- | --- |
 | 验证通用 MCP 接入 | `node examples/plan.cjs` 立即体验。`node bench/contract.cjs` 验证受控流程。详见[宿主接入契约](HARNESS.md) |
@@ -118,7 +124,7 @@ node cli.cjs --config --profile "D:\RouteLab\routelab.profile.json"
 }
 ```
 
-- `routelab_plan` 的输入只允许子任务、角色、难度、判断依据、依赖和待确认问题。返回任务编号、初选、分配、复核、模拟 API 分币和 planId。模型没有设置预算、修改配置或执行命令的工具。
+- `routelab_plan` 的输入只允许子任务、角色、难度、判断依据、隐私、依赖和待确认问题。受控模式额外接收白名单格式。返回任务编号、初选、分配、复核、模拟 API 分币和 planId。模型没有设置预算、修改配置或执行命令的工具。
 - `routelab_replan` 只接收 `{"planId":"上次返回的编号"}`。进程内最多缓存 16 份任务结构。仅启用快照时可在重启后恢复最近一份。缓存省去了再次分析，宿主侧对话或工具调用仍可能计费。插件无需另配模型密钥。
 - 本机模式另提供 `routelab_status`，参数 `{"refresh":true}` 可跳过 60 秒读数缓存。越过重置点会提前失效。插件默认不写分工快照。若需要持续自动调整，打开演示页模拟推进时钟。MCP 模式由宿主发起重算，没有常驻轮询。规划工具的 `executed` 恒为 false。执行工具只在实际落盘后标记为 true。
 - 单独试命令可运行 `"改按钮文案；设计并发库存控制" | node cli.cjs --demo`。去掉 `--demo` 按本机检测结果试算。`node cli.cjs --scan` 输出本地采集 JSON。

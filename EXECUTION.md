@@ -2,6 +2,8 @@
 
 默认运行 `node mcp.cjs` 只提供规划、重算和状态。启用 `--board` 会另外写入快照。启用执行前请核对使用的模型账号、服务条款、任务内容与计费范围。真实调用会消耗额度。
 
+优先使用[统一接入端](HARNESS.md)和[本机实验台](LEDGER.md)。下方为保留的独立 stdio 方式。两种入口共用调度器、执行器与账本。实验台只接受本机页面确认，不接受外部审批文件。
+
 ## 由人确认，宿主发起
 
 1. 新建独立输出目录，不要选择源码目录或包含个人资料的位置。下列命令仅打印 MCP 配置，手动接入前先备份原配置。用其它客户端可把 `--config` 换成 `--codex` 或 `--dsh`。
@@ -11,7 +13,7 @@ New-Item -ItemType Directory -Path ../RouteLab-output
 node cli.cjs --config --execute ../RouteLab-output
 ```
 
-2. 宿主先调用 `routelab_plan`，最多 6 个任务。每项 `text` 最多 500 字，写清接口和验收条件。每个任务一个文件，`format` 只能是 js、html、json、css、md、txt、py。第一个 HTML 固定为 index.html，其余按原始任务编号命名为 task1.js 等。依赖通过 `after` 声明。前置文件的内容会传给相应的后续执行器。不要把秘密发给宿主或云端执行器。
+2. 宿主先调用 `routelab_plan`，最多 6 个任务。每项 `text` 最多 500 字，写清接口和验收条件。单文件 `format` 可选 js、html、json、css、md、txt、py。固定组合 `web` 在 taskN-web 下写入 index.html、app.js 和 style.css。`android` 在 taskN-android 下写入 MainActivity.kt、activity_main.xml 和 AndroidManifest.xml 源码片段，不包含构建工具。组合只接受预告的完整文件集，校验通过后才整体移入目标目录。第一个 HTML 固定为 index.html，其余按原始任务编号命名为 task1.js 等。依赖通过 `after` 声明。前置文件的内容会传给相应的后续执行器。不要把秘密发给宿主或云端执行器。
 
 > 为我制作可离线打开的 AA 分账工具。示例可交给云端执行。先规划两项，第一项用普通浏览器脚本实现 splitCents，金额按整数分均摊，余数从第一人起分配。第二项依赖第一项，制作中文 HTML 表单并加载 task1.js。每项描述控制在 200 字内。请只调用 routelab_plan，展示目标文件、预计消耗、执行上限和 planId，等待我确认。
 
@@ -28,7 +30,7 @@ node approve.cjs (Resolve-Path ../RouteLab-output).Path <planId> --confirm-once
 
 启用执行器时，`admission.calls` 和 `admission.tokens` 表示预算上限，`admission.nextTask` 给出当前预计可先执行的任务编号，无可用任务时为 `null`。仍需独立确认。候选池见 `candidates`，任务实际建议看 `items[].assigned` 和 `reason`。
 
-`apiCents` 为预计费用，`admission.reservedApiCents` 为本批 API 预留，两者单位均为人民币分。预留会考虑输入和输出上限。预览时尚未生成的依赖产物按空内容处理，执行中收到上游回执后再计算。预留可能释放，后续任务也可能因输入变长而暂停或改派。预留只约束当前计划，多个进程之间没有共享账本。
+`apiCents` 为预计费用，`admission.reservedApiCents` 为本批 API 预留，两者单位均为人民币分。预留会考虑输入和输出上限。预览时尚未生成的依赖产物按空内容处理，执行中收到上游回执后再计算。预留可能释放，后续任务也可能因输入变长而暂停或改派。计划同时受[共享账本](LEDGER.md)约束。预览不扣款，派单时核对序号并逐项预留。
 
 ## 核对一次改派
 
@@ -36,7 +38,7 @@ node approve.cjs (Resolve-Path ../RouteLab-output).Path <planId> --confirm-once
 
 - `token_threshold` 表示本轮累计回执达到切换阈值，而且在同一份最新读数下取消这一限制就会保留原分配。
 - `fresh_quota_or_reservation` 代表更新的可用资源或剩余任务的预留改变了分配。额度未知也可能使候选退出。
-- `worker_unavailable` 表示之前的执行器已被排除。遇到 `paused` 时检查 `receipts` 中最后一次的状态及窗口，再核对已生成的文件。新计划不会继承旧计划的消耗，重新批准前需要扣除前次开销。
+- `worker_unavailable` 表示之前的执行器已被排除。遇到 `paused` 时检查 `receipts` 中最后一次的状态及窗口，再核对已生成的文件。同数据目录的计划共享已结和未结的预算，原任务内容及审批不会自动移交。
 
 ## 核对用量和耗时
 
@@ -58,10 +60,10 @@ node approve.cjs (Resolve-Path ../RouteLab-output).Path <planId> --confirm-once
 ## 资源和停止条件
 
 - 启动参数 `--execute` 必须放在 mcp.cjs 后面第一位，后跟已存在的绝对输出目录。CLI 配置生成器会转换相对路径。只使用可信本机目录、程序和宿主，避免其他用户同时写入。文件独占创建。批准是本机操作流程，不能防御拥有同一系统用户文件权限的其他程序。
-- 只在已核验的计费池和实测模型清单内调度，使用 [Codex 非交互 CLI](https://developers.openai.com/codex/noninteractive/) 或 [Antigravity 无交互模式](https://antigravity.google/docs/cli/headless/)。指令经 stdin 提交，返回单个文本文件。运行目录是临时目录，要求只返回内容，拒绝工具事件。合作模型组与本地服务本版只提供规划，`local_only` 及其后继在执行时暂停，不能转发到云端。
-- 真实调用串行运行。每次继续派单前强制更新官方读数，并从剩余任务中重新求解。不会把预计扣减再从最新读数中扣一次。全账号窗口可能受其他会话影响。读数改变不一定导致换人。
+- 只在已核验的计费池和实测模型清单内调度，使用 [Codex 非交互 CLI](https://developers.openai.com/codex/noninteractive/) 或 [Antigravity 无交互模式](https://antigravity.google/docs/cli/headless/)。指令经 stdin 提交，返回单个文件内容或固定文件集的内容映射。运行目录是临时目录，要求只返回内容，拒绝工具事件。合作模型组与本地服务本版只提供规划，`local_only` 及其后继在执行时暂停，不能转发到云端。
+- 每份计划内部串行，多个会话共同争用共享预算。每次继续派单前强制更新官方读数，并从剩余任务中重新求解。不会把预计扣减再从最新读数中扣一次。全账号窗口可能受其他会话影响。读数改变不一定导致换人。
 - 默认单次超时 90 秒，每计划最多 4 次尝试。每项最多重试一次。格式错误且用量已确认时，预先计算高一档的模型和推理强度，刷新目录后再次比对。若两者都未改变，直接排除此池，找不到替代池就暂停。确认未启动的 CLI 可以换池。遇到限流，只有已确认用量或能证明未提交时才可换池。超时、取消或用量未知时停止。
 - 默认累计到 24,000 Token 后，如果覆盖和能力达标情况不下降则优先换池。累计达到 80,000 或下项估计超出余量就停止。单次请求可能超出预计，不能保证硬账单上限。
-- 本机操作人可通过环境变量 `ROUTELAB_MAX_CALLS`、`ROUTELAB_SWITCH_TOKENS`、`ROUTELAB_STOP_TOKENS` 改阈值。每个进程同时只运行一个计划，多个进程不共享账户预留。
-- DeepSeek 执行默认关闭。需要独立的 `DEEPSEEK_API_KEY`、可核实的人民币余额、明确的 `ROUTELAB_API_CENTS` 项目上限和 `--profile` 中的 `pools.ds.pricing` 费率。仅比较人民币，分别按缓存命中、未命中和输出估算，保守取回执估价与余额降幅中的较大值。若不同模型定价不一致，按允许模型中各项最高费率配置。调用前复核[官方定价](https://api-docs.deepseek.com/quick_start/pricing)。消费估计不等于平台账单。
+- 本机操作人可通过环境变量 `ROUTELAB_MAX_CALLS`、`ROUTELAB_SWITCH_TOKENS`、`ROUTELAB_STOP_TOKENS` 改阈值。每个执行会话同时运行一个计划。等待时间可通过 `ROUTELAB_TIMEOUT_SECONDS` 指定。不同会话共享同一目录中的预留与结算。
+- DeepSeek 执行默认关闭。需要独立的 `DEEPSEEK_API_KEY`、可核实的人民币余额、明确的 `ROUTELAB_API_CENTS` 项目上限、`ROUTELAB_SHARED_API_CENTS` 共享上限和 `--profile` 中的 `pools.ds.pricing` 费率。仅比较人民币，分别按缓存命中、未命中和输出估算，保守取回执估价与余额降幅中的较大值。若不同模型定价不一致，按允许模型中各项最高费率配置。调用前复核[官方定价](https://api-docs.deepseek.com/quick_start/pricing)。消费估计不等于平台账单。
 - 工具同时返回 text 和 structuredContent。资源 `routelab://rules` 提供规则，提示模板 `plan` 用于发起只读分工。
