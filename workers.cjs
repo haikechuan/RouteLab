@@ -70,8 +70,10 @@ async function command(id,model,message,signal,effort,submit){
     const data=Buffer.concat(out).toString('utf8');
     let result;try{result=decode(id,data)}catch{result={error:'protocol'}}
     if(code||result.error){
-     const isLimit=/usage limit|quota exceeded|rate.limit exceeded|resource_exhausted|too many requests|quota_exceeded/i.test(err+(data.length<16000?data:''));
-     return finish({error:isLimit?'provider_limit':result.error||'worker_failed',usage:result.usage});
+     const detail=err+(data.length<16000?data:'');
+     const isExhausted=/\b402\b|payment required|account_quota|insufficient[_\s-]*balance|out of credit|credit[_\s-]*exhausted|quota[_\s-]*exhausted|余额不足|欠费|额度已耗尽/i.test(detail);
+     const isLimit=!isExhausted&&/usage limit|quota exceeded|rate.limit exceeded|resource_exhausted|too many requests|quota_exceeded/i.test(detail);
+     return finish({error:isExhausted?'quota_exhausted':isLimit?'provider_limit':result.error||'worker_failed',usage:result.usage});
     }
     finish(result);
    });
@@ -99,7 +101,7 @@ async function deepseek(model,message,signal,effort,submit){
   method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
   body:JSON.stringify({model,messages:[{role:'user',content:message}],response_format:{type:'json_object'},
    max_tokens:4096,stream:false,thinking:{type:effort==='enabled'?'enabled':'disabled'}}),redirect:'error',signal});
- if(!res.ok)return {error:[402,429].includes(res.status)?'provider_limit':'worker_failed'};
+ if(!res.ok)return {error:res.status===402?'quota_exhausted':res.status===429?'provider_limit':'worker_failed'};
  const chunks=[];let size=0;
  for await(const b of res.body){
   if((size+=b.length)>limit)return {error:'overflow'};

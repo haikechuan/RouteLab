@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-5v4VYRDIesO62TclDaLuseAfazQNbzWK5vpTyIeFvhY=' 'sha256-/S36hPKvjorfHdKYFnby6W+04Uu95yQW+A/oTj2k2uk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-WygWlkagb+I7pT194pBY+E98msrvWuMc2TXlc+yjGXI=' 'sha256-/S36hPKvjorfHdKYFnby6W+04Uu95yQW+A/oTj2k2uk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>RouteLab · 模型调度台</title>
 <style>
 *{box-sizing:border-box}
@@ -801,13 +801,15 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
   }
   function solve(s,tasks,rules) {
     const models=all(s);
+    const budget=s.executionBudget;
+    const effRules=budget?.allowExhaustSubscription?{...rules,shortGuard:0,weekGuard:0,monthGuard:0,shortReserve:0,weekReserve:0,monthReserve:0}:rules;
     const info={},remaining={};
     for(const id of models){
-      remaining[id]=available(s,id,rules);
-      info[id]={free:remaining[id],state:status(s,id,rules)};
+      remaining[id]=available(s,id,effRules);
+      info[id]={free:remaining[id],state:status(s,id,effRules)};
     }
     const quotes=tasks.map(t=>{
-      const row={};for(const id of models)row[id]=quote(s,t,id,info[id],rules);
+      const row={};for(const id of models)row[id]=quote(s,t,id,info[id],effRules);
       return row;
     });
     const positions=tasks.map((t,i)=>{
@@ -826,19 +828,32 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
     const scoreOf=q=>Math.round(q.score*1000);
     function adjusted(i,id,free){
       const q=quotes[i][id],p=s.pools[id];
-      if(!rules.marginal||p.kind!=='subscription')return q;
-      const value=opportunity(p,q.req,free,tasks[i].n,rules);
+      if(!effRules.marginal||p.kind!=='subscription')return q;
+      const value=opportunity(p,q.req,free,tasks[i].n,effRules);
       if(value===q.opportunityCost)return q;
-      const costPenalty=+(value*rules[s.mode]*(tasks[i].level==='hard'?rules.hardCost:1)).toFixed(3);
+      const costPenalty=+(value*effRules[s.mode]*(tasks[i].level==='hard'?effRules.hardCost:1)).toFixed(3);
       return {...q,opportunityCost:value,marginalDelta:Math.round((value-q.baseOpportunityCost)*1000)/1000,costPenalty,score:+(q.score+q.costPenalty-costPenalty).toFixed(3)};
     }
-    const budget=s.executionBudget;
-    const tokenHold=(i,id)=>Math.max(tasks[i].n,budget?.floors?.[id]?.[tasks[i].n]??0);
+    const runToExhaust=id=>!!budget?.allowRunToExhaustion?.includes(id);
+    const poolCapTokens=id=>budget?.poolTokens&&Object.hasOwn(budget.poolTokens,id)?budget.poolTokens[id]:budget?.tokens;
+    const poolCapCalls=id=>budget?.poolCalls&&Object.hasOwn(budget.poolCalls,id)?budget.poolCalls[id]:budget?.calls;
+    const bandOf=(i,id)=>budget?.bands?.[id]?.[tasks[i].level+':'+tasks[i].n]??budget?.bands?.[id]?.[tasks[i].level]??null;
+    const tokenHold=(i,id)=>{
+      const floor=budget?.floors?.[id]?.[tasks[i].n]??0;
+      const band=bandOf(i,id);
+      const base=band&&band.samples>=3?band.expected:Math.max(tasks[i].n,floor);
+      if(budget?.allowBorderline&&!runToExhaust(id)){
+        const capTok=Math.min(budget.tokens,poolCapTokens(id));
+        const low=band?.low??Math.max(500,Math.round(base*0.65));
+        if(base>capTok&&capTok>=low&&capTok>0)return capTok;
+      }
+      return base;
+    };
     let heldTokens=0;
     const debit=(q,key)=>q.hold??q.req[key];
-    let direct=!budget||total<=budget.calls&&tasks.reduce((n,t)=>n+t.n,0)<=budget.tokens;
-    const leftOver={};
-    for(const id of models)leftOver[id]={...remaining[id]};
+    let direct=!budget||(!budget.allowRunToExhaustion?.length&&total<=budget.calls);
+    const leftOver={},directPoolCalls={},directPoolTokens={};
+    for(const id of models){leftOver[id]={...remaining[id]};directPoolCalls[id]=0;directPoolTokens[id]=0}
     for(let i=0;i<total;i++){
       const row=quotes[i],first=positions[i];
       const list=choices[i]=models.filter(id=>!row[id].block);
@@ -847,7 +862,12 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
       const id=picks[i]=list[0]||'stop';
       if(id==='stop'){direct=false;continue}
       const q=row[id];
-      if(budget&&(heldTokens+=tokenHold(i,id))>budget.tokens)direct=false;
+      if(budget&&!runToExhaust(id)){
+        const hTok=tokenHold(i,id);
+        if((heldTokens+=hTok)>budget.tokens)direct=false;
+        if((directPoolCalls[id]+=1)>poolCapCalls(id))direct=false;
+        if((directPoolTokens[id]+=hTok)>poolCapTokens(id))direct=false;
+      }
       if(direct&&adjusted(i,id,leftOver[id]).score!==q.score)direct=false;
       for(const k of q.keys)if((leftOver[id][k]-=debit(q,k))<0)direct=false;
     }
@@ -855,7 +875,8 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
     if(!direct){
       // A lexicographic upper bound ignores resource competition and dependencies.
       // Break ties in original model order, even though we explore better scores first.
-
+      const poolUsedCalls=Object.fromEntries(models.map(id=>[id,0]));
+      const poolUsedTokens=Object.fromEntries(models.map(id=>[id,0]));
       const tail=Array(total+1);
       tail[total]=[0,0,0,0,0,0,0];
       for(let i=total-1;i>=0;i--){
@@ -881,16 +902,20 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
           best={rank:[fixed,done,hard,metHard,met,score,fit],picks:picks.slice()};return;
         }
         const t=tasks[i],h=Number(t.level==='hard');
-        if((!budget||done<budget.calls&&tokens+t.n<=budget.tokens)&&!s.parts[i].after?.some(n=>picks[n-1]==='stop')){
+        const canTry=!budget||(done<budget.calls&&choices[i].some(id=>runToExhaust(id)||tokens+tokenHold(i,id)<=budget.tokens));
+        if(canTry&&!s.parts[i].after?.some(n=>picks[n-1]==='stop')){
           for(const id of choices[i]){
             const x=quotes[i][id],left=remaining[id];
-            if(budget&&tokens+tokenHold(i,id)>budget.tokens)continue;
+            const hTok=budget?tokenHold(i,id):t.n,unbounded=runToExhaust(id);
+            if(budget&&!unbounded&&(tokens+hTok>budget.tokens||poolUsedCalls[id]+1>poolCapCalls(id)||poolUsedTokens[id]+hTok>poolCapTokens(id)))continue;
             if(x.keys.some(k=>left[k]<debit(x,k)))continue;
             const actual=adjusted(i,id,left);
             for(const k of x.keys)left[k]-=debit(x,k);
+            poolUsedCalls[id]++;poolUsedTokens[id]+=hTok;
             picks[i]=id;
             visit(i+1,fixed+Number(t.fixed),done+1,hard+h,metHard+h*Number(x.meets),met+Number(x.meets),
-              score+scoreOf(actual),fit+Number(id===positions[i]),tokens+(budget?tokenHold(i,id):t.n));
+              score+scoreOf(actual),fit+Number(id===positions[i]),tokens+(unbounded?0:hTok));
+            poolUsedCalls[id]--;poolUsedTokens[id]-=hTok;
             for(const k of x.keys)left[k]+=debit(x,k);
           }
         }
@@ -909,23 +934,37 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
       for(const k of x.keys){slot[k]+=x.req[k];remaining[id][k]-=debit(x,k)}
     });
     const selected=best.picks.filter(id=>id!=='stop').length;
-    const planned=budget?best.picks.reduce((n,id,i)=>id==='stop'?n:n+tokenHold(i,id),0):0;
+    const planned=budget?best.picks.reduce((n,id,i)=>id==='stop'||runToExhaust(id)?n:n+tokenHold(i,id),0):0;
+    const plannedPoolCalls=Object.fromEntries(models.map(id=>[id,0]));
+    const plannedPoolTokens=Object.fromEntries(models.map(id=>[id,0]));
+    if(budget)best.picks.forEach((id,i)=>{if(id!=='stop'&&!runToExhaust(id)){plannedPoolCalls[id]++;plannedPoolTokens[id]+=tokenHold(i,id)}});
+    const fitsBudget=(i,id)=>{
+      if(!budget||runToExhaust(id))return true;
+      const hTok=tokenHold(i,id);
+      return planned+hTok<=budget.tokens&&plannedPoolCalls[id]+1<=poolCapCalls(id)&&plannedPoolTokens[id]+hTok<=poolCapTokens(id);
+    };
     const rows=best.picks.map((id,i)=>{
       const t=tasks[i],original=t.preferred,position=positions[i],first=quotes[i][position],now=quotes[i][id];
       const blockedAfter=(s.parts[i].after||[]).filter(n=>best.picks[n-1]==='stop');
       let budgetBlock='';
       if(budget&&id==='stop'&&!blockedAfter.length){
         const options=models.map(k=>quotes[i][k]);
-        if(options.some(q=>!q.block)){
-          if(selected>=budget.calls)budgetBlock='调用次数上限';
-          else if(options.every(q=>q.block||planned+tokenHold(i,q.id)>budget.tokens))budgetBlock='Token 预算不足';
+        const open=options.filter(q=>!q.block);
+        if(open.length){
+          if(selected>=budget.calls||open.every(q=>!runToExhaust(q.id)&&plannedPoolCalls[q.id]+1>poolCapCalls(q.id)))budgetBlock='调用次数上限';
+          else if(open.every(q=>!fitsBudget(i,q.id)))budgetBlock='Token 预算不足';
         }
         if(!budgetBlock&&(!t.fixed||position==='ds')&&options.some(q=>q.hold!=null&&q.q>0&&
            (q.block==='API 预算不足以预留本项'||!q.block&&remaining[q.id].cash<q.hold)))budgetBlock='API 预算不足以预留本项';
       }
       for(const other of models){
         const x=quotes[i][other];
-        if(budget&&id!==other&&!x.block&&planned-(id==='stop'?0:tokenHold(i,id))+tokenHold(i,other)>budget.tokens)x.block='历史用量或 Token 上限限制';
+        if(budget&&id!==other&&!x.block&&!runToExhaust(other)){
+          const hTok=tokenHold(i,other);
+          const nextTotal=planned-(id==='stop'||runToExhaust(id)?0:tokenHold(i,id))+hTok;
+          if(nextTotal>budget.tokens||plannedPoolCalls[other]+1>poolCapCalls(other)||plannedPoolTokens[other]+hTok>poolCapTokens(other))
+            x.block='历史用量或 Token 上限限制';
+        }
         if(!x.block&&blockedAfter.length)x.block='等待前序任务 '+blockedAfter.join('、');
         if(other!==id&&!x.block&&x.keys.some(k=>remaining[other][k]<debit(x,k)))x.block='余量已留给其他任务';
       }
@@ -940,16 +979,17 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
       else if(s.pools[id].kind==='local')reason=s.parts[i].privacy==='local_only'?'隐私限制，仅限本地':'本地可用，无云端用量';
       else if(t.fixed)reason=s.auto?'保留锁定模型':'按手动首选执行';
       else if(position!==id&&first?.block)reason=name(s,position)+' · '+first.block;
-      else if(now.expire)reason=status(s,id)[1]+'，优先消耗余量';
-      else if(id!==position&&first?.pressure)reason=name(s,position)+' · '+status(s,position)[1];
+      else if(now.expire)reason=status(s,id,effRules)[1]+'，优先消耗余量';
+      else if(id!==position&&first?.pressure)reason=name(s,position)+' · '+status(s,position,effRules)[1];
       else if(t.level==='easy'&&id==='ds'&&s.telemetry?.ds?.state==='noKey')reason='项目预算够用，账户余额待核实';
-      else if(t.level==='easy'&&api(s,id))reason=s.pools[id].fast?'仍可负担，其他候选受限':status(s,id)[0]==='warn'?'余额仍够，简单任务优先':'简单任务，保留订阅额度';
+      else if(t.level==='easy'&&api(s,id))reason=s.pools[id].fast?'仍可负担，其他候选受限':status(s,id,effRules)[0]==='warn'?'余额仍够，简单任务优先':'简单任务，保留订阅额度';
       else if(position!==id&&first?.opportunityCost)reason='为后续任务保留订阅额度';
       else if(id!==position)reason='本轮资源与成本组合更优';
       else if(t.level==='hard')reason='复杂任务，优先匹配角色能力';
       else reason='资源充足，按任务定位执行';
       if(review)reason+=' · 能力 '+now.q+' 低于目标 '+t.target;
-      return {...t,id,original,position,reason,review,...(budget?{reservedTokens:id==='stop'?0:tokenHold(i,id)}:{}),...(budgetBlock?{budgetBlock}:{}),changed:id!=='stop'&&id!==position};
+      const band=id!=='stop'?bandOf(i,id):null;
+      return {...t,id,original,position,reason,review,...(budget?{reservedTokens:id==='stop'?0:tokenHold(i,id)}:{}),...(band?{estimateBand:band}:{}),...(budgetBlock?{budgetBlock}:{}),changed:id!=='stop'&&id!==position};
     });
     const scoreUnits=best.picks.reduce((v,id,i)=>id==='stop'?v:v+scoreOf(quotes[i][id]),0);
     return {rows,quotes,allocation,scoreUnits,solver:direct?'independent':'bounded',project:projectGrade(tasks),paused:rows.filter(r=>r.id==='stop').length,

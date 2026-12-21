@@ -1,7 +1,29 @@
 'use strict';
 // Resolve literal launch targets, never interpret a shell wrapper or forward its arguments.
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const {execFileSync}=require('node:child_process');
 const win=process.platform==='win32';
+let winPathCache={at:0,dirs:[]};
+function refreshPath(){winPathCache={at:0,dirs:[]}}
+function winUserPath(){
+ if(!win)return [];
+ const now=Date.now();
+ if(now-winPathCache.at<15000)return winPathCache.dirs;
+ const dirs=[];
+ try{
+  const reg=path.join(process.env.SystemRoot||'C:\\Windows','System32','reg.exe');
+  const out=execFileSync(reg,['query','HKCU\\Environment','/v','Path'],{encoding:'utf8',timeout:800,windowsHide:true});
+  const m=out.match(/Path\s+REG_(?:EXPAND_)?SZ\s+(.+)/i);
+  if(m){
+   for(const raw of m[1].trim().split(';')){
+    const expanded=raw.trim().replace(/^"|"$/g,'').replace(/%([^%]+)%/g,(_,k)=>process.env[k]||'');
+    if(expanded)dirs.push(expanded);
+   }
+  }
+ }catch{}
+ winPathCache={at:now,dirs};
+ return dirs;
+}
 function allowedDir(dir,cwd=process.cwd(),windows=win){
  const p=windows?path.win32:path.posix;
  if(!dir||/^[\\/]{2}|[\0\r\n]/.test(dir)||!p.isAbsolute(dir)||windows&&!/^[a-z]:[\\/]/i.test(dir))return false;
@@ -40,8 +62,8 @@ function resolveCli(file){
 }
 function executable(name,dirs){
  if(!/^[a-z0-9_-]+$/i.test(name))return;
- const more=win?[]:['/usr/local/bin','/opt/homebrew/bin'];
- dirs??=[...(process.env.PATH||'').split(path.delimiter),...more,path.join(os.homedir(),'.local','bin')];
+ const more=win?winUserPath():['/usr/local/bin','/opt/homebrew/bin'];
+ dirs??=[...new Set([...(process.env.PATH||'').split(path.delimiter),...more,path.join(os.homedir(),'.local','bin')])];
  for(let dir of dirs){
   dir=dir.trim().replace(/^"|"$/g,'');
   if(!allowedDir(dir))continue;
@@ -60,4 +82,4 @@ function childEnv(env=process.env){
  }
  return safe;
 }
-module.exports={executable,resolveCli,allowedDir,childEnv};
+module.exports={executable,resolveCli,allowedDir,childEnv,refreshPath};

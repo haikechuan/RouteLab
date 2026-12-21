@@ -1,7 +1,7 @@
 'use strict';
 // Only fixed, read-only providers. Never run a user prompt or accept a path/URL from MCP.
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {executable,resolveCli,childEnv}=require('./probes.cjs');
+const {executable,resolveCli,childEnv,refreshPath}=require('./probes.cjs');
 const {version}=require('./package.json');
 const {spawn,execFile}=require('node:child_process');
 const {createInterface}=require('node:readline');
@@ -347,6 +347,7 @@ async function readLedgerCli(adapter,file,runCli=run){
 }
 async function scan(signal,{includeAlma=false}={}){
  signal?.throwIfAborted();
+ refreshPath();
  const start=Date.now(),{paths,agents}=inventory();
  const safe=(label,promise,fallback)=>promise.catch(e=>{
    signal?.throwIfAborted();
@@ -463,10 +464,17 @@ function apply(s,t,{strict=false,profile}={}){
   handled.add(a.id);
   const ready=valid&&lr.state==='ok'&&lr.capabilities?.structured!==false;
   verified[a.id]=ready;
+  const walletOk=a.id==='dsh'&&valid&&t.ds?.state==='ok';
+  const walletBlocked=a.id==='dsh'&&valid&&t.ds?.state==='blocked';
+  const walletCents=walletOk?t.ds.cents:walletBlocked?0:null;
+  const walletVerified=walletOk||walletBlocked;
   if(ready){
    const models=lr.models?.length?lr.models:[...a.models];
-   grant(a.id,{...R.init().pools.agy,...s.pools[a.id],kind:'subscription',name:a.name,models,enabled:true,left:100,week:100,monthly:false,minutes:300,weekMinutes:10080,used:0,quotaMode:'ledger'},a.abilities);
-   notes[a.id]='本地账本配额 · 已就绪'+(lr.version&&lr.version!=='未知'?' · '+lr.version:'');
+   grant(a.id,{...R.init().pools.agy,...s.pools[a.id],kind:'subscription',name:a.name,models,enabled:true,left:100,week:100,monthly:false,minutes:300,weekMinutes:10080,used:0,quotaMode:'ledger',walletVerified,walletCents,walletBlocked},a.abilities);
+   const ver=lr.version&&lr.version!=='未知'?' · '+lr.version:'';
+   notes[a.id]=walletOk?'本地账本配额 · DeepSeek 钱包余 ¥'+(walletCents/100).toFixed(2)+ver:
+    walletBlocked?'本地账本配额 · DeepSeek 钱包已耗尽'+ver:
+    '本地账本配额 · 未接余额查询'+ver;
    if(!s.pools[a.id].enabled)notes[a.id]+=' · 已手动停用';
   }else if(s.pools[a.id]){
    s.pools[a.id].enabled=false;

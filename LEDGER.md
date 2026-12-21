@@ -30,17 +30,29 @@ macOS 或 Linux 可运行 `export ROUTELAB_HOME="$HOME/RouteLab-data"` 后启动
 
 | 操作人环境变量 | 默认值 | 含义 |
 | --- | ---: | --- |
-| `ROUTELAB_SHARED_CALLS` | 4 | 本地窗口的调用次数上限 |
-| `ROUTELAB_SHARED_TOKENS` | 80000 | 本地窗口的 Token 预留与结算上限 |
-| `ROUTELAB_SHARED_API_CENTS` | 0 | 本地窗口的人民币分上限 |
+| `ROUTELAB_SHARED_CALLS` | 4 | 显式设置时启用全局调用次数上限；未设时默认按分池独立窗口生效 |
+| `ROUTELAB_SHARED_TOKENS` | 80000 | 显式设置时启用全局 Token 上限；未设时默认按分池独立窗口生效 |
+| `ROUTELAB_POOL_CALLS` | 4 | 单 Agent 池的 5 小时调用次数上限（可用 `ROUTELAB_<POOL>_CALLS` 按池覆盖） |
+| `ROUTELAB_POOL_TOKENS` | 80000 | 单 Agent 池的 5 小时 Token 上限（可用 `ROUTELAB_<POOL>_TOKENS` 按池覆盖） |
+| `ROUTELAB_REDLINE_PCT` | 5 | 会员池逼近保护红线并向使用者请示放行的剩余百分比阈值（1–20） |
+| `ROUTELAB_LOW_BALANCE_CENTS` | 200 | 接入 DeepSeek 余额查询时触发低余额请示与充值提醒的阈值（单位分，默认 ¥2.00） |
+| `ROUTELAB_SHARED_API_CENTS` | 0 | 本地窗口的旧版按量 API 人民币分上限 |
 | `ROUTELAB_MAX_CALLS` | 4 | 每个计划的尝试次数，1–8 |
 | `ROUTELAB_STOP_TOKENS` | 80000 | 每个计划的 Token 上限 |
 | `ROUTELAB_SWITCH_TOKENS` | 24000 | 单计划同池累计消费达到此值时优先尝试其他合格池 |
 | `ROUTELAB_TIMEOUT_SECONDS` | 90 | 一次执行器调用的等待秒数，1–1200 |
-| `ROUTELAB_API_CENTS` | 0 | 单计划 API 预算，单位为分 |
+| `ROUTELAB_API_CENTS` | 0 | 单计划旧版按量 API 预算，单位为分 |
 | `ROUTELAB_PROFILE` | 空 | 本机实验台的资源配置文件。直接启动 MCP 使用 `--profile` |
 
-本地窗口从首笔预留开始计 300 分钟。首笔锁定该窗口共享上限，其他进程只能再收紧自己的有效上限。未结项跨窗保留。真实账户的五小时、每周窗口按提供方分别读取。不要把账本到期当作订阅刷新，也不能从 Token 数精确反推订阅扣减。单计划限额和共享限制同时有效。DeepSeek 另需独立密钥、费率和可核实的余额，默认费用预算为零。
+### 分池独立窗口、历史记忆与边界请示（V2 保险丝）
+
+- **分池独立窗口与官方重置对齐**：默认模式下每个 Agent 池独立记账、互不连坐。具备官方 5 小时窗口的会员池（Codex、Antigravity）直接对齐各自官方 5h 重置点；本地账本型 Coding Agent（DeepSeek Harness、Qoder CLI、OpenCode 等）各自从自身首笔预留起计 300 分钟。新接入的 Agent 立即拥有独立的满格配额窗口，不会被其他池的旧消耗阻塞。
+- **跨窗口用量记忆与摇摆区间**：账本重放历史所有已确认回执（不额外写入外部可变文件，沿用 SHA-256 哈希链防篡改），按 `Agent × 任务难度` 维护指数衰减统计，输出三点预估区间 `[low, expected, high]`。冷启动（不足 3 笔样本）沿用静态先验与同窗 `floors` 保护；满 3 笔样本后自动校准预估并动态收放摇摆带宽。
+- **三区边界与耗尽切换由使用者拍板**：
+  - **摇摆区（`borderline_budget`）**：预估略超剩余额度但保守下界 `low` 仍可落入时，返回 `decision` 请主模型询问使用者是否放行。
+  - **会员逼近红线（`near_redline`）**：执行后会员余量将逼近 ≤ 5% 红线或进入保护区时，询问使用者是否同意继续消耗至耗尽。
+  - **会员耗尽切换本地账本（`fallback_to_ledger_agent`）**：会员池均耗尽且有可用本地账本型 Agent（如 `dsh`）时，主动询问使用者是否改用该 Agent 直到完成；未接入官方余额查询时明确提醒将继续执行直到完成或账户耗尽，调用返回余额耗尽时明确上报 `exhausted`。
+  - **接入余额查询的低余额提醒（`low_wallet_balance`）**：若使用者在运行环境显式提供 `DEEPSEEK_API_KEY`，RouteLab 直连官方余额接口核对人民币余额（不读取 `~/.dsh` 私有凭据，也不透传 Key 给子进程）；余额偏低时先询问是否继续，同意后附带充值提醒（`rechargeReminder: true`），余额归零直接返回 `exhausted`。
 
 ## 预留、提交和结算
 
