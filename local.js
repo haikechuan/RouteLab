@@ -1,0 +1,186 @@
+'use strict';
+const $=id=>document.getElementById(id);
+const key=location.hash.slice(1)||sessionStorage.getItem('access');
+if(location.hash){sessionStorage.setItem('access',key);history.replaceState(null,'','/')}
+const names={codex:'Codex',agy:'Antigravity',ds:'DeepSeek',stop:'暂停'};
+const states={completed:'文件已生成',cancelled:'已取消',running:'执行中',timeout:'执行超时',paused:'暂停',
+ budget_stop:'达到预算上限',reconciliation_required:'等待核账',pool_busy:'订阅正在使用',shared_budget_stop:'共享预算不足',
+ interrupted:'已中断',unknown:'待核对',confirmed:'已确认',not_submitted:'未提交',submitted:'已提交',reserved:'已预留',
+ missing_usage:'缺少用量回执',provider_limit:'提供方限流',invalid_output:'产物格式异常'};
+const provider={noKey:'未配置独立 API Key',blocked:'额度或账号受限',login:'需登录',missing:'未检测到',partial:'窗口不完整',timeout:'探测超时',network:'网络异常',invalid:'返回格式异常',unsupported:'暂不支持额度查询'};
+const num=n=>n==null?'未知':n.toLocaleString('zh-CN');
+const money=n=>n==null?'未知':'¥'+(n/100).toFixed(2);
+const when=t=>t?new Date(t).toLocaleTimeString('zh-CN',{hour12:false}):'未知';
+function el(tag,text,css){
+ const n=document.createElement(tag);
+ if(text!==undefined)n.textContent=String(text);
+ if(css)n.className=css;
+ return n;
+}
+function row(...nodes){const n=el('div',undefined,'bar');n.append(...nodes);return n}
+function note(text,ok=false){$('notice').textContent=text||'';$('notice').className=ok?'good':''}
+async function api(action,params={}){
+ const res=await fetch('/operator',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},
+  body:JSON.stringify({action,...params})});
+ const out=await res.json();
+ if(!res.ok)throw Error(out.error||'操作失败');
+ return out;
+}
+function handle(node,fn){
+ node.onclick=async()=>{
+  node.disabled=true;note('');
+  try{await fn()}catch(e){note(e.message)}finally{node.disabled=false}
+ };
+ return node;
+}
+function btn(label,fn,css){const b=el('button',label,css);b.type='button';return handle(b,fn)}
+let state,selected,last='',requestId=0;
+function pools(){
+ const latest=state.latest;
+ $('scanned').textContent=latest?'上次探测 '+when(latest.at)+' · 派单前重新读取':'仅采集本机已接入的执行器';
+ $('resources').replaceChildren();
+ for(const id of ['codex','agy','ds']){
+  const p=latest?.[id],ok=p?.state==='ok',sub=id!=='ds';
+  const short=p?.windows?.find(w=>w.minutes===300),week=p?.windows?.find(w=>w.minutes===10080);
+  const node=el('article',undefined,'pool');
+  const mark=state.budget.blocked.includes(id)?'待核对':state.budget.inFlight.includes(id)?'使用中':!p?'读取中':ok?'已读取':'待核实';
+  node.append(row(el('h3',names[id]),el('span',mark,ok&&mark==='已读取'?'pill':'pill warn')));
+  const value=!p?'等待探测':ok?(sub?num(short?.remaining)+'%':money(p.cents)):provider[p.state]||'用量未知';
+  node.append(el('strong',value,ok?'':'unknown'));
+  node.append(el('small',sub?(ok?'五小时剩余 · 周余 '+num(week?.remaining)+'% · '+when(short?.reset)+' 重置':'五小时 / 每周窗口'):
+   '按量 API · 单计划上限 '+money(state.limits.apiCents)));
+  $('resources').append(node);
+ }
+}
+function budget(){
+ const {spent,held,limits,remaining,until,pending,overrun}=state.budget;
+ $('window').textContent=until?'本地窗口至 '+when(until):'首次预留起计 5 小时 · 独立于订阅窗口';
+ $('counters').replaceChildren();
+ for(const [k,label,fmt] of [['calls','调用次数',num],['tokens','Token',num],['apiCents','API 费用',money]]){
+  const n=el('div'),p=el('progress');p.max=Math.max(1,limits[k]);p.value=remaining[k];
+  p.setAttribute('aria-label',label+'剩余');
+  n.append(row(el('span',label),el('b',fmt(remaining[k])+' / '+fmt(limits[k]))),p,
+   el('small','可用 / 上限 · 已记 '+fmt(spent[k])+' · 预留 '+fmt(held[k])));
+  $('counters').append(n);
+ }
+ $('pending').replaceChildren();
+ if(overrun.length)$('pending').append(el('p','回执超出上限，已停止相应派单。','message'));
+ if(!pending.length)$('pending').append(el('small','没有未结算调用。'));
+ for(const r of pending)$('pending').append(el('small',names[r.pool]+' · '+states[r.state]+' · '+r.id+' · '+num(r.tokens)+' Token · '+money(r.apiCents)));
+ $('account').querySelector('summary').textContent='预留和待核对记录 · '+pending.length+' 条';
+ if(overrun.length||pending.some(p=>p.state==='unknown'))$('account').open=true;
+}
+function editor(tasks){
+ $('draft').replaceChildren();$('trial').replaceChildren();
+ tasks.forEach((t,i)=>{
+  const n=el('div',undefined,'entry'),txt=el('textarea');txt.rows=2;txt.maxLength=500;txt.value=t.text;txt.setAttribute('aria-label','任务 '+(i+1));
+  const check=el('input');check.type='checkbox';check.checked=t.privacy==='local_only';
+  const privacy=el('label');privacy.append(check,' 仅限本地');
+  const fields=el('div',undefined,'fields');
+  function select(label,list,value){
+   const box=el('label',label),input=el('select');
+   for(const item of list)input.append(new Option(item,item,false,item===value));
+   box.append(input);fields.append(box);
+  }
+  select('角色',state.roles,t.role);select('难度',['简单','常规','复杂'],t.level);
+  select('文件',state.formats,t.format);
+  const dep=el('label','前置编号'),after=el('input');after.placeholder='无';after.value=t.after.join(',');after.maxLength=12;
+  dep.append(after);fields.append(dep);
+  n.append(row(el('b','任务 '+(i+1)),privacy),txt,fields);$('draft').append(n);
+ });
+}
+function tasks(){
+ return [...$('draft').children].map(n=>{
+  const [a,b,c]=n.querySelectorAll('select'),list=n.querySelector('.fields input').value.trim();
+  return {role:a.value,level:b.value,format:c.value,text:n.querySelector('textarea').value,
+   after:list?list.split(/[,，、\s]+/).map(Number):[],privacy:n.querySelector('input[type=checkbox]').checked?'local_only':'any'};
+ });
+}
+function approval(x){
+ selected=x;
+ const {preview:p,tasks}=x;
+ $('scope').replaceChildren(el('b',(x.source==='local'?'本机计划':'外部宿主提交')+' · '+p.planId));
+ for(const t of p.items)$('scope').append(el('p',t.task+'. '+tasks[t.task-1].text+' → '+p.targets[t.task-1]+' · '+t.assigned));
+ $('scope').append(el('p','批准范围为已核实的 Codex、Antigravity'+(p.limits.apiCents?'、DeepSeek':'')+'。最多 '+p.limits.maxCalls+' 次，每次 '+p.limits.timeoutSeconds+' 秒，API 上限 '+money(p.limits.apiCents)+'。'));
+ $('review').showModal();
+}
+function queue(){
+ const list=state.list.slice().reverse();
+ $('queue').replaceChildren();$('count').textContent=list.length+' 个计划';
+ if(!list.length){
+  const empty=el('div',undefined,'empty');
+  empty.append(el('p','等待第一份计划'),'从左侧提交需求，或通过接入端接收宿主任务。批准前不会调用模型。');
+  $('queue').append(empty);
+ }
+ for(const x of list){
+  const {preview:p,job:j,nonce}=x,params={id:p.planId,nonce};
+  const title=j?states[j.state]||j.state:p.question?'待澄清':p.admission.nextTask?'待本人确认':'当前不可执行';
+  const n=el('article',undefined,'plan');
+  n.append(row(el('b',(x.source==='local'?'本机':'外部宿主')+' · '+when(x.created)),el('span',title,'pill')),
+   el('small',p.planId),el('small','预估 '+num(p.items.reduce((a,t)=>a+t.tokens,0))+' Token · API 预留预测 '+money(p.admission.reservedApiCents)));
+  if(p.question)n.append(el('p',p.question,'message'));
+  for(const t of p.items){
+   const info=x.tasks[t.task-1],d=el('div',undefined,'task');
+   d.append(el('p',t.task+'. '+info.text),
+    el('small',t.role+' · '+t.level+' · '+p.targets[t.task-1]+(t.after.length?' · 依赖 '+t.after.join('、'):'')+(info.privacy==='local_only'?' · 仅限本地':'')),
+    el('b','计划选择 '+t.assigned+(t.routing.model?' / '+t.routing.model:'')+(t.routing.effort?' · '+t.routing.effort:'')),
+    el('small',t.reason));
+   for(const note of t.routing.notes||[])d.append(el('small',note));
+   for(const change of (j?.decisions||[]).flatMap(e=>e.changes).filter(c=>c.task===t.task))
+    d.append(el('b','改派 '+names[change.from]+' → '+names[change.to]+' · '+({token_threshold:'用量阈值',worker_unavailable:'执行器不可用',fresh_quota_or_reservation:'额度或预留变化'}[change.reason]||change.reason)));
+   for(const r of j?.receipts.filter(r=>r.task===t.task)||[]){
+    d.append(el('b','实际 '+r.model+' · '+(r.state==='running'?'进行中':states[r.usageStatus])+' · '+(r.usage?num(r.usage.total)+' Token':'待核实')),
+     el('small',r.callId+' · '+r.state+(r.durationMs===null?'':' · '+r.durationMs+' ms')));
+    for(const w of r.resetBoundaries||[])d.append(el('small',names[w.pool]+' 跨越预计重置时间，已复查。'));
+   }
+   n.append(d);
+  }
+  if(j)n.append(el('p','已写入 '+j.completed.length+'/'+p.items.length+' · 已确认 '+num(j.confirmedTokens)+' Token · 用量未知 '+j.unaccountedCalls+' 次','hint'));
+  if(j?.completed.length)n.append(el('small','文件位置　'+state.dir+' / '+p.planId+'　请另行审查和运行。'));
+  const line=row();line.classList.add('actions');
+  if(j?.state==='running')line.append(btn('停止后续派单',async()=>{await api('cancel',params);await refresh()}));
+  else line.append(btn('移除卡片',async()=>{await api('dismiss',params);await refresh()}));
+  if(!j&&p.execution.next==='await_confirmation')line.append(btn('核对并执行',()=>approval(x),'primary'));
+  n.append(line);$('queue').append(n);
+ }
+}
+async function refresh(){
+ const seq=++requestId;
+ const next=await api('state');
+ if(seq!==requestId)return;
+ state=next;
+ $('connection').textContent='仅本机 · 已连接';
+ const changed=JSON.stringify(state);
+ if(changed===last)return;
+ last=changed;
+ pools();budget();queue();$('folder').textContent='产物目录　'+state.dir+'　·　只在本机保存用量记录。';
+}
+async function runPlan(mock){
+ if(!$('draft').children.length){editor(await api('draft',{text:$('brief').value}));note('已拆分，请确认角色、文件和前置依赖后再次规划。',true);return}
+ const p=await api(mock?'demo':'plan',{tasks:tasks()});
+ $('trial').replaceChildren();
+ if(mock)$('trial').append(el('p','模拟分工 · 仅预览','hint'),...p.items.map(t=>el('p',t.task+' · '+t.assigned+' · '+t.reason)));
+ else await refresh();
+}
+handle($('split'),async()=>editor(await api('draft',{text:$('brief').value})));
+$('brief').oninput=()=>editor([]);
+handle($('plan'),()=>runPlan(false));handle($('demo'),()=>runPlan(true));
+handle($('scan'),async()=>{await api('scan');await refresh()});
+handle($('recover'),async()=>{const r=await api('recover');note('已处理 '+r.recovered+' 笔异常退出记录。未知用量仍需人工核对。',true);await refresh()});
+handle($('sample'),()=>{
+ $('brief').value='制作一个可离线打开的 AA 分账网页，金额以整数分计算。';
+ editor([{text:'用浏览器脚本实现 splitCents(total,n)，返回 n 个整数分，余数从第一人起分配。',role:'通用编码',level:'简单',format:'js',after:[]},
+ {text:'生成中文 AA 分账网页，加载 task1.js 并调用 splitCents。校验金额和人数，列出每人金额。',role:'前端开发',level:'常规',format:'html',after:[1]}]);
+});
+$('back').onclick=()=>$('review').close();
+handle($('send'),async()=>{
+ $('review').close();
+ await api('confirm',{id:selected.preview.planId,nonce:selected.nonce,consent:true});await refresh();
+});
+function lost(e){$('connection').textContent='未连接';note(e.message)}
+(async()=>{
+ if(!key)throw Error('请使用启动器打开本人操作页面。');
+ await refresh();
+ setInterval(()=>refresh().catch(lost),2000);
+ await api('scan');await refresh();
+})().catch(lost);

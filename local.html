@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RouteLab · 本机实验台</title>
+<link rel="stylesheet" href="/local.css">
+<script src="/local.js" defer></script>
+</head>
+<body>
+<header><div class="wrap head">
+ <div class="brand"><b aria-hidden="true">R</b> RouteLab <span>本机实验台</span></div>
+ <div class="bar"><span class="lamp" id="connection">连接中</span><button id="scan">刷新额度</button></div>
+</div></header>
+<main class="wrap">
+ <div class="bar title"><h1>可用资源</h1><small id="scanned">等待本机探测</small></div>
+ <section id="resources" aria-label="本机资源"></section>
+ <section class="budget" aria-label="共享预算">
+  <div class="bar"><h2>共享预算</h2><small id="window"></small></div>
+  <div id="counters"></div>
+  <details id="account"><summary>查看预留和待核对记录</summary><div id="pending"></div><button id="recover">检查已退出的进程</button></details>
+ </section>
+ <div id="notice" role="status"></div>
+ <div class="columns">
+  <section class="panel">
+   <div class="bar title"><h2>新建计划</h2><button class="quiet" id="sample">载入 AA 示例</button></div>
+   <label for="brief">项目需求</label>
+   <textarea id="brief" rows="3" maxlength="1800" placeholder="输入需求或按行列出任务，最多六项。"></textarea>
+   <div class="bar"><small>使用本地规则拆分，可逐项修改。</small><button id="split">拆分任务</button></div>
+   <div id="draft"></div>
+   <div class="bar actions"><button id="demo">模拟预览</button><button class="primary" id="plan">用本机额度规划</button></div>
+   <div id="trial"></div>
+   <p class="hint">规划不发送模型请求。勾选“仅限本地”的任务不会交给云端模型。当前只生成独立文件，不自动运行产物。</p>
+  </section>
+  <section class="panel">
+   <div class="bar title"><h2>执行队列</h2><span id="count"></span></div>
+   <div id="queue"></div>
+  </section>
+ </div>
+ <details class="help"><summary>如何让不同宿主共用这个入口</summary>
+ <p>保持实验台运行，在相同用户和数据目录下使用以下任一命令生成宿主配置。只有任务和状态进入宿主通道，真实执行需要你在本页核对并批准。</p>
+ <code>node cli.cjs --config --gateway</code><code>node cli.cjs --codex --gateway</code><code>node cli.cjs --dsh --gateway</code>
+ <p>未提供 MCP 的宿主可向 node gateway.cjs --submit --wait 的标准输入发送任务 JSON。请在宿主侧关闭独立终端、其他 Agent 和外部 API 直调权限。独立于 RouteLab 的外部消费无法自动归属。</p>
+ </details>
+ <footer id="folder"></footer>
+</main>
+<dialog id="review">
+ <h2>确认一次真实执行</h2>
+ <div id="scope"></div>
+ <p>任务内容和所需的前置文件可能发送给云端执行器，消耗订阅或 API 额度。执行中可能改派或重试。取消无法撤回已提交的调用。</p>
+ <div class="bar"><button id="back">返回核对</button><button id="send" class="primary">确认并开始</button></div>
+</dialog>
+</body></html>

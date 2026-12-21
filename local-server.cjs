@@ -1,0 +1,192 @@
+'use strict';
+const fs=require('node:fs'),http=require('node:http'),net=require('node:net'),path=require('node:path');
+const {randomUUID,randomBytes}=require('node:crypto');
+const {session,queue}=require('./mcp.cjs');
+const {executor,environment}=require('./execution.cjs');
+const {openLedger,home,ensure}=require('./ledger.cjs');
+const {address,frames}=require('./gateway.cjs');
+const R=require('./router.js'),T=require('./telemetry.cjs'),B=require('./bridge.cjs');
+const now=()=>Date.now();
+const ttl=15*60000;
+const listen=(server,...args)=>new Promise((resolve,reject)=>{
+ server.once('error',reject);
+ server.listen(...args,()=>{server.off('error',reject);resolve()});
+});
+function safeStatus(t){
+ const pool=x=>({state:x.state,models:x.models,windows:x.windows,group:x.selectedGroup});
+ return {at:t.at,codex:pool(t.codex),agy:pool(t.agy),ds:{state:t.ds.state,cents:t.ds.cents??null,models:t.ds.models}};
+}
+function draft(text){
+ if(typeof text!=='string'||text.length>1800)throw Error('请提供 1–1800 字需求。');
+ const s=R.init();s.parts=R.split(text);
+ return R.describe(s).map(t=>({text:t.text,role:R.roles[t.role],level:R.levels[t.level],format:'md',after:[],privacy:'any'}));
+}
+async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefined,limits=environment(),scan=T.scan,work,
+ ledger=openLedger({dir:path.join(base,'ledger')})}={}){
+ if(process.env.ROUTELAB_IN_WORKER)throw Error('子任务不能启动调度服务。');
+ const dir=ensure(path.join(base,'outputs'),true);
+ const socketPath=address(base);
+ const collect=T.collector(scan),plans=new Map(),clients=new Set(),runners=new Set();
+ const secret=randomBytes(32).toString('hex');
+ let origin,closed=false,latest=null;
+ function prune(){
+  for(const [id,x] of plans){
+   if(x.job?.state!=='running'&&now()-x.time>ttl)plans.delete(id);
+  }
+ }
+ function createPeer(source){
+  let allowed=null;
+  const runner=executor({dir,limits,profile,ledger,scan:collect.fresh,work,
+   authorize:id=>{
+    if(closed||allowed!==id)return false;
+    allowed=null;return true;
+   }});
+  const onPlan=(preview,data)=>{
+   const id=preview.planId;
+   const prev=plans.get(id);
+   if(closed||prev?.job)throw Error('已启动，不能修改计划。');
+   prune();
+   if(!prev&&plans.size>=64)throw Error('实验台计划已满，当前未派单。');
+   const owned=[...plans.values()].filter(x=>x.runner===runner&&!x.job);
+   if(!prev&&owned.length>=16)plans.delete(owned[0].preview.planId);
+   const tasks=data.parts.map(({text,privacy,format})=>({text,privacy:privacy||'any',format}));
+   plans.set(id,{source,preview,tasks,runner,time:now(),nonce:randomUUID(),run:async()=>{
+    if(closed||plans.get(id)?.preview!==preview)throw Error('计划已过期');
+    allowed=id;
+    try{
+     const reply=dispatch(request('execute',{planId:id}));
+     const job=reply?.result?.structuredContent;
+     if(!job||job.state!=='running')throw Error('无法启动，请检查是否已有任务运行。');
+     const item=plans.get(id);
+     item.job=job;runners.add(runner);
+     runner.wait().then(()=>{
+      item.job=runner.status(id);item.time=now();runners.delete(runner);
+     });
+     return job;
+    }finally{allowed=null}
+   }});
+  };
+  const core=session({runner,live:true,strict:true,profile,onPlan});
+  function dispatch(message,telemetry){
+   const tool=message?.method==='tools/call'?message.params:null;
+   if(tool&&['routelab_execute','routelab_replan','routelab_progress','routelab_cancel'].includes(tool.name)){
+    const id=tool.arguments?.planId,item=plans.get(id);
+    if(!item||item.runner!==runner||(!item.job&&now()-item.time>ttl))
+     return {jsonrpc:'2.0',id:message.id,error:{code:-32602,message:'计划不属于本会话或已过期，请停止执行。'}};
+   }
+   return core(message,telemetry);
+  }
+  return dispatch;
+ }
+ function request(name,args){return {jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'routelab_'+name,arguments:args}}}
+ const init={jsonrpc:'2.0',id:0,method:'initialize',params:{protocolVersion:'2025-11-25'}};
+ const local=createPeer('local');local(init);
+ const demo=session({demo:true});demo(init);
+ const ipc=net.createServer(socket=>{
+  if(clients.size>=32||closed)return socket.destroy();
+  clients.add(socket);socket.on('close',()=>clients.delete(socket));
+  socket.on('error',()=>socket.destroy());
+  const dispatch=createPeer('harness');
+  let queued=0;
+  const receive=queue(dispatch,collect,response=>{
+   if(!socket.destroyed)socket.write(JSON.stringify(response)+'\n');
+  });
+  frames(socket,line=>{
+   if(++queued>32)return socket.destroy();
+   Promise.resolve(receive(line)).finally(()=>queued--);
+  },()=>socket.destroy());
+ });
+ async function action(body){
+  prune();
+  if(!body||typeof body!=='object'||Array.isArray(body))throw Error('无效操作');
+  const {action,id,nonce}=body;
+  if(action==='state'){
+   const list=[...plans.values()].map(x=>({
+    source:x.source,preview:x.preview,tasks:x.tasks,nonce:x.nonce,created:x.time,
+    job:x.job?.state==='running'?x.runner.status(x.preview.planId):x.job
+   }));
+   return {dir,limits,formats:require('./execution.cjs').formats,budget:ledger.view(),latest,list,roles:R.roleNames(B.resources(profile?{profile}:{demo:true}).s)};
+  }
+  if(action==='recover')return {recovered:ledger.recover()};
+  if(action==='scan')return latest=safeStatus(await collect(true));
+  if(action==='draft')return draft(body.text);
+  if(action==='plan'||action==='demo'){
+   const preview=action==='demo';
+   const t=preview?null:await collect(true);
+   if(t)latest=safeStatus(t);
+   if(!Array.isArray(body.tasks))throw Error('请检查任务列表。');
+   const tasks=body.tasks.map(input=>{
+    if(!preview)return input;
+    const {format,...task}=input;return task;
+   });
+   const response=(preview?demo:local)(request('plan',{tasks}),t);
+   if(!response?.result?.structuredContent)throw Error(response?.result?.content?.[0]?.text||'计划无效。');
+   return response.result.structuredContent;
+  }
+  const item=plans.get(id);
+  if(!item||!nonce||nonce!==item.nonce)throw Error('计划已变更，请重新核对。');
+  if(action==='dismiss'&&item.job?.state!=='running'){plans.delete(id);return {removed:true}}
+  if(action==='cancel'&&item.job?.state==='running')return item.runner.cancel(id);
+  if(action==='confirm'&&!item.job&&item.preview.execution.next==='await_confirmation'&&body.consent===true){
+   return item.run();
+  }
+  throw Error('状态不允许该操作。');
+ }
+ const assets=new Map([['/',['local.html','text/html']],['/local.js',['local.js','text/javascript']],['/local.css',['local.css','text/css']]]);
+ const web=http.createServer(async(req,res)=>{
+  res.setHeader('Cache-Control','no-store');
+  res.setHeader('X-Content-Type-Options','nosniff');
+  res.setHeader('Referrer-Policy','no-referrer');
+  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+  const respond=(status,obj)=>{
+   res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});
+   res.end(JSON.stringify(obj));
+  };
+  try{
+   if(closed||'http://'+req.headers.host!==origin)return respond(403,{error:'无效来源'});
+   if(req.method==='GET'&&assets.has(req.url)){
+    const [file,mime]=assets.get(req.url);
+    res.writeHead(200,{'Content-Type':mime+'; charset=utf-8'});
+    return res.end(fs.readFileSync(path.join(__dirname,file)));
+   }
+   if(req.url!=='/operator'||req.method!=='POST'||req.headers.origin!==origin||
+      req.headers.authorization!=='Bearer '+secret||req.headers['content-type']!=='application/json')
+    return respond(403,{error:'请从本机启动窗口打开实验台。'});
+   const data=[];let size=0;
+   for await(const chunk of req){
+    if((size+=chunk.length)>48000)return respond(413,{error:'请求过大'});
+    data.push(chunk);
+   }
+   const result=await action(JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(Buffer.concat(data))));
+   respond(200,result);
+  }catch(e){
+   respond(400,{error:e.code||e instanceof SyntaxError?'本地操作失败，检查输入或数据目录。':e.message});
+  }
+ });
+ web.requestTimeout=15000;
+ try{await listen(ipc,socketPath);await listen(web,0,'127.0.0.1')}
+ catch(e){if(ipc.listening)ipc.close();throw e}
+ origin='http://127.0.0.1:'+web.address().port;
+ async function close(){
+  closed=true;
+  for(const c of clients)c.destroy();
+  web.closeAllConnections();
+  const closing=[ipc,web].map(s=>new Promise(resolve=>s.close(resolve)));
+  for(const r of runners){r.close();closing.push(r.wait())}
+  await Promise.all(closing);
+ }
+ return {origin,operatorUrl:origin+'/#'+secret,close};
+}
+if(require.main===module){
+ start().then(service=>{
+  const stop=()=>service.close().then(()=>process.exit(0));
+  process.once('SIGINT',stop);process.once('SIGTERM',stop);
+  console.log('RouteLab · 本机实验台。请保持本窗口运行，按 Ctrl+C 停止。授权链接仅供本人使用。');
+  if(process.argv.includes('--open')&&process.platform==='win32'){
+   require('node:child_process').execFile('explorer.exe',[service.operatorUrl],{windowsHide:true},err=>{
+    if(err&&process.stdout.isTTY)console.log(service.operatorUrl);
+   });
+  }else console.log(service.operatorUrl);
+ }).catch(e=>{console.error(e.code==='EADDRINUSE'?'此数据目录已启动实验台，请使用原窗口。':'实验台无法启动，请检查本机目录、额度设置和权限。');process.exitCode=1});
+}
+module.exports={start,draft};
