@@ -4,13 +4,34 @@ const {createHash}=require('node:crypto');
 const {permit,rootOf,checkTicket}=require('./approve.cjs');
 const R=require('./router.js'),B=require('./bridge.cjs'),T=require('./telemetry.cjs');
 const W=require('./workers.cjs');
+const {openLedger}=require('./ledger.cjs');
+function environment(env=process.env){
+ return policy({maxCalls:Number(env.ROUTELAB_MAX_CALLS??4),timeoutSeconds:Number(env.ROUTELAB_TIMEOUT_SECONDS??90),
+  stopAfterTokens:Number(env.ROUTELAB_STOP_TOKENS??80000),switchAfterTokens:Number(env.ROUTELAB_SWITCH_TOKENS??24000),
+  apiCents:Number(env.ROUTELAB_API_CENTS??0)});
+}
+function safeSummary(v){
+ const {pending,...budget}=v;
+ return {...budget,unresolved:pending.filter(r=>r.state==='unknown').length};
+}
+function boundaries(before,after){
+ const events=[];
+ for(const id of ['codex','agy']){
+  for(const w of before[id]||[]){
+   const at=Date.parse(w.reset);
+   if(at>Date.parse(before.at)&&at<=Date.parse(after.at))
+    events.push({pool:id,minutes:w.minutes,expectedReset:w.reset});
+  }
+ }
+ return events;
+}
 const formats=['js','html','json','css','md','txt','py'];
 const sameSettings=(a,b)=>a.model===b.model&&a.effort===b.effort;
 const defaultPolicy={maxCalls:4,timeoutSeconds:90,stopAfterTokens:80000,switchAfterTokens:24000,apiCents:0};
 function policy(values={}){
  if(!values||typeof values!=='object'||Array.isArray(values)||Object.keys(values).some(k=>!Object.hasOwn(defaultPolicy,k)))throw Error('未知执行上限。');
  const p={...defaultPolicy,...values};
- for(const [key,max] of Object.entries({maxCalls:8,timeoutSeconds:300,stopAfterTokens:500000,switchAfterTokens:500000,apiCents:10000})){
+ for(const [key,max] of Object.entries({maxCalls:8,timeoutSeconds:1200,stopAfterTokens:500000,switchAfterTokens:500000,apiCents:10000})){
   if(!Number.isInteger(p[key])||p[key]<(key==='apiCents'?0:1)||p[key]>max)throw Error('无效执行上限。');
  }
  return p;
@@ -86,29 +107,35 @@ function account(rec,response){
   rec.usageStatus=preflight&&response.error&&response.usage==null?'not_submitted':'unknown';
  }
 }
-function executor({dir,limits,profile,scan=T.scan,work=W.work}){
+function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(),authorize}){
  const root=rootOf(dir),p=policy(limits);
  let current,controller,completion;
  // Both the approval preview and each dispatch start from a fresh resource state.
  function prepare(s,{avoid=new Set(),cost=0,job,profileCents=p.apiCents,parts=s.parts,done=new Map()}={}){
   const targets=job?.targets??files(parts);
-  s.executionBudget={calls:p.maxCalls-(job?.receipts.length??0),tokens:p.stopAfterTokens-(job?.tokens??0)};
+  const shared=ledger.view();
+  s.executionBudget={
+   calls:Math.min(shared.remaining.calls,Math.max(0,p.maxCalls-(job?.receipts.length??0))),
+   tokens:Math.min(shared.remaining.tokens,Math.max(0,p.stopAfterTokens-(job?.tokens??0)))
+  };
   const t=s.telemetry;
   for(const id of R.all(s)){
    const r=s.pools[id],wasEnabled=r.enabled;
    r.models=(r.models||[]).filter(x=>R.slug(x)&&t?.[id]?.models?.includes(x));
    if(!t||!R.ids.includes(id)||avoid.has(id)||!r.models.length)r.enabled=false;
+   const blocked=shared.blocked.includes(id),busy=id!=='ds'&&shared.inFlight.includes(id);
+   if(blocked||busy)r.enabled=false;
    if(id==='codex'&&t?.codex?.windows?.some(w=>w.minutes===300&&w.remaining<=1))r.enabled=false;
    if(id==='agy'&&(!t?.agy?.capabilities?.model||!t.agy.capabilities.structured||!r.models.every(R.gemini)))r.enabled=false;
    if(id==='ds'){
-    r.cash=Math.max(0,Math.min(r.cash,Math.min(p.apiCents,profileCents)-cost));
+    r.cash=Math.max(0,Math.min(r.cash-shared.held.apiCents,Math.min(p.apiCents,profileCents)-cost,shared.remaining.apiCents));
     r.models=r.models.filter(R.dsModel);
     const price=r.pricing;
     if(!r.models.length||!r.cash||!profile||!process.env.DEEPSEEK_API_KEY?.trim()||t?.ds?.state!=='ok'||
        !price||![price.hit,price.miss,price.output].every(v=>Number.isFinite(v)&&Math.round(v*10000)/10000===v)||price.hit<0||price.hit>price.miss||
        price.miss<=0||price.output<=0)r.enabled=false;
    }
-   if(wasEnabled&&!r.enabled&&s.resourceNotes)s.resourceNotes[id]=(s.resourceNotes[id]||'')+' · 本次不可执行';
+   if(wasEnabled&&!r.enabled&&s.resourceNotes)s.resourceNotes[id]=(s.resourceNotes[id]||'')+(blocked?' · 上次用量待核对':busy?' · 其他任务正在使用此订阅':' · 本次不可执行');
   }
   // Only the numeric hold enters a preview. Dependency content stays in memory.
   const original=parts.map((_,i)=>i).filter(i=>!done.has(i)),requests=[];
@@ -121,7 +148,7 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work}){
     input:Buffer.byteLength(JSON.stringify(task))+2048,cached:0,output:4096}):0;
    return {...part,guardCents,after:deps.filter(n=>!done.has(n-1)).map(n=>original.indexOf(n-1)+1)};
   });
-  return {original,requests};
+  return {original,requests,shared:safeSummary(shared)};
  }
  function status(id){
   if(!current||id!==current.planId)throw Error('本进程没有这项执行。');
@@ -143,11 +170,13 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work}){
   const parts=structuredClone(data.parts),targets=files(parts),ticket=permit(root,planId),out=path.join(root,planId);
   if(rootOf(root)!==root||fs.lstatSync(out,{throwIfNoEntry:false}))throw Error('目录已改变或计划已经启动，不可重复执行。');
   B.checkRoles(B.resources(profile?{profile}:{demo:true}).s,parts);
-  const st=fs.lstatSync(ticket,{throwIfNoEntry:false});
-  if(!st)return {planId,state:'awaiting_confirmation',executed:false,limits:p,targets};
-  checkTicket(st);
+  // A broker never accepts filesystem tickets. Its operator channel is separate.
+  const st=authorize?null:fs.lstatSync(ticket,{throwIfNoEntry:false});
+  if(authorize?!authorize(planId):!st)return {planId,state:'awaiting_confirmation',executed:false,limits:p,targets};
+  if(!authorize)checkTicket(st);
+  ledger.recover();
   fs.mkdirSync(out,{mode:0o700});
-  fs.unlinkSync(ticket);
+  if(!authorize)fs.unlinkSync(ticket);
   controller=new AbortController();
   current={planId,state:'running',executed:false,limits:p,targets,initialScanMs:null,receipts:[],decisions:[],tokens:0,estimatedCents:0,completed:[]};
   const job=current,signal=controller.signal;
@@ -166,7 +195,8 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work}){
   const done=new Map(),spent={},avoid=new Set(),attempts={};
   job.stage='scan';
   const refresh=()=>abortable(scan,signal);
-  let t=await measure(job,'initialScanMs',refresh),last={},cost=0;
+  let t=await measure(job,'initialScanMs',refresh),last={},cost=0,conflicts=0;
+  job.shared=safeSummary(ledger.view());
   const stop=state=>{job.state=state};
   while(done.size<parts.length){
    if(signal.aborted)return stop('cancelled');
@@ -174,7 +204,8 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work}){
    job.stage='routing';
    const {s,profileCents}=B.resources({profile,telemetry:t,strict:true});
    B.checkRoles(s,parts);
-   const {original,requests}=prepare(s,{avoid,cost,job,profileCents,parts,done});
+   const {original,requests,shared}=prepare(s,{avoid,cost,job,profileCents,parts,done});
+   job.shared=shared;
    const pending=s.parts;
    const pressured=R.ids.filter(id=>(spent[id]||0)>=p.switchAfterTokens);
    const first=R.plan(s);
@@ -189,9 +220,11 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work}){
     const n=original[k]+1;next[n]=r.id;
     if(last[n]&&last[n]!==r.id)changes.push({task:n,from:last[n],to:r.id,reason:avoid.has(last[n])?'worker_unavailable':useAlt&&first.rows[k].id===last[n]&&pressured.includes(last[n])?'token_threshold':'fresh_quota_or_reservation'});
    });
-   job.decisions.push({at:t.at,assigned:next,changes});last=next;
+   job.decisions.push({at:t.at,assigned:next,changes,revision:shared.revision,remaining:shared.remaining,
+    resetBoundaries:job.receipts.at(-1)?.resetBoundaries??[]});last=next;
    const k=result.rows.findIndex((r,j)=>r.id!=='stop'&&!pending[j].after.length);
-   if(k<0)return stop(result.rows.some(r=>r.budgetBlock)?'budget_stop':'paused');
+   if(k<0)return stop(result.rows.some(r=>r.budgetBlock)?'budget_stop':
+    shared.blocked.length?'reconciliation_required':shared.inFlight.length?'pool_busy':'paused');
    const row=result.rows[k],i=original[k],id=row.id,part=parts[i];
    if(part.privacy==='local_only')return stop('privacy_stop');
    const previous=attempts[i],escalate=previous?.attempt||0;
@@ -202,9 +235,21 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work}){
    const task=requests[k],target=task.target;
    const rec={task:i+1,target,...route,estimatedTokens:row.n,durationMs:null,scanMs:null,usage:null,
     usageStatus:'unknown',attempt:escalate+1,before:readings(t),state:'running'};
+   const key=job.planId+':'+rec.task+':'+rec.attempt;
+   const hold=id==='ds'?result.quotes[k].ds.hold:0;
+   job.stage='ledger';
+   const outcome=ledger.reserve({id:key,pool:id,tokens:row.n,apiCents:hold,revision:shared.revision});
+   if(outcome==='changed'&&++conflicts<=5){
+    t=await refresh();continue;
+   }
+   if(outcome!=='reserved')return stop(outcome==='duplicate'?'duplicate_attempt':'shared_budget_stop');
+   conflicts=0;
+   rec.callId=key;rec.heldApiCents=hold;
    job.receipts.push(rec);
    job.stage='worker';job.attempted=true;
    const args={id,model:route.model,effort:route.effort,task,timeoutSeconds:p.timeoutSeconds};
+   // Persist possible submission before crossing the external-worker boundary.
+   args.grant=ledger.submit(key,args);
    const raw=await measure(rec,'durationMs',()=>dispatch(work,args,signal,rec));
    const response=id==='agy'&&!raw.error?W.artifact(raw,target):raw;
    account(rec,response);
@@ -217,10 +262,14 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work}){
      job.estimatedCents+=rec.estimatedCents;
     }
    }
+   job.stage='ledger';
+   ledger.settle(key,rec.usageStatus,rec.usage?.total??0,rec.estimatedCents??0);
+   job.shared=safeSummary(ledger.view());
    if(signal.aborted||rec.state==='cancelled'){rec.state='cancelled';return stop('cancelled')}
    if(rec.state==='timeout')return stop('timeout');
    job.stage='scan';
    t=await measure(rec,'scanMs',refresh);rec.after=readings(t);
+   rec.resetBoundaries=boundaries(rec.before,rec.after);
    if(signal.aborted){rec.state='cancelled';return stop('cancelled')}
    // A balance delta can include unrelated activity. It cannot repair missing usage.
    if(rec.usageStatus==='unknown')return stop(rec.state==='invalid_output'?'missing_usage':rec.state);
@@ -244,6 +293,6 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work}){
   }
   stop('completed');
  }
- return {begin,status,cancel,prepare,limits:{...p},wait:()=>completion,close:()=>controller?.abort()};
+ return {begin,status,cancel,prepare,budget:()=>safeSummary(ledger.view()),limits:{...p},wait:()=>completion,close:()=>controller?.abort()};
 }
-module.exports={executor,formats,files,policy};
+module.exports={executor,formats,files,policy,environment,boundaries};

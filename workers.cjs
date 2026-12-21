@@ -177,7 +177,8 @@ async function deepseek(model,message,signal,effort,submit){
  }
  return decode('ds',JSON.parse(Buffer.concat(chunks).toString('utf8')));
 }
-async function work({id,model,effort,task,signal,timeoutSeconds,onSubmission}){
+async function work({id,model,effort,task,signal,timeoutSeconds,onSubmission,grant}){
+ if(!require('./ledger.cjs').consume(grant,{id,model,effort,task}))return {error:'not_authorized',submitted:false};
  const timeout=AbortSignal.timeout(timeoutSeconds*1000);
  const stop=AbortSignal.any([signal,timeout]);
  let submitted=false;
