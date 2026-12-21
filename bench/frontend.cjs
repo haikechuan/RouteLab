@@ -66,7 +66,7 @@ async function dashboard(){
  assert.equal(exported.pools.ds.budget,3500);
  assert.deepEqual(exported.pools.ds.pricing,pricing);assert.deepEqual(exported.pools.ds.tiers,tiers);assert.deepEqual(exported.rules,rules);
  assert.deepEqual(p.saved(),before);
- input.pools.ollama={kind:'local',enabled:true,used:0};input.abilities.ollama=[99,99,99];
+ input.pools.ollama={kind:'local',enabled:true,used:0};input.abilities.ollama=R.roles.map(()=>99);
  await load(R.profile(input));
  assert.match(el('pools').innerHTML,/data-local="ollama"/);
  p.run("s.parts=[{text:'private',role:0,level:'normal',after:[],privacy:'local_only'}];render()");
@@ -85,6 +85,17 @@ async function test(){
  const a=page(null,'{"version":3,"logs":[{}]}');
  a.run('s.parts[0].text="PRIVATE_PROJECT"; s.title="PRIVATE_TITLE"; execute()');
  const saved=a.saved();
+ assert.equal(saved.tokens.length,7);
+ const old=structuredClone(saved);
+ for(const k of ['prefer','locked','tokens'])old[k]=old[k].slice(0,3);
+ old.models.forEach(m=>m.scores=m.scores.slice(0,3));
+ old.tokens[1]=17200;old.locked[1]=true;
+ const migrated=page(null,JSON.stringify(old));
+ assert.equal(migrated.run('s.tokens[1]'),17200);assert(migrated.run('s.locked[1]'));
+ assert.equal(migrated.run('s.tokens[6]'),6000);assert.equal(migrated.run('s.abilities.agy.length'),7);
+ assert.match(migrated.element('defaults').innerHTML,/文档与文案/);
+ migrated.run("$('template').onchange({target:{value:'pro'}})");
+ assert.equal(migrated.run('s.prefer.length'),7);
  assert(!/PRIVATE|logs|parts|telemetry|"used"/.test(JSON.stringify(saved)));
  for(const invalid of [{logs:'bad'},{logs:[]},{models:[null]},{tokens:[0,2,3]},{prefer:['fake','fake','fake']},{mode:['value']}])
   assert.equal(a.run('readPreferences('+JSON.stringify(JSON.stringify({...saved,...invalid}))+')'),null);
@@ -110,7 +121,7 @@ async function test(){
  }
  const grouped=R.copy(plain);
  grouped.pools.agyPartner={...grouped.pools.agy,used:0};
- grouped.abilities.agyPartner=[91,91,91];
+ grouped.abilities.agyPartner=R.roles.map(()=>91);
  grouped.verified={agyPartner:true,codex:false};
  grouped.pools.codex.enabled=false;
  const groups=page(grouped);
@@ -146,7 +157,7 @@ async function test(){
  qa.element('reply').value=reply;qa.element('reply').oninput();
  assert.match(qa.element('preview').innerHTML,/回归检查/);
  qa.element('editor').onsubmit({preventDefault(){},target:new Map([['reply',reply]])});
- assert.equal(qa.run('s.parts[0].role'),3);
+ assert.equal(qa.run('s.parts[0].role'),R.defaultRoles.length);
  const css=read('style.css');
  assert.doesNotMatch(css,/\.(?:roleIcon|mobileLabel|taskTools)\b/);
  assert.match(read('index.html'),/connect-src 'none'/);

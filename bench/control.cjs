@@ -42,13 +42,13 @@ function profile(){
  const s=R.init();s.roleIds=[...R.defaultRoles,'tester'];s.roleLabels={tester:'用例设计'};
  s.prefer.push('agy');s.tokens.push(1000);s.locked.push(false);
  for(const a of Object.values(s.abilities))a.push(90);
- write(R.profile(s));assert.equal(roles()[3],'用例设计');
+ write(R.profile(s));assert.equal(roles().at(-1),'用例设计');
  assert.match(h(rpc(4,'prompts/get',{name:'plan'})).result.messages[0].content.text,/用例设计/);
  const {planId}=h(plan('demo','用例设计')).result.structuredContent;
  const replan=()=>h(call(5,'replan',{planId})).result;
  assert.equal(replan().structuredContent.items[0].role,'用例设计');
  write(null);assert(replan().isError);
- s.roleIds[3]='design';write(R.profile(s));assert(replan().isError);
+ s.roleIds[R.defaultRoles.length]='design';write(R.profile(s));assert(replan().isError);
  write(R.profile(R.init()));assert(replan().isError);
  for(const text of ['实现 GET /api/orders 接口','修复 /usage 输出解析','支持 https:// 网址校验','PUT /v2/path/:id']){
   assert(h(plan(text)).result.structuredContent,text);

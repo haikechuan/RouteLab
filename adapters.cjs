@@ -3,6 +3,7 @@
 // Each adapter defines how RouteLab probes, invokes, sandboxes and decodes one CLI agent.
 // Legacy metered HTTP API (`ds`) remains available for backward compatibility with v0.6/v0.7 profiles.
 const path=require('node:path');
+const {defaultRoles,roleScores}=require('./router.js');
 const schema={type:'object',properties:{content:{type:'string'}},required:['content'],additionalProperties:false};
 const count=n=>Number.isSafeInteger(n)&&n>=0&&n<1e10?n:null;
 const validSlug=id=>typeof id==='string'&&/^[a-z][a-z0-9_-]{1,23}$/.test(id);
@@ -78,7 +79,7 @@ function register(spec){
  if(typeof spec.name!=='string'||!spec.name.trim()||spec.name.length>32)throw Error('无效 Agent 名称。');
  if(!['subscription','api'].includes(spec.kind))throw Error('无效计费类型。');
  if(!['live','ledger'].includes(spec.quotaMode))throw Error('无效额度模式。');
- if(!Array.isArray(spec.abilities)||spec.abilities.length!==3||spec.abilities.some(n=>!Number.isSafeInteger(n)||n<0||n>100))
+ if(!Array.isArray(spec.abilities)||![3,defaultRoles.length].includes(spec.abilities.length)||[...spec.abilities].some(n=>!Number.isSafeInteger(n)||n<0||n>100))
   throw Error('无效默认能力分。');
  if(spec.cli!==null&&(typeof spec.cli!=='string'||!/^[a-z0-9_-]+$/i.test(spec.cli)))throw Error('无效 CLI 名称。');
  if(typeof spec.decode!=='function')throw Error('适配器必须提供 decode。');
@@ -86,7 +87,7 @@ function register(spec){
  const entry=Object.freeze({
   models:[],efforts:null,legacy:false,
   ...spec,
-  abilities:Object.freeze([...spec.abilities]),
+  abilities:Object.freeze(roleScores(spec.id,spec.abilities)),
   models:Object.freeze([...(spec.models||[])])
  });
  registry.set(entry.id,entry);
@@ -94,7 +95,7 @@ function register(spec){
 }
 
 register({
- id:'codex',name:'Codex',cli:'codex',kind:'subscription',quotaMode:'live',abilities:[89,97,96],
+ id:'codex',name:'Codex',cli:'codex',kind:'subscription',quotaMode:'live',abilities:roleScores('codex'),
  efforts:['low','medium','high'],
  invocation(model,message,effort='low'){
   if(effort!==null&&!['low','medium','high'].includes(effort))throw Error('invalid effort');
@@ -122,7 +123,7 @@ register({
 });
 
 register({
- id:'agy',name:'Antigravity',cli:'agy',kind:'subscription',quotaMode:'live',abilities:[96,91,92],
+ id:'agy',name:'Antigravity',cli:'agy',kind:'subscription',quotaMode:'live',abilities:roleScores('agy'),
  efforts:['low','medium','high'],
  invocation(model,message,effort=null){
   if(effort!==null&&!['low','medium','high'].includes(effort)&&!(effort==='xhigh'&&/-xhigh$/i.test(model)))throw Error('invalid effort');
@@ -170,7 +171,7 @@ register({
 });
 
 register({
- id:'dsh',name:'DeepSeek Harness',cli:'dsh',kind:'subscription',quotaMode:'ledger',abilities:[84,88,92],
+ id:'dsh',name:'DeepSeek Harness',cli:'dsh',kind:'subscription',quotaMode:'ledger',abilities:roleScores('dsh'),
  models:['deepseek-flash','deepseek-v4-pro'],
  efforts:['off','low','high'],
  invocation(model,message,effort=null,cwd){
@@ -197,7 +198,7 @@ register({
 });
 
 register({
- id:'qoder',name:'Qoder CLI',cli:'qoder',kind:'subscription',quotaMode:'ledger',abilities:[87,89,90],
+ id:'qoder',name:'Qoder CLI',cli:'qoder',kind:'subscription',quotaMode:'ledger',abilities:roleScores('qoder'),
  models:['qoder-default'],
  invocation(model,message){
   if(model&&!/^[a-z0-9][a-z0-9_.-]{0,90}$/i.test(model))throw Error('invalid model');
@@ -220,7 +221,7 @@ register({
 });
 
 register({
- id:'opencode',name:'OpenCode',cli:'opencode',kind:'subscription',quotaMode:'ledger',abilities:[85,87,89],
+ id:'opencode',name:'OpenCode',cli:'opencode',kind:'subscription',quotaMode:'ledger',abilities:roleScores('opencode'),
  models:['opencode-default'],
  invocation(model,message){
   if(model&&!/^[a-z0-9][a-z0-9_.\/:-]{0,90}$/i.test(model))throw Error('invalid model');
@@ -243,7 +244,7 @@ register({
 
 // Legacy metered HTTP API adapter (kept for v0.6/v0.7 backward compatibility; disabled by default).
 register({
- id:'ds',name:'DeepSeek',cli:null,kind:'api',quotaMode:'live',legacy:true,abilities:[83,87,91],
+ id:'ds',name:'DeepSeek',cli:null,kind:'api',quotaMode:'live',legacy:true,abilities:roleScores('ds'),
  models:['deepseek-flash','deepseek-v4-pro','deepseek-chat','deepseek-reasoner'],
  decode(raw){
   const c=raw?.choices?.[0];

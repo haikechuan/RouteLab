@@ -2,7 +2,7 @@
 
 RouteLab 把同一批子任务分配给本机可用的 Coding Agent。当前会话模型负责拆解和判断难度，资源计算留在本地。默认仅规划。显式启用受控执行后，插件可以在独立目录生成文件，每步根据执行器回执和最新额度重新安排剩余工作。
 
-当前开发分支支持[单池单次放行](EXECUTION.md)和[分池账本](LEDGER.md)。DeepSeek Harness 的登录与独立余额查询需分别核对，详见[适配器说明](ADAPTERS.md)。首次试用请指定独立的 `ROUTELAB_HOME`，避免新旧服务共写同一账本。
+当前开发分支内置[七种角色与旧配置迁移](调度规则说明.md)，每轮最多六项任务。支持[单池单次放行](EXECUTION.md)和[分池账本](LEDGER.md)。DeepSeek Harness 的登录与独立余额查询需分别核对，详见[适配器说明](ADAPTERS.md)。首次试用请指定独立的 `ROUTELAB_HOME`，避免新旧服务共写同一账本。
 
 **v0.7.0-beta.1 公测版** · [发布说明](RELEASE-v0.7.0-beta.1.md) · [运行版本](package.json) · [版本变化与回档](CHANGELOG.md) · [下阶段清单](NEXT.md) · [测试数据和下一步](验证报告.md) · [基准原始数据](bench/results.json)
 
@@ -129,9 +129,9 @@ node cli.cjs --config --profile "./routelab.profile.json"
 ```json
 {
   "tasks": [
-    {"text":"改购物车按钮文字","role":"前端开发","level":"简单","why":"只改文字","after":[]},
-    {"text":"设计库存扣减逻辑","role":"后端开发","level":"复杂","why":"同时下单需防止超卖","after":[]},
-    {"text":"补订单测试","role":"通用编码","level":"常规","why":"覆盖既定业务规则","after":[2]}
+    {"text":"改购物车按钮文字","role":"前端与交互","level":"简单","why":"只改文字","after":[]},
+    {"text":"设计库存扣减逻辑","role":"后端与数据","level":"复杂","why":"同时下单需防止超卖","after":[]},
+    {"text":"补订单测试","role":"测试与排错","level":"常规","why":"覆盖既定业务规则","after":[2]}
   ],
   "question":"取消订单时是否立即释放预留库存？"
 }

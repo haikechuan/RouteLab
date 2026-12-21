@@ -21,10 +21,10 @@ function safeStatus(t){
  }]));
  return {at:t.at,codex:pool(t.codex),agy:pool(t.agy),...extra,ds:{state:t.ds.state,cents:t.ds.cents??null,models:t.ds.models}};
 }
-function draft(text){
+function draft(text,s=R.init()){
  if(typeof text!=='string'||text.length>1800)throw Error('请提供 1–1800 字需求。');
- const s=R.init();s.parts=R.split(text);
- return R.describe(s).map(t=>({text:t.text,role:R.roles[t.role],level:R.levels[t.level],format:'md',after:[],privacy:'any'}));
+ const labels=R.roleNames(s);s.parts=R.split(text);
+ return R.describe(s).map(t=>({text:t.text,role:labels[t.role],level:R.levels[t.level],format:'md',after:[],privacy:'any'}));
 }
 async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefined,limits=environment(),scan=T.scan,work,
  ledger=openLedger({dir:path.join(base,'ledger')})}={}){
@@ -167,7 +167,7 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
   }
   if(action==='recover')return {recovered:ledger.recover()};
   if(action==='scan'){await collect(true);return latest}
-  if(action==='draft')return draft(body.text);
+  if(action==='draft')return draft(body.text,profile?B.resources({profile}).s:R.init());
   if(action==='plan'||action==='demo'){
    const preview=action==='demo';
    const t=preview?null:await collect(true);

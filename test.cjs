@@ -19,7 +19,7 @@ for(const [key,want] of Object.entries(expected)){
  if(key==='zero')assert.deepEqual(s,before);
 }
 for(const f of ids)for(const b of ids)for(const c of ids){
- const s=init();s.prefer=[f,b,c];check(s,s.prefer);
+ const s=init();s.prefer.splice(0,3,f,b,c);check(s,[f,b,c]);
 }
 {
  const s=init();applyPreset(s,'tight');
@@ -37,7 +37,7 @@ for(const left of ids) {
  check(s,['agy','stop','ds']);
 }
 {
- const s=init();s.prefer=['ds','ds','ds'];s.auto=false;s.pools.ds.cash=15;
+ const s=init();s.prefer.fill('ds');s.auto=false;s.pools.ds.cash=15;
  check(s,['ds','stop','ds']);assert.equal(run(s).cash,15);assert.equal(s.pools.ds.cash,0);
  check(s,Array(3).fill('stop'));
 }
@@ -98,13 +98,14 @@ function example(key,scene='daily'){
  s.pools.ds.cash=500;s.pools.ds.rate=500;assert(!picks(s).includes('ds'));
 }
 {
- const s=example('mixed');check(s,['ds','codex','ds']);
+ const s=example('mixed');check(s,['ds','codex','agy']);
+ assert.deepEqual(s.parts.map(x=>x.role),[0,1,5]);
  assert.deepEqual(plan(s).rows.map(x=>x.level),['easy','hard','normal']);
  const [fixed,adaptive]=R.compare(s);
  assert(fixed.subscriptionTokens>adaptive.subscriptionTokens);
- s.projectLevel='hard';check(s,['agy','codex','codex']);
- s.parts[0].level='easy';check(s,['ds','codex','codex']);
- applyPreset(s,'both');assert.equal(plan(s).review,1);
+ s.projectLevel='hard';check(s,['agy','codex','agy']);
+ s.parts[0].level='easy';check(s,['ds','codex','agy']);
+ applyPreset(s,'both');assert.equal(plan(s).review,2);
  R.setProject(s,'修改前端颜色；前端性能优化');assert.equal(s.parts.length,2);
  applyPreset(s,'daily');check(s,['ds','agy']);
  R.setProject(s,'做一个购物网站');assert.equal(s.parts.length,3);
@@ -132,9 +133,9 @@ function example(key,scene='daily'){
  s.prefer[1]='codex';R.removeModel(s,id);assert.equal(R.all(s).length,3);
  assert.throws(()=>R.addModel(s,'Codex','api'));
  R.fit(s,['agy']);check(s,['agy','stop','agy']);
- s.locked[1]=false;R.fit(s,['agy']);check(s,Array(3).fill('agy'));assert.deepEqual(s.prefer,Array(3).fill('agy'));
+ s.locked[1]=false;R.fit(s,['agy']);check(s,Array(3).fill('agy'));assert.deepEqual(s.prefer,Array(R.roles.length).fill('agy'));
  R.fit(s,[]);check(s,Array(3).fill('stop'));R.fit(s,['codex','agy']);
- assert.deepEqual(s.prefer,['agy','codex','codex']);assert.equal(s.pools.ds.enabled,false);
+ assert.deepEqual(s.prefer,R.templates.pro[1]);assert.equal(s.pools.ds.enabled,false);
  R.fit(s,['qoder']);check(s,Array(3).fill('extra1'));
 }
 {
