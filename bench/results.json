@@ -3,7 +3,7 @@
   "node": "v26.15.0",
   "platform": "win32",
   "arch": "x64",
-  "at": "2026-12-20T04:06:05.411Z",
+  "at": "2026-12-21T06:48:07.988Z",
   "seed": 4117,
   "count": 4000,
   "paths": {
@@ -24,11 +24,11 @@
       "scene": "daily",
       "runs": 2000,
       "referenceRuns": 2000,
-      "reference": 16.785,
-      "static": 5.918,
-      "marginal": 7.442,
-      "dag": 7.917,
-      "staticSpeedup": 2.84
+      "reference": 17.02,
+      "static": 6.956,
+      "marginal": 7.844,
+      "dag": 8.046,
+      "staticSpeedup": 2.45
     },
     {
       "n": 4,
@@ -36,11 +36,11 @@
       "scene": "apiTiny",
       "runs": 1400,
       "referenceRuns": 1400,
-      "reference": 30.372,
-      "static": 6.807,
-      "marginal": 8.579,
-      "dag": 8.831,
-      "staticSpeedup": 4.46
+      "reference": 31.08,
+      "static": 7.165,
+      "marginal": 9.182,
+      "dag": 9.286,
+      "staticSpeedup": 4.34
     },
     {
       "n": 6,
@@ -48,11 +48,11 @@
       "scene": "daily",
       "runs": 300,
       "referenceRuns": 300,
-      "reference": 534.911,
-      "static": 10.305,
-      "marginal": 19.597,
-      "dag": 19.508,
-      "staticSpeedup": 51.91
+      "reference": 538.872,
+      "static": 10.777,
+      "marginal": 20.772,
+      "dag": 21.058,
+      "staticSpeedup": 50
     },
     {
       "n": 6,
@@ -60,11 +60,11 @@
       "scene": "daily",
       "runs": 250,
       "referenceRuns": 3,
-      "reference": 13929.133,
-      "static": 16.726,
-      "marginal": 28.427,
-      "dag": 28.35,
-      "staticSpeedup": 832.78
+      "reference": 13933.233,
+      "static": 17.496,
+      "marginal": 29.733,
+      "dag": 29.421,
+      "staticSpeedup": 796.37
     },
     {
       "n": 6,
@@ -72,11 +72,11 @@
       "scene": "tight",
       "runs": 250,
       "referenceRuns": 3,
-      "reference": 13309.267,
-      "static": 32.429,
-      "marginal": 25.784,
-      "dag": 26.04,
-      "staticSpeedup": 410.41
+      "reference": 13286.533,
+      "static": 33.756,
+      "marginal": 27.093,
+      "dag": 27.486,
+      "staticSpeedup": 393.61
     },
     {
       "n": 6,
@@ -84,11 +84,11 @@
       "scene": "zero",
       "runs": 500,
       "referenceRuns": 500,
-      "reference": 14.205,
-      "static": 6.549,
-      "marginal": 8.469,
-      "dag": 10.277,
-      "staticSpeedup": 2.17
+      "reference": 14.326,
+      "static": 6.677,
+      "marginal": 8.827,
+      "dag": 10.728,
+      "staticSpeedup": 2.15
     }
   ]
 }

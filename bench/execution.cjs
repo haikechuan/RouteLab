@@ -138,7 +138,75 @@ async function interrupted(){
   assert.equal(next.tokens,60);assert.equal(next.receipts.length,1);
  }
 }
+async function admission(){
+ const B=require('../bridge.cjs'),R=require('../router.js');
+ const small={parts:[{...one.parts[0],level:'easy',text:'1+1',role:2}]};
+ const advise=(runner,plan,telemetry=scan(),profile)=>B.advise(plan,{runner,profile,telemetry,strict:true});
+ const limited=open({limits:{stopAfterTokens:100}});
+ const rejected=advise(limited,small);
+ assert.equal(rejected.paused,1);assert.match(rejected.items[0].reason,/Token/);
+ assert.equal(rejected.admission.nextTask,null);
+ const denied=await operators(limited,small);
+ assert.equal(denied.state,'budget_stop');assert.equal(denied.receipts.length,0);
+ const mixed={parts:[one.parts[0],...small.parts]};
+ const enough=open({limits:{stopAfterTokens:500}});
+ const chosen=advise(enough,mixed);
+ assert.equal(chosen.paused,1);assert.equal(chosen.admission.nextTask,2);
+ assert.deepEqual((await operators(enough,mixed)).completed,[2]);
+ const reversed={parts:[{...data.parts[0],after:[2]},data.parts[0]]};
+ const single=open({limits:{maxCalls:1}});
+ const rev=advise(single,reversed);
+ assert.equal(rev.paused,1);assert.equal(rev.admission.nextTask,2);
+ assert.deepEqual((await operators(single,reversed)).completed,[2]);
+ const exact=open({limits:{stopAfterTokens:1000}});
+ const pair={parts:[...small.parts,...small.parts]};
+ assert.equal(advise(exact,pair).paused,0);
+ assert.equal(advise(open({limits:{stopAfterTokens:999}}),pair).paused,1);
+ assert.throws(()=>open({limits:{apiCent:10}}));
+ const old=process.env.DEEPSEEK_API_KEY,profile=path.join(dir,'admission.json');
+ try{
+  process.env.DEEPSEEK_API_KEY='fixture-only';
+  const cfg=R.profile(R.init()),t=scan();
+  t.ds={state:'ok',models:['deepseek-flash'],cents:100};
+  // Isolate the admission boundary from low-balance and one-minute expiry preferences.
+  cfg.rules={apiGuard:0,expiry:0};
+  cfg.pools.ds.pricing={hit:0.1,miss:1,output:3};
+  cfg.pools.agy.enabled=false;
+  for(const [cash,allowCodex] of [[1,false],[1,true],[2,true]]){
+   cfg.pools.codex.enabled=allowCodex;
+   fs.writeFileSync(profile,JSON.stringify(cfg));
+   const runner=open({profile,limits:{apiCents:cash},scan:async()=>t});
+   const plan=advise(runner,small,t,profile),job=await operators(runner,small);
+   const pick=cash===2?'ds':allowCodex?'codex':'stop';
+   assert.equal(plan.items[0].routing.pool,pick);
+   assert.equal(job.receipts[0]?.pool??'stop',pick);
+   assert.equal(plan.admission.reservedApiCents,pick==='ds'?2:0);
+   if(pick==='ds')assert.equal(plan.apiCents,1);
+   if(pick==='stop')assert.match(plan.items[0].reason,/API/);
+  }
+  cfg.pools.codex.enabled=false;cfg.pools.ds.cash=2;
+  fs.writeFileSync(profile,JSON.stringify(cfg));
+  const two=open({profile,limits:{apiCents:10},scan:async()=>t});
+  const planned=advise(two,pair,t,profile);assert.equal(planned.paused,1);
+  const done=await operators(two,pair);
+  assert.equal(done.receipts.length,1);assert.equal(done.estimatedCents,1);
+  // Recompute the hold with the actual dependency, releasing the first task's unused reserve.
+  cfg.pools.ds.cash=3;fs.writeFileSync(profile,JSON.stringify(cfg));
+  const withDeps={parts:[small.parts[0],{...small.parts[0],after:[1]}]};
+  const compact=open({profile,limits:{apiCents:10},scan:async()=>t});
+  assert.equal(advise(compact,withDeps,t,profile).paused,1);
+  assert.equal((await operators(compact,withDeps)).state,'completed');
+  const large=open({profile,limits:{apiCents:10},scan:async()=>t,work:async()=>({...success,content:'//'+ 'x'.repeat(12000)})});
+  const rechecked=await operators(large,withDeps);
+  assert.deepEqual(rechecked.completed,[1]);assert.equal(rechecked.receipts.length,1);
+  assert.equal(rechecked.state,'budget_stop');
+  cfg.pools.ds.pricing={hit:0,miss:0.00001,output:0.00001};
+  fs.writeFileSync(profile,JSON.stringify(cfg));
+  assert.equal(advise(two,small,t,profile).paused,1);
+ }finally{if(old===undefined)delete process.env.DEEPSEEK_API_KEY;else process.env.DEEPSEEK_API_KEY=old}
+}
 async function main(){
+ await admission();
  await retries();await accounting();await interrupted();
  const stdout=JSON.stringify({content:'ok'});
  assert.equal(W.decode('agy',JSON.stringify({event:'result',result:{status:'SUCCESS',num_turns:1,structured_output:{content:'ok'},usage:{input_tokens:4,output_tokens:3}}})).usage.total,7);

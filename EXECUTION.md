@@ -24,6 +24,12 @@ node approve.cjs (Resolve-Path ../RouteLab-output).Path <planId> --confirm-once
 4. 让宿主调用 `routelab_execute`，只提供 planId。空的授权标记有效期 5 分钟，首次启动时消耗。过期后可重新核对并运行同一批准命令。只续期未启动计划下的原始普通空文件，遇到链接或异常内容会拒绝。计划目录一经建立即拒绝重复启动。启动前状态为 awaiting_confirmation 时没有调用执行器。用 `routelab_progress` 查询同一个 planId，可加 `waitSeconds` 等待 0 到 15 秒。用 `routelab_cancel` 中止后续派单。已发出的请求可能计费，远端不保证中断。保持 MCP 进程运行，关闭后不会自动恢复。
 5. 在输出目录中的 planId 子目录检查文件。completed 仅表示所有目标已写入。JS 只做语法解析，JSON 做结构解析，HTML 只检查基本标记。请先审查代码再另行运行。执行器不执行产出的代码或安装依赖。回执包含内容摘要、观测窗口和用量，保存在进程内。宿主的对话持久化由宿主控制。
 
+## 读懂受控分工预览
+
+启用执行器时，`admission.calls` 和 `admission.tokens` 表示预算上限，`admission.nextTask` 给出当前预计可先执行的任务编号，无可用任务时为 `null`。仍需独立确认。候选池见 `candidates`，任务实际建议看 `items[].assigned` 和 `reason`。
+
+`apiCents` 为预计费用，`admission.reservedApiCents` 为本批 API 预留，两者单位均为人民币分。预留会考虑输入和输出上限。预览时尚未生成的依赖产物按空内容处理，执行中收到上游回执后再计算。预留可能释放，后续任务也可能因输入变长而暂停或改派。预留只约束当前计划，多个进程之间没有共享账本。
+
 ## 核对一次改派
 
 执行前检查 `candidates`、`targets` 和 `limits`。预览与派单共用可执行池筛选，实际工作前会重新读取资源。执行后比较 `decisions` 中同一任务的前后分配。完成的任务不再参与后续分配。
