@@ -19,7 +19,7 @@ const typed=value=>({structuredContent:value,content:[{type:'text',text:JSON.str
 const actions=['execute','progress','cancel'].map((action,i)=>({
  name:'routelab_'+action,description:[
  '仅在用户要求实际执行且已在宿主之外对指定 planId 授权后调用。未授权时请展示计划与 planId 等待人工确认。每次只启动一个项目。结果须再查进度。',
- '查看任务产物和实际 Token、额度前后读数、未完成任务的改派。可等待最多 15 秒。',
+ '查看任务产物和实际 Token、额度前后读数、未完成任务的改派，以及待使用者决定的边界/耗尽提示（decision/exhausted/rechargeReminder）。可等待最多 15 秒。',
  '取消当前执行并停止后续派单，已发出的调用可能已计费。'][i],
  inputSchema:object({planId:string(36,36),...(i===1?{waitSeconds:{type:'integer',minimum:0,maximum:15}}:{})},['planId']),
  annotations:{readOnlyHint:i===1,destructiveHint:false,openWorldHint:i===0},_meta:{'alma/outputSafetyMode':'exact'}
@@ -80,7 +80,7 @@ function session(opts={}){
   if(name==='routelab_status'){
    if(!fields(args??{},['refresh'])||(args?.refresh!==undefined&&typeof args.refresh!=='boolean'))throw Error('只能设置 refresh 布尔值。');
    const {s}=B.resources(current);
-   return typed({...telemetry,notes:s.resourceNotes,...(opts.runner?{shared:opts.runner.budget()}:{})});
+   return typed({...telemetry,notes:s.resourceNotes,...(opts.runner?{shared:opts.runner.budget(telemetry)}:{})});
   }
   const loaded=B.resources(current),labels=R.roleNames(loaded.s);
   const roleIds=loaded.s.roleIds||R.defaultRoles;
@@ -138,7 +138,7 @@ function session(opts={}){
    initialized=true;
    return result(id,{protocolVersion:versions.includes(params.protocolVersion)?params.protocolVersion:versions[0],
     capabilities:{tools:{},resources:{},prompts:{}},serverInfo:{name:'routelab',version},
-    instructions:noFallback+(opts.runner?'先 plan 拆分。每项明确文件 format。实际执行须用户要求及本机确认。用 progress 确认结果。':'用户要求分工时，由你分析难度并调用 routelab_plan。资源变化用 routelab_replan。只返回计划，禁止声称已调用或完成任务。')});
+    instructions:noFallback+(opts.runner?'先 plan 拆分。每项明确文件 format。实际执行须用户要求及本机确认。若返回 decision（如逼近红线、预估在摇摆区间、会员用完需切本地账本、钱包低余额）必须按 prompt 原样向使用者请示，不得代替确认；若返回 rechargeReminder、notices 或 exhausted 必须明确转告使用者。用 progress 确认结果。':'用户要求分工时，由你分析难度并调用 routelab_plan。资源变化用 routelab_replan。只返回计划，禁止声称已调用或完成任务。')});
   }
   if(!initialized)return error(id,-32002,'Initialize first');
   const uri='routelab://rules';

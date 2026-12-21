@@ -6,6 +6,8 @@ const {randomUUID,createHash}=require('node:crypto');
 const {rootOf}=require('./approve.cjs');
 const A=require('./adapters.cjs');
 const PERIOD=300*60000, units=['calls','tokens','apiCents'];
+const LEVELS=['easy','normal','hard'];
+const OVERRIDES=['borderline','exhaustion'];
 const validPool=pool=>A.has(pool)||A.validSlug(pool);
 const validId=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}:[1-6]:[12]$/;
 const hash=raw=>createHash('sha256').update(raw).digest('hex');
@@ -15,6 +17,8 @@ const integer=(n,max=1e12)=>Number.isSafeInteger(n)&&n>=0&&n<=max;
 const corrupt=()=>{throw Error('共享账本异常，已停止派单。请保留原目录并核对记录。')};
 const keys=(obj,list)=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&
  Object.keys(obj).length===list.length&&list.every(k=>Object.hasOwn(obj,k));
+const allowedKeys=(obj,req,opt=[])=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&
+ req.every(k=>Object.hasOwn(obj,k))&&Object.keys(obj).every(k=>req.includes(k)||opt.includes(k));
 function home(){
  // Continue using a pre-beta Windows journal without creating one on an arbitrary drive.
  const legacy='D:\\App-Data\\RouteLab';
@@ -43,27 +47,131 @@ function caps(env=process.env){
  return {calls:Number(env.ROUTELAB_SHARED_CALLS??4),tokens:Number(env.ROUTELAB_SHARED_TOKENS??80000),
   apiCents:Number(env.ROUTELAB_SHARED_API_CENTS??0)};
 }
+function poolCap(id,baseLimits,env=process.env){
+ const slug=id.toUpperCase().replace(/[^A-Z0-9]/g,'_');
+ const rawCalls=env['ROUTELAB_'+slug+'_CALLS']??env.ROUTELAB_POOL_CALLS;
+ const parsedCalls=rawCalls!==undefined?Number(rawCalls):baseLimits.calls;
+ const calls=Number.isSafeInteger(parsedCalls)&&parsedCalls>=1&&parsedCalls<=10000?parsedCalls:baseLimits.calls;
+ const rawTok=env['ROUTELAB_'+slug+'_TOKENS']??env.ROUTELAB_POOL_TOKENS??env.ROUTELAB_AGENT_WINDOW_TOKENS;
+ const parsedTok=rawTok!==undefined?Number(rawTok):baseLimits.tokens;
+ const tokens=Number.isSafeInteger(parsedTok)&&parsedTok>=1&&parsedTok<=1e9?parsedTok:baseLimits.tokens;
+ return {calls,tokens,apiCents:id==='ds'?baseLimits.apiCents:0};
+}
 function validCaps(x){
  return keys(x,units)&&integer(x.calls,10000)&&integer(x.tokens,1e9)&&integer(x.apiCents,1e7);
 }
 function live(pid){
  try{process.kill(pid,0);return true}catch(e){return e.code!=='ESRCH'}
 }
+function inferLevel(r){
+ if(r.level&&LEVELS.includes(r.level))return r.level;
+ const e=r.estimate??r.tokens;
+ return e<=3500?'easy':e<=20000?'normal':'hard';
+}
+function quantile(sorted,q){
+ if(!sorted.length)return 0;
+ if(sorted.length===1)return sorted[0];
+ const idx=(sorted.length-1)*q,lo=Math.floor(idx),hi=Math.ceil(idx);
+ return Math.round(sorted[lo]+(sorted[hi]-sorted[lo])*(idx-lo));
+}
+function buildMemory(records){
+ const buckets=new Map();
+ const settled=[...records.values()].filter(r=>r.state==='confirmed'&&r.tokens>0)
+  .sort((a,b)=>(a.settledAt??a.at)-(b.settledAt??b.at));
+ for(const r of settled){
+  const key=r.pool+':'+inferLevel(r);
+  let list=buckets.get(key);
+  if(!list)buckets.set(key,list=[]);
+  list.push(r.tokens);
+ }
+ const out={};
+ for(const [key,allVals] of buckets){
+  const vals=allVals.slice(-20),n=vals.length;
+  let wSum=0,meanSum=0;
+  for(let i=0;i<n;i++){
+   const w=Math.pow(0.85,n-1-i);
+   wSum+=w;meanSum+=w*vals[i];
+  }
+  const weightedMean=Math.round(meanSum/wSum);
+  let varSum=0;
+  for(let i=0;i<n;i++){
+   const w=Math.pow(0.85,n-1-i),diff=vals[i]-weightedMean;
+   varSum+=w*diff*diff;
+  }
+  const weightedStd=Math.round(Math.sqrt(varSum/wSum));
+  const sorted=vals.slice().sort((a,b)=>a-b);
+  out[key]={
+   samples:n,last:vals[n-1],min:sorted[0],max:sorted[n-1],
+   weightedMean,weightedStd,
+   p25:quantile(sorted,0.25),p50:quantile(sorted,0.5),p85:quantile(sorted,0.85)
+  };
+ }
+ return out;
+}
+function estimateBand(memory,pool,level,staticPrior,floor=0){
+ const prior=Math.max(500,Math.round(staticPrior||500));
+ const stat=memory?.[pool+':'+level];
+ if(!stat||!stat.samples){
+  const base=Math.max(prior,floor);
+  return {
+   low:Math.max(500,Math.round(base*0.65)),
+   expected:base,
+   high:Math.round(base*1.4),
+   samples:0,source:floor>prior?'floor':'prior'
+  };
+ }
+ if(stat.samples<3){
+  const alpha=stat.samples/(stat.samples+2);
+  const blended=Math.max(500,Math.round((1-alpha)*prior+alpha*stat.weightedMean));
+  const expected=Math.max(blended,floor);
+  const spread=Math.max(Math.round(expected*0.25),Math.round(1.25*stat.weightedStd),Math.round(Math.abs(stat.max-expected)*0.7));
+  return {
+   low:Math.max(500,Math.min(expected,Math.round(expected-spread*0.55))),
+   expected,
+   high:Math.max(expected,Math.round(expected+spread*0.8)),
+   samples:stat.samples,source:floor>blended?'floor':'blended'
+  };
+ }
+ const expected=Math.max(500,Math.round(0.6*stat.weightedMean+0.4*stat.p50));
+ const margin=Math.max(Math.round(expected*0.2),Math.round(1.3*stat.weightedStd),Math.max(0,stat.p85-expected));
+ const low=Math.max(500,Math.min(expected,Math.round(Math.min(stat.p25,expected-margin*0.6))));
+ const high=Math.max(expected,Math.round(Math.max(stat.p85,expected+margin)));
+ return {low,expected,high,samples:stat.samples,source:'memory'};
+}
+function parseReset(value){
+ if(typeof value==='number'&&Number.isFinite(value)&&value>0)return value;
+ if(typeof value==='string'){const ts=Date.parse(value);if(Number.isFinite(ts)&&ts>0)return ts}
+ return null;
+}
 function apply(s,e){
  if(!keys(e,['seq','prev','at','type','id','data'])||e.seq!==s.seq+1||e.prev!==s.prev||
    !integer(e.at,1e15)||e.at<s.at||typeof e.id!=='string'||!validId.test(e.id))corrupt();
  const {data:d,type,id,at}=e,r=s.records.get(id);
  if(type==='reserve'){
-  // Original v1 events had no separate estimate. The reserve was the estimate.
+  // v1: base fields; v2: +estimate; v3: +optional level, override, windowUntil.
   const fields=['pool','tokens','apiCents','pid','limits'];
-  if(r||!(keys(d,fields)||keys(d,[...fields,'estimate'])&&integer(d.estimate,d.tokens)&&d.estimate>0)||!validPool(d.pool)||
+  const opt=['estimate','level','override','windowUntil'];
+  if(r||!allowedKeys(d,fields,opt)||!validPool(d.pool)||
    !integer(d.tokens)||!d.tokens||!integer(d.apiCents)||d.pool!=='ds'&&d.apiCents||
    !integer(d.pid,4294967295)||!d.pid||!validCaps(d.limits))corrupt();
+  if(d.estimate!==undefined&&(!integer(d.estimate)||!d.estimate))corrupt();
+  if(d.level!==undefined&&!LEVELS.includes(d.level))corrupt();
+  if(d.override!==undefined&&!OVERRIDES.includes(d.override))corrupt();
+  if(d.windowUntil!==undefined&&(!integer(d.windowUntil,1e15)||!d.windowUntil))corrupt();
   if(!s.limits||at>=s.until){s.limits=d.limits;s.from=at;s.until=at+PERIOD}
+  let pw=s.poolWindows.get(d.pool);
+  if(!pw||at>=pw.until){
+   pw={limits:d.limits,from:at,until:d.windowUntil&&d.windowUntil>at?d.windowUntil:at+PERIOD};
+   s.poolWindows.set(d.pool,pw);
+  }
   s.records.set(id,{id,...d,estimate:d.estimate??d.tokens,state:'reserved',at});
  }else{
   if(!r||terminal(r))corrupt();
   if(type==='confirmed'&&at>=s.until){s.from=at;s.until=at+PERIOD}
+  if(type==='confirmed'){
+   const pw=s.poolWindows.get(r.pool);
+   if(pw&&at>=pw.until){pw.from=at;pw.until=at+PERIOD}
+  }
   if(type==='submit'&&r.state==='reserved'&&d===null)r.state='submitted';
   else if(type==='unknown'&&r.state==='submitted'&&d===null)r.state='unknown';
   else if(['confirmed','not_submitted'].includes(type)&&keys(d,['tokens','apiCents','manual'])&&
@@ -75,7 +183,7 @@ function apply(s,e){
  }
  s.seq=e.seq;s.at=e.at;s.prev=hash(JSON.stringify(e));
 }
-function summary(s,limits,now){
+function summary(s,limits,now,{resets={},poolIsolated=false,env=process.env}={}){
  if(now<s.at)throw Error('本机时间回退，请核对时间后重试。');
  const active=s.limits&&now<s.until;
  const known=new Set([...A.ids(),...[...s.records.values()].map(r=>r.pool)]);
@@ -84,26 +192,60 @@ function summary(s,limits,now){
  const heldByPool=Object.fromEntries([...known].map(pool=>[pool,zero()]));
  const cap=zero(),spent=zero(),held=zero(),remaining=zero(),pending=[],blocked=new Set(),inFlight=new Set();
  for(const k of units)cap[k]=active?Math.min(limits[k],s.limits[k]):limits[k];
+ const memory=buildMemory(s.records);
+ // Per-pool independent windows aligned to official 5h resets when provided.
+ const poolState={};
+ for(const pool of known){
+  const pBase=poolCap(pool,limits,env);
+  const officialUntil=parseReset(resets?.[pool]);
+  const pw=s.poolWindows.get(pool);
+  let from=0,until=null,resetSource='idle',pActive=false;
+  if(officialUntil&&officialUntil>now){
+   until=officialUntil;from=officialUntil-PERIOD;resetSource='official';pActive=true;
+  }else if(pw&&now<pw.until){
+   from=pw.from;until=pw.until;resetSource='local';pActive=true;
+  }else if(pw){
+   from=pw.until;
+  }
+  const pCap={
+   calls:pActive&&resetSource==='local'&&pw?.limits?Math.min(pBase.calls,poolCap(pool,pw.limits,env).calls):pBase.calls,
+   tokens:pActive&&resetSource==='local'&&pw?.limits?Math.min(pBase.tokens,poolCap(pool,pw.limits,env).tokens):pBase.tokens,
+   apiCents:pool==='ds'?cap.apiCents:0
+  };
+  poolState[pool]={limits:pCap,spent:zero(),held:zero(),remaining:zero(),from,until:until?new Date(until).toISOString():null,resetSource,active:pActive,overrun:[]};
+ }
  for(const r of s.records.values()){
   if(r.state==='not_submitted')continue;
   const paid=r.state==='confirmed';
-  if(paid&&r.settledAt<(active?s.from:s.until))continue;
-  const amounts=paid?spent:held;
-  amounts.calls++;amounts.tokens+=r.tokens;amounts.apiCents+=r.apiCents;
-  if(paid){
-   const p=byPool[r.pool]??=zero();p.calls++;p.tokens+=r.tokens;p.apiCents+=r.apiCents;
-   const bucket=floors[r.pool]??={};
-   if(r.tokens>r.estimate)bucket[r.estimate]=Math.max(bucket[r.estimate]||0,r.tokens);
-  }
+  const ps=poolState[r.pool];
   if(!paid){
+   held.calls++;held.tokens+=r.tokens;held.apiCents+=r.apiCents;
    const h=heldByPool[r.pool]??=zero();h.calls++;h.tokens+=r.tokens;h.apiCents+=r.apiCents;
+   if(ps){ps.held.calls++;ps.held.tokens+=r.tokens;ps.held.apiCents+=r.apiCents}
    const state=r.state==='submitted'&&!live(r.pid)?'unknown':r.state;
    pending.push({id:r.id,pool:r.pool,state,tokens:r.tokens,apiCents:r.apiCents});
    (state==='unknown'?blocked:inFlight).add(r.pool);
+   continue;
   }
+  if(ps&&ps.active&&r.settledAt>=ps.from){
+   ps.spent.calls++;ps.spent.tokens+=r.tokens;ps.spent.apiCents+=r.apiCents;
+  }
+  if(r.settledAt<(active?s.from:s.until))continue;
+  spent.calls++;spent.tokens+=r.tokens;spent.apiCents+=r.apiCents;
+  const p=byPool[r.pool]??=zero();p.calls++;p.tokens+=r.tokens;p.apiCents+=r.apiCents;
+  const bucket=floors[r.pool]??={};
+  if(r.tokens>r.estimate)bucket[r.estimate]=Math.max(bucket[r.estimate]||0,r.tokens);
  }
  for(const k of units)remaining[k]=Math.max(0,cap[k]-held[k]-spent[k]);
- return {revision:s.seq,limits:cap,spent,held,remaining,byPool,heldByPool,floors,until:active?new Date(s.until).toISOString():null,
+ const pools={};
+ for(const [pool,ps] of Object.entries(poolState)){
+  for(const k of units)ps.remaining[k]=Math.max(0,ps.limits[k]-ps.held[k]-ps.spent[k]);
+  ps.overrun=units.filter(k=>ps.held[k]+ps.spent[k]>ps.limits[k]);
+  pools[pool]={limits:ps.limits,spent:ps.spent,held:ps.held,remaining:ps.remaining,
+   until:ps.until,resetSource:ps.resetSource,overrun:ps.overrun};
+ }
+ return {revision:s.seq,limits:cap,spent,held,remaining,byPool,heldByPool,pools,poolIsolated,memory,floors,
+  until:active?new Date(s.until).toISOString():null,
   pending,blocked:[...blocked],inFlight:[...inFlight],overrun:units.filter(k=>held[k]+spent[k]>cap[k])};
 }
 // Unforgeable within the normal adapter API. This is not OS isolation from a
@@ -115,13 +257,16 @@ function consume(grant,{id,model,effort,task}){
  grants.delete(grant);
  return g.id===id&&g.model===model&&g.effort===effort&&g.task===task;
 }
-function openLedger({dir=path.join(home(),'ledger'),limits=caps(),clock=Date.now}={}){
- if(!validCaps(limits))throw Error('无效共享上限。');
- limits={...limits};
+function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIsolated,env=process.env}={}){
+ const explicitGlobal=limits!==undefined||env.ROUTELAB_SHARED_CALLS!==undefined||env.ROUTELAB_SHARED_TOKENS!==undefined;
+ const resolvedLimits=limits??caps(env);
+ const isolated=poolIsolated??!explicitGlobal;
+ if(!validCaps(resolvedLimits))throw Error('无效共享上限。');
+ const baseLimits={...resolvedLimits};
  let highest=0;
  const name=i=>String(i).padStart(9,'0');
  function read(){
-  const s={seq:0,at:0,prev:'start',records:new Map(),until:0};
+  const s={seq:0,at:0,prev:'start',records:new Map(),poolWindows:new Map(),until:0};
   const root=ensure(dir,false);
   if(root){
    const list=fs.readdirSync(root);
@@ -142,10 +287,10 @@ function openLedger({dir=path.join(home(),'ledger'),limits=caps(),clock=Date.now
   highest=s.seq;
   return s;
  }
- function change(make){
+ function change(make,opts){
   const root=ensure(dir,true);
   for(let tries=0;tries<96;tries++){
-   const s=read(),at=clock(),v=summary(s,limits,at);
+   const s=read(),at=clock(),v=summary(s,baseLimits,at,{resets:opts?.resets,poolIsolated:isolated,env});
    const op=make(s,v);
    if(!op.event)return op.result;
    const event={seq:s.seq+1,prev:s.prev,at,...op.event};
@@ -167,15 +312,29 @@ function openLedger({dir=path.join(home(),'ledger'),limits=caps(),clock=Date.now
   }
   throw Error('共享账本繁忙，未获准发送。');
  }
- function view(){return summary(read(),limits,clock())}
- function reserve({id,pool,tokens,estimate=tokens,apiCents=0,revision}){
+ function view(opts){return summary(read(),baseLimits,clock(),{resets:opts?.resets,poolIsolated:isolated,env})}
+ function reserve({id,pool,tokens,estimate=tokens,apiCents=0,revision,level,override,windowUntil,resets}){
   return change((s,v)=>{
    if(s.records.has(id))return {result:'duplicate'};
    if(revision!==undefined&&revision!==v.revision)return {result:'changed'};
-   if(tokens<(v.floors[pool]?.[estimate]??0)||v.blocked.includes(pool)||!v.remaining.calls||tokens>v.remaining.tokens||apiCents>v.remaining.apiCents||
-    pool==='ds'&&apiCents===0)return {result:'denied'};
-   return {event:{id,type:'reserve',data:{pool,tokens,estimate,apiCents,pid:process.pid,limits}},result:'reserved'};
-  });
+   if(v.blocked.includes(pool))return {result:'denied'};
+   if(pool==='ds'&&apiCents===0)return {result:'denied'};
+   if(apiCents>v.remaining.apiCents)return {result:'denied'};
+   const rem=isolated?v.pools[pool]?.remaining??v.remaining:v.remaining;
+   const memKey=pool+':'+(level||(estimate<=3500?'easy':estimate<=20000?'normal':'hard'));
+   const calibrated=(v.memory?.[memKey]?.samples??0)>=3;
+   const floor=calibrated?0:(v.floors[pool]?.[estimate]??0);
+   if(override!=='exhaustion'){
+    if(!rem.calls)return {result:'denied'};
+    if(override!=='borderline'&&(tokens<floor||tokens>rem.tokens))return {result:'denied'};
+   }
+   const data={pool,tokens,estimate,apiCents,pid:process.pid,limits:baseLimits};
+   if(level&&LEVELS.includes(level))data.level=level;
+   if(override&&OVERRIDES.includes(override))data.override=override;
+   const wTs=parseReset(windowUntil);
+   if(wTs)data.windowUntil=wTs;
+   return {event:{id,type:'reserve',data},result:'reserved'};
+  },{resets});
  }
  function submit(id,args){
   const token=Object.freeze({});
@@ -213,6 +372,6 @@ function openLedger({dir=path.join(home(),'ledger'),limits=caps(),clock=Date.now
   }
   return changed;
  }
- return {reserve,submit,settle,view,recover};
+ return {reserve,submit,settle,view,recover,poolIsolated:isolated};
 }
-module.exports={openLedger,consume,home,ensure,PERIOD};
+module.exports={openLedger,consume,home,ensure,PERIOD,estimateBand,poolCap};

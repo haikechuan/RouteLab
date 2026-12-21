@@ -42,19 +42,28 @@ function advise({parts,question=''},opts,loaded=resources(opts)){
  s.parts=parts;
  const prepared=opts?.runner?.prepare(s,{profileCents:loaded.profileCents});
  const p=R.plan(s);
+ const evalOut=opts?.runner?.evaluate?opts.runner.evaluate(s,p,prepared):null;
  const board=opts?.preview?.({...s,question},source,opts.planId);
+ const nextStep=!opts?.runner?'stop':question?'clarify':evalOut?.hardExhausted?'exhausted':
+  evalOut?.decision?'ask_user_confirmation':p.paused===p.rows.length?'refresh_or_stop':'await_confirmation';
+ const instruction=opts?.runner
+  ?(evalOut?.hardExhausted?evalOut.hardExhausted.message+' 请通知使用者充值或更换可用池，禁止绕过 RouteLab 执行。':
+    evalOut?.decision?evalOut.decision.prompt+' 等待使用者明确答复并在本机确认后执行，禁止自行代替确认。':
+    '仅通过 routelab_execute 派单。等待独立批准。不可用、出错或取消时停止，不得改用命令或 API 直调。')
+  :'当前仅规划。请停止并提示接入受控入口。禁止用终端、外部 Agent 或 API 代为派单。';
  return {
   ...(board?{board}:{}),
   ...(s.telemetry?{observedAt:s.telemetry.at,resources:s.resourceNotes}:{}),
-  execution:{mode:opts?.runner?'controlled':'plan_only',directAgentCalls:false,
-   next:!opts?.runner?'stop':question?'clarify':p.paused===p.rows.length?'refresh_or_stop':'await_confirmation',
-   instruction:opts?.runner?'仅通过 routelab_execute 派单。等待独立批准。不可用、出错或取消时停止，不得改用命令或 API 直调。':
-    '当前仅规划。请停止并提示接入受控入口。禁止用终端、外部 Agent 或 API 代为派单。'},
+  execution:{mode:opts?.runner?'controlled':'plan_only',directAgentCalls:false,next:nextStep,instruction},
+  ...(evalOut?.decision?{decision:evalOut.decision}:{}),
+  ...(evalOut?.hardExhausted?{exhausted:evalOut.hardExhausted}:{}),
+  ...(evalOut?.notices?.length?{notices:evalOut.notices}:{}),
+  ...(evalOut?.rechargeReminder?{rechargeReminder:true}:{}),
   source,simulation:true,executed:false,project:R.levels[p.project],question,
   candidates:R.all(s).filter(k=>s.pools[k].enabled).map(k=>R.name(s,k)),
   items:p.rows.map(t=>({task:t.index+1,role:R.roleNames(s)[t.role],routing:R.recommend(s,t,{automatic:!!opts?.runner}),level:R.levels[t.level],
    after:parts[t.index].after||[],initial:R.name(s,t.position),assigned:R.name(s,t.id),
-   tokens:t.n,...(opts?.runner?{reservedTokens:t.reservedTokens}:{}),estimated:true,reason:t.reason,review:t.review})),
+   tokens:t.n,...(opts?.runner?{reservedTokens:t.reservedTokens,...(t.estimateBand?{estimateBand:t.estimateBand}:{})}:{}),estimated:true,reason:t.reason,review:t.review})),
   ...(opts?.runner?{admission:{...s.executionBudget,shared:prepared.shared,
    nextTask:(p.rows.find(t=>t.id!=='stop'&&!parts[t.index].after?.length)?.index??-1)+1||null,
    reservedApiCents:p.rows.reduce((n,t)=>n+(t.id==='ds'?p.quotes[t.index].ds.hold:0),0)}}:{}),

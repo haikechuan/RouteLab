@@ -2,8 +2,9 @@
 const fs=require('node:fs'),http=require('node:http'),net=require('node:net'),path=require('node:path');
 const {randomUUID,randomBytes}=require('node:crypto');
 const {session,queue}=require('./mcp.cjs');
-const {executor,environment}=require('./execution.cjs');
+const {executor,environment,resetsOf}=require('./execution.cjs');
 const {openLedger,home,ensure}=require('./ledger.cjs');
+const {normalizeConsent,hasConsent}=require('./approve.cjs');
 const {address,frames}=require('./gateway.cjs');
 const R=require('./router.js'),T=require('./telemetry.cjs'),B=require('./bridge.cjs'),A=require('./adapters.cjs');
 const now=()=>Date.now();
@@ -45,9 +46,11 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
  function createPeer(source){
   let allowed=null;
   const runner=executor({dir,limits,profile,ledger,scan:collect.fresh,work,
-   authorize:id=>{
-    if(closed||allowed!==id)return false;
-    allowed=null;return true;
+   authorize:(id,meta)=>{
+    if(closed||!allowed||allowed.id!==id)return false;
+    if(Boolean(meta?.continue)!==Boolean(allowed.isContinue))return false;
+    const consent=allowed.consent;
+    allowed=null;return {ok:true,consent};
    }});
   const onPlan=(preview,data)=>{
    const id=preview.planId;
@@ -66,14 +69,36 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
      if(!answer?.result?.structuredContent)throw Error('原会话无法复算，请重新规划。');
      return answer.result.structuredContent;
     },
-    run:async()=>{
+    run:async(consentOptions)=>{
     if(closed||plans.get(id)?.preview!==preview)throw Error('计划已过期');
-    allowed=id;
+    const consent=normalizeConsent(consentOptions);
+    if(preview.execution.next==='ask_user_confirmation'&&preview.decision?.option&&!consent[preview.decision.option])
+     throw Error('请先确认是否放行本次边界/切换风险。');
+    allowed={id,consent,isContinue:false};
     try{
      const reply=dispatch(request('execute',{planId:id}));
      const job=reply?.result?.structuredContent;
      if(!job||job.state!=='running')throw Error('无法启动，请检查是否已有任务运行。');
      const item=plans.get(id);
+     item.job=job;runners.add(runner);
+     runner.wait().then(()=>{
+      item.job=runner.status(id);item.time=now();runners.delete(runner);
+     });
+     return job;
+    }finally{allowed=null}
+   },
+    decide:async(consentOptions)=>{
+    const item=plans.get(id);
+    if(closed||!item?.job||!['confirmation_required','budget_stop'].includes(item.job.state)||!item.job.decision)
+     throw Error('当前计划不在等待确认状态。');
+    const consent=normalizeConsent(consentOptions);
+    if(!hasConsent(consent)||(item.job.decision.option&&!consent[item.job.decision.option]))
+     throw Error('请明确勾选对应的放行确认选项。');
+    allowed={id,consent,isContinue:true};
+    try{
+     const reply=dispatch(request('execute',{planId:id}));
+     const job=reply?.result?.structuredContent;
+     if(!job||job.state!=='running')throw Error('无法继续执行，请检查状态。');
      item.job=job;runners.add(runner);
      runner.wait().then(()=>{
       item.job=runner.status(id);item.time=now();runners.delete(runner);
@@ -131,7 +156,7 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
     job:x.job?.state==='running'?x.runner.status(x.preview.planId):x.job
    }));
    const adapters=A.all().filter(a=>!a.legacy).map(({id,name,quotaMode,cli})=>({id,name,quotaMode,cli}));
-   return {dir,limits,formats:require('./execution.cjs').formats,budget:ledger.view(),latest,list,adapters,names:{...A.names(),stop:'暂停'},roles:R.roleNames(B.resources(profile?{profile}:{demo:true}).s)};
+   return {dir,limits,formats:require('./execution.cjs').formats,budget:ledger.view({resets:latest?resetsOf(latest):{}}),latest,list,adapters,names:{...A.names(),stop:'暂停'},roles:R.roleNames(B.resources(profile?{profile}:{demo:true}).s)};
   }
   if(action==='recover')return {recovered:ledger.recover()};
   if(action==='scan'){await collect(true);return latest}
@@ -153,8 +178,11 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
   if(action==='replan'&&!item.job)return item.replan();
   if(action==='dismiss'&&item.job?.state!=='running'){plans.delete(id);return {removed:true}}
   if(action==='cancel'&&item.job?.state==='running')return item.runner.cancel(id);
-  if(action==='confirm'&&!item.job&&item.preview.execution.next==='await_confirmation'&&body.consent===true){
-   return item.run();
+  if(action==='confirm'&&!item.job&&['await_confirmation','ask_user_confirmation'].includes(item.preview.execution.next)&&body.consent===true){
+   return item.run(body.consentOptions);
+  }
+  if(action==='decide'&&item.job&&['confirmation_required','budget_stop'].includes(item.job.state)&&item.job.decision&&body.consent===true){
+   return item.decide(body.consentOptions);
   }
   throw Error('状态不允许该操作。');
  }

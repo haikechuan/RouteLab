@@ -5,9 +5,10 @@ if(location.hash){sessionStorage.setItem('access',key);history.replaceState(null
 const defaultNames={codex:'Codex',agy:'Antigravity',dsh:'DeepSeek Harness',qoder:'Qoder CLI',opencode:'OpenCode',ds:'DeepSeek',stop:'暂停'};
 const nameOf=id=>(state?.names?.[id]||defaultNames[id]||id);
 const states={completed:'文件已生成',cancelled:'已取消',running:'执行中',timeout:'执行超时',paused:'暂停',
+ confirmation_required:'待使用者决定',exhausted:'额度/余额已耗尽',
  budget_stop:'达到预算上限',reconciliation_required:'等待核账',pool_busy:'订阅正在使用',shared_budget_stop:'共享预算不足',
  interrupted:'已中断',unknown:'待核对',confirmed:'已确认',not_submitted:'未提交',submitted:'已提交',reserved:'已预留',
- missing_usage:'缺少用量回执',provider_limit:'提供方限流',invalid_output:'产物格式异常'};
+ missing_usage:'缺少用量回执',provider_limit:'提供方限流',quota_exhausted:'额度/余额耗尽',invalid_output:'产物格式异常'};
 const provider={noKey:'未配置独立 API Key',blocked:'额度或账号受限',login:'需登录',missing:'未检测到',partial:'窗口不完整',timeout:'探测超时',network:'网络异常',invalid:'返回格式异常',unsupported:'暂不支持额度查询'};
 const num=n=>n==null?'未知':n.toLocaleString('zh-CN');
 const money=n=>n==null?'未知':'¥'+(n/100).toFixed(2);
@@ -49,21 +50,26 @@ function pools(){
   const node=el('article',undefined,'pool');
   const mark=state.budget.blocked.includes(id)?'待核对':state.budget.inFlight.includes(id)?'使用中':!p?'读取中':ok?(isLedger?'本地账本':'已读取'):'待核实';
   node.append(row(el('h3',nameOf(id)),el('span',mark,ok&&['已读取','本地账本'].includes(mark)?'pill':'pill warn')));
-  const usage=state.budget.byPool?.[id],held=state.budget.heldByPool?.[id];
-  const cap=state.budget.limits.tokens,used=(usage?.tokens||0)+(held?.tokens||0);
+  const pWin=state.budget.pools?.[id];
+  const usage=pWin?.spent||state.budget.byPool?.[id],held=pWin?.held||state.budget.heldByPool?.[id];
+  const cap=pWin?.limits?.tokens||state.budget.limits.tokens,used=(usage?.tokens||0)+(held?.tokens||0);
   const pct=Math.max(0,Math.floor((cap-used)/Math.max(1,cap)*100));
+  const dshWallet=id==='dsh'&&latest?.ds?.state==='ok'?latest.ds.cents:null;
   const value=!p?'等待探测':ok?(isLedger?pct+'%':isApi?money(p.cents):num(short?.remaining)+'%'):provider[p.state]||'用量未知';
   node.append(el('strong',value,ok?'':'unknown'));
-  node.append(el('small',isLedger?(ok?'本地窗口余量 · 已占 '+num(used)+' / '+num(cap)+' Token'+(p.version?' · '+p.version:''):'本地账本配额 · Coding Agent CLI'):
+  const winLabel=pWin?.until?(pWin.resetSource==='official'?'对齐官方 '+when(pWin.until)+' 重置':'独立窗口至 '+when(pWin.until)):'独立 5h 窗口待启动';
+  node.append(el('small',isLedger?(ok?'独立账本 · 已占 '+num(used)+' / '+num(cap)+' Token'+(dshWallet!=null?' · 钱包 '+money(dshWallet):' · 未接余额查询')+(p.version?' · '+p.version:''):'本地账本配额 · Coding Agent CLI'):
    isApi?'按量 API · 单计划上限 '+money(state.limits.apiCents):
    (ok?'五小时剩余 · 周余 '+num(week?.remaining)+'% · '+when(short?.reset)+' 重置':'五小时 / 每周窗口')));
-  if(usage?.calls)node.append(el('div','已结算 '+usage.calls+' 次 · '+num(usage.tokens)+' Token','hint'));
+  if(usage?.calls)node.append(el('div','本窗 '+usage.calls+' 次 · '+num(usage.tokens)+' Token · '+winLabel,'hint'));
+  const memEntries=Object.entries(state.budget.memory||{}).filter(([k])=>k.startsWith(id+':'));
+  if(memEntries.length)node.append(el('small','记忆校准：'+memEntries.map(([k,v])=>k.split(':')[1]+' 均值 '+num(v.weightedMean)+' ('+v.samples+'次)').join(' · ')));
   $('resources').append(node);
  }
 }
 function budget(){
  const {spent,held,limits,remaining,until,pending,overrun}=state.budget;
- $('window').textContent=until?'本地窗口至 '+when(until):'首次预留起计 5 小时 · 独立于订阅窗口';
+ $('window').textContent=state.budget.poolIsolated?'分池独立窗口 · 订阅对齐官方重置，本地账本各计 5 小时':(until?'本地窗口至 '+when(until):'首次预留起计 5 小时 · 独立于订阅窗口');
  $('counters').replaceChildren();
  for(const [k,label,fmt] of [['calls','调用次数',num],['tokens','Token',num],['apiCents','API 费用',money]]){
   const n=el('div'),p=el('progress');p.max=Math.max(1,limits[k]);p.value=remaining[k];
@@ -105,13 +111,14 @@ function tasks(){
    after:list?list.split(/[,，、\s]+/).map(Number):[],privacy:n.querySelector('input[type=checkbox]').checked?'local_only':'any'};
  });
 }
-function approval(x){
- selected=x;
+function approval(x,consentOptions){
+ selected=x;selected.pendingConsent=consentOptions||null;
  const {preview:p,tasks}=x;
  $('scope').replaceChildren(el('b',(x.source==='local'?'本机计划':'外部宿主提交')+' · '+p.planId));
+ if(p.decision)$('scope').append(el('p',p.decision.prompt,'message'));
  for(const t of p.items)$('scope').append(el('p',t.task+'. '+tasks[t.task-1].text+' → '+(p.manifest?.[t.task-1]||[p.targets[t.task-1]]).join('、')+' · '+t.assigned));
  $('scope').append(el('p','批准范围为当前可用执行器（'+(p.candidates?.length?p.candidates.join('、'):'Codex、Antigravity、DeepSeek Harness')+'）。最多 '+p.limits.maxCalls+' 次，每次 '+p.limits.timeoutSeconds+' 秒，API 上限 '+money(p.limits.apiCents)+'。'));
- $('scope').append(el('small','单计划 Token 上限 '+num(p.limits.stopAfterTokens)+' · 切换阈值 '+num(p.limits.switchAfterTokens)+' · 共享可用 '+num(state.budget.remaining.tokens)));
+ $('scope').append(el('small','单计划 Token 上限 '+num(p.limits.stopAfterTokens)+' · 切换阈值 '+num(p.limits.switchAfterTokens)+' · '+(state.budget.poolIsolated?'分池独立配额':'共享可用 '+num(state.budget.remaining.tokens))));
  $('review').showModal();
 }
 function queue(){
@@ -124,15 +131,21 @@ function queue(){
  }
  for(const x of list){
   const {preview:p,job:j,nonce}=x,params={id:p.planId,nonce};
-  const title=j?states[j.state]||j.state:p.question?'待澄清':p.admission.nextTask?'待本人确认':'当前不可执行';
+  const title=j?states[j.state]||j.state:p.question?'待澄清':p.exhausted?'已耗尽':p.decision?'待使用者决定':p.admission.nextTask?'待本人确认':'当前不可执行';
   const n=el('article',undefined,'plan');
   n.append(row(el('b',(x.source==='local'?'本机':'外部宿主')+' · '+when(x.created)),el('span',title,'pill')),
    el('small',p.planId),el('small','预估 '+num(p.items.reduce((a,t)=>a+t.tokens,0))+' Token · API 预留预测 '+money(p.admission.reservedApiCents)));
   if(p.question)n.append(el('p',p.question,'message'));
+  const activeDecision=j?.decision||(!j?p.decision:null);
+  if(activeDecision)n.append(el('p',activeDecision.prompt,'message'));
+  const activeExhausted=j?.exhausted||p.exhausted;
+  if(activeExhausted)n.append(el('p',activeExhausted.message,'message'));
+  for(const msg of (j?.notices?.length?j.notices:p.notices||[]))n.append(el('small',msg));
   for(const t of p.items){
    const info=x.tasks[t.task-1],d=el('div',undefined,'task');
+   const bandTxt=t.estimateBand?' · 区间 '+num(t.estimateBand.low)+'–'+num(t.estimateBand.high)+' ('+(t.estimateBand.samples?'记忆 '+t.estimateBand.samples+' 次':'先验')+')':'';
    d.append(el('p',t.task+'. '+info.text),
-    el('small',t.role+' · '+t.level+' · '+(p.manifest?.[t.task-1]||[p.targets[t.task-1]]).join('、')+(t.after.length?' · 依赖 '+t.after.join('、'):'')+(info.privacy==='local_only'?' · 仅限本地':'')),
+    el('small',t.role+' · '+t.level+' · '+(p.manifest?.[t.task-1]||[p.targets[t.task-1]]).join('、')+(t.after.length?' · 依赖 '+t.after.join('、'):'')+(info.privacy==='local_only'?' · 仅限本地':'')+bandTxt),
     el('b','计划选择 '+t.assigned+(t.routing.model?' / '+t.routing.model:'')+(t.routing.effort?' · '+t.routing.effort:'')),
     el('small',t.reason+(t.reservedTokens>t.tokens?' · 同类任务预留上调至 '+num(t.reservedTokens)+' Token':'')));
    for(const note of t.routing.notes||[])d.append(el('small',note));
@@ -153,6 +166,9 @@ function queue(){
   else line.append(btn('移除卡片',async()=>{await api('dismiss',params);await refresh()}));
   if(!j)line.append(btn('刷新并复算',async()=>{await api('replan',params);await refresh()}));
   if(!j&&p.execution.next==='await_confirmation')line.append(btn('核对并执行',()=>approval(x),'primary'));
+  if(!j&&p.execution.next==='ask_user_confirmation'&&p.decision)line.append(btn('确认并放行执行',()=>approval(x,{[p.decision.option]:true}),'primary'));
+  if(j&&['confirmation_required','budget_stop'].includes(j.state)&&j.decision)
+   line.append(btn('同意并继续执行',async()=>{await api('decide',{...params,consent:true,consentOptions:{[j.decision.option]:true}});await refresh()},'primary'));
   n.append(line);$('queue').append(n);
  }
 }
@@ -187,7 +203,7 @@ handle($('sample'),()=>{
 $('back').onclick=()=>$('review').close();
 handle($('send'),async()=>{
  $('review').close();
- await api('confirm',{id:selected.preview.planId,nonce:selected.nonce,consent:true});await refresh();
+ await api('confirm',{id:selected.preview.planId,nonce:selected.nonce,consent:true,...(selected.pendingConsent?{consentOptions:selected.pendingConsent}:{})});await refresh();
 });
 function lost(e){$('connection').textContent='未连接';note(e.message)}
 (async()=>{
