@@ -6,6 +6,50 @@ const agyData='Gemini Models\tWeekly Limit Remaining\t96%\t\nGemini Models\tFive
 const snapshot=()=>({at:new Date().toISOString(),codex:T.codexResult({rateLimits}),agy:T.parseAgy(agyData),
  ds:{state:'noKey',models:[]},alma:{models:['deepseek-flash'],usage:[{model:'deepseek-flash',tokens:47}]}});
 const use=(t,strict=false)=>{let s=R.init();R.applyPreset(s,'apiTiny');return T.apply(s,t,{profile:true,strict}).s};
+{
+ const now=Date.UTC(2030,6,12,10);
+ const five={window:'5h',remaining_fraction:0.29},week={window:'weekly',remainingFraction:0.8699};
+ const main={name:'Gemini Models',buckets:[five,week]};
+ const other={name:'Claude and GPT models',buckets:[{...five,remaining_fraction:0},{...week,remainingFraction:1}]};
+ const read=(groups,group='',extra={})=>T.parseAgyJson(JSON.stringify({groups,...extra}),group,now);
+ const live=agy=>use({...snapshot(),agy:{...agy,models:['gemini-fast','claude-pro']}},true);
+ const pair=read([other,main]);
+ assert.equal(pair.state,'ok');assert.equal(pair.selectedGroup,main.name);
+ assert.equal(pair.windows[0].reset,null);
+ const pools=live(pair).pools;
+ assert.equal(pools.agy.left,29);assert.equal(pools.agy.week,86);
+ assert.equal(pools.agyPartner.left,0);assert.equal(pools.agyPartner.week,100);
+ assert.deepEqual(pools.agy.models,['gemini-fast']);assert.deepEqual(pools.agyPartner.models,['claude-pro']);
+ assert.equal(read([main,other],['absent',other.name]).windows[0].remaining,0);
+ assert.equal(read([other]).selectedGroup,null);
+ assert.equal(read([main],'missing').state,'partial');
+ assert.equal(read([{...main,buckets:[five]},{...other,buckets:[week]}]).state,'partial');
+ assert.equal(read([main,{...main,name:'Gemini Other'}]).selectedGroup,main.name);
+ const dated=read([{...main,buckets:[{...five,resetTime:'2030-07-12T19:00:00+08:00'},
+  {...week,reset_time:'2030-07-13T10:00:00.123456789Z'}]}]);
+ assert.equal(dated.windows[0].reset,'2030-07-12T11:00:00.000Z');
+ assert.equal(dated.windows[1].reset,'2030-07-13T10:00:00.123Z');
+ for(const extra of [{tier:'Team'},{plan_type:'PAYG'},{response:'Workspace Team'}]){
+  const limited=live(read([main,other],'',extra));
+  assert.equal(limited.pools.agy.enabled,false);assert(!limited.pools.agyPartner);
+ }
+ const reject=agy=>{
+  assert.equal(agy.state,'invalid');assert.deepEqual(agy.groupWindows,[]);
+  const s=live(agy);assert.equal(s.pools.agy.enabled,false);assert(!s.pools.agyPartner);
+ };
+ for(const groups of [[],null,[null],[{...main,name:' '}],[{...main,name:'user@example.com'}],
+  [main,{...main,name:'gemini  models'}],[main,{...other,disabled:true}],[{...main,buckets:[]}],
+  [{...main,buckets:[five,five]}],[{...main,buckets:[five,week,week]}]])reject(read(groups));
+ for(const fields of [{remaining_count:32},{remainingFraction:0.5,remaining_fraction:0.6},{...five,isDisabled:true},
+  {...five,enabled:false},{...five,window:'monthly'},{...five,resetTime:'2030-07-12T12:00:00Z',reset_time:null},
+  ...[-0.1,1.01,29,null,'0.29',false].map(remaining_fraction=>({remaining_fraction})),
+  ...[0,null,'tomorrow','2030-02-30T10:00:00Z','2031-02-29T10:00:00Z','2030-07-12T09:00:00Z',
+   '2030-07-12T10:00:00Z','2030-07-12T12:00:00'].map(reset_time=>({...five,reset_time}))]){
+  reject(read([{...main,buckets:[{window:'5h',...fields},week]},other]));
+ }
+ reject(read([main],'',{enabled:false}));
+ reject(read([main],'',{command:{name:'usage',data:{groups:[other]}},status:'SUCCESS',numTurns:0}));
+}
 const t=snapshot();assert.equal(t.agy.windows.length,2);
 assert.equal(t.agy.windows[0].remaining,96);
 assert.equal(T.parseAgy(agyData,'Claude and GPT models').windows[0].remaining,0);
