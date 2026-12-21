@@ -1,7 +1,7 @@
 'use strict';
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),assert=require('node:assert/strict');
 const {randomUUID}=require('node:crypto'),{fork}=require('node:child_process'),{once}=require('node:events');
-const {openLedger,consume,PERIOD}=require('../ledger.cjs');
+const {openLedger,consume,PERIOD,home}=require('../ledger.cjs');
 const id=()=>randomUUID()+':1:1';
 const limits={calls:20,tokens:30000,apiCents:10};
 if(process.argv[2]==='race'){
@@ -17,7 +17,32 @@ if(process.argv[2]==='race'){
  });
  process.send('ready');
 }else main().catch(err=>{console.error(err);process.exitCode=1});
+function checkHome(){
+ const prior=process.env.ROUTELAB_HOME,legacy='D:\\App-Data\\RouteLab';
+ const standard=path.join(os.homedir(),'.routelab');
+ // Simulate an available D: drive without touching the user's real data.
+ let journal=false;
+ const probe=require('node:test').mock.method(fs,'existsSync',p=>
+  p==='D:\\'||(journal&&p===path.join(legacy,'ledger')));
+ try{
+  delete process.env.ROUTELAB_HOME;
+  assert.equal(home(),standard);
+  journal=true;
+  assert.equal(home(),process.platform==='win32'?legacy:standard);
+  const calls=probe.mock.callCount();
+  process.env.ROUTELAB_HOME=path.join(os.homedir(),'custom home');
+  assert.equal(home(),process.env.ROUTELAB_HOME);
+  assert.equal(probe.mock.callCount(),calls);
+  process.env.ROUTELAB_HOME='relative';
+  assert.throws(()=>home());
+ }finally{
+  probe.mock.restore();
+  if(prior===undefined)delete process.env.ROUTELAB_HOME;
+  else process.env.ROUTELAB_HOME=prior;
+ }
+}
 async function main(){
+ checkHome();
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'rl-race-'));
  const children=[];
  try{
