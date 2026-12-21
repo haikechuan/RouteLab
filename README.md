@@ -2,15 +2,26 @@
 
 RouteLab 把同一批子任务分配给 Codex、Antigravity 和 DeepSeek。当前会话模型负责拆解和判断难度，资源计算留在本地。默认仅规划。显式启用受控执行后，插件可以在独立目录生成文件，每步根据执行器回执和最新额度重新安排剩余工作。
 
-[运行版本](package.json) · [许可状态](LICENSE)　[版本变化与回档](CHANGELOG.md) · [下阶段清单](NEXT.md) · [测试数据和下一步](验证报告.md) · [基准原始数据](bench/results.json)
+**v0.7.0-beta.1 公测版** · [发布说明](RELEASE-v0.7.0-beta.1.md) · [运行版本](package.json) · [版本变化与回档](CHANGELOG.md) · [下阶段清单](NEXT.md) · [测试数据和下一步](验证报告.md) · [基准原始数据](bench/results.json)
+
+本仓库采用 [MITNC-1.0 (MIT + NO CLAUDE)](LICENSE) 源码可用协议。使用和再分发前请阅读完整条款，尤其是第 2 条的排除范围。协议原文来自 [the-shop/mitnc](https://github.com/the-shop/mitnc)。
 
 开发前和阶段切换时运行 `node checkpoint.cjs`，只读检查 Codex 的 5 小时窗口。剩余不超过 1% 时提示收尾。它不常驻、不自动提交，也不会替你调用模型。
 
-## 本机实验台 · 开发分支
+## 本机实验台
 
-Windows 双击 [启动RouteLab.cmd](启动RouteLab.cmd)，也可在终端运行 `node local-server.cjs`。只读探测后可加载 AA 示例、模拟分工或按本机资源规划。真实请求由操作人在独立页面核对后单独批准，关闭终端会停止服务。详见[共享预算与恢复](LEDGER.md)。
+下载并解压完整源码，使用 Node.js 24 或更新版本，无需安装依赖。Windows 双击 [启动RouteLab.cmd](启动RouteLab.cmd)，也可在项目根目录运行 `node local-server.cjs`，用本机浏览器打开终端显示的私有链接。只读探测后可加载 AA 示例、模拟分工或按本机资源规划。真实请求由操作人在独立页面核对后单独批准，关闭终端会停止服务。详见[共享预算与恢复](LEDGER.md)。
 
-推荐用 `node cli.cjs --config --gateway` 生成连接本机实验台的配置。不同宿主在相同数据目录下共用预算和统一派单入口。接入端没有通用命令工具。若要限制宿主自行发出的独立请求，还需在宿主侧限制终端、其他模型工具和网络权限。安装插件不会自动接管其他进程。
+推荐用 `node cli.cjs --config --gateway` 生成连接本机实验台的配置。不同宿主在相同数据目录下共用预算和统一派单入口。网关也支持 JSON 标准输入。接入步骤见[宿主契约](HARNESS.md)。
+
+新用户的账本和产物默认保存在个人目录下的 `.routelab`。Windows 若已有 `D:\App-Data\RouteLab\ledger`，会继续使用原数据目录。可在启动前将 `ROUTELAB_HOME` 设为本机绝对路径，实验台和各宿主须使用同一目录。详见[目录设置与升级](LEDGER.md)。
+
+### 公测已知限制
+
+1. **插件无法替代宿主自身的 Shell 权限隔离。** 宿主独立发出的命令、外部工具调用和网络请求可能绕过审批与记账。需要统一派单时，请在宿主侧限制这些权限。
+2. **首次调用的 Token 预估可能低于实际消耗。** 同一账本窗口内，同一资源池、原始估值相同的后续任务会按已确认的较高实耗抬高预留下限。已经发出的请求仍可能超出预留。
+
+### 其他入口
 
 | 我想做什么 | 入口 |
 | --- | --- |
@@ -27,7 +38,7 @@ Windows 双击 [启动RouteLab.cmd](启动RouteLab.cmd)，也可在终端运行 
 
 ## 受控执行
 
-默认服务没有执行工具。启用后，每个计划须由操作人在宿主外单独确认。模型只提交任务和内容类型，不能指定输出路径、网址、密钥、命令或额度。使用前请阅读[执行边界与验收步骤](EXECUTION.md)。
+直接运行 `node mcp.cjs` 时默认只提供规划、重算和状态查询。启用后，每个计划须由操作人在宿主外单独确认。模型只提交任务和内容类型，不能指定输出路径、网址、密钥、命令或额度。使用前请阅读[执行边界与验收步骤](EXECUTION.md)。
 
 v0.6.0 起，先看进度中的 `unaccountedCalls`。一次调用已提交但缺少有效用量时，调度器停止派单，保留此前文件和 `confirmedTokens`，将 `tokens` 标为 `null`。请先核对平台用量再决定是否新建计划。仅需查看效果时可运行 `node bench/contract.cjs`，它使用模拟回执。
 
@@ -94,7 +105,7 @@ node cli.cjs --desktop
 ```powershell
 node cli.cjs --config --demo
 node cli.cjs --config
-node cli.cjs --config --profile "D:\RouteLab\routelab.profile.json"
+node cli.cjs --config --profile "./routelab.profile.json"
 ```
 
 | 启动方式 | 资源来源 |
@@ -103,7 +114,7 @@ node cli.cjs --config --profile "D:\RouteLab\routelab.profile.json"
 | 不加参数或 `--live` | 启动即采集，按需刷新。无项目配置时不使用余额未知的 API |
 | `--live --profile 文件路径` | 实测窗口与用户偏好结合。同时指定 `--alma` 且 Alma 配有 DeepSeek 时，若未提供独立密钥，可用明确设置的项目预算试算，结果标示余额未知 |
 | `--verified-only` | 排除自定义模拟上限，只让已核实资源参与规划，可结合 `--profile` 使用 |
-| `--profile 文件路径` | 使用「导出插件配置」下载的 JSON。将命令示例路径改为实际绝对路径。每次规划或重算都会重新读取文件，错误时停止规划 |
+| `--profile 文件路径` | 使用「导出插件配置」下载的 JSON。将示例路径改为实际配置文件路径，CLI 生成配置时会转换为绝对路径。每次规划或重算都会重新读取文件，错误时停止规划 |
 
 离线演示和本机采集互斥。配置快照包含首选、能力分、估计用量参数和模拟余量，不包含项目正文、拆分内容或历史记录。页面改动后须把新快照保存到同一路径，插件才会读到新值。没有安装后台服务，也没有监控账号。自动识别只能覆盖当前进程 PATH 中的已知命令，部分图形应用需要手动添加。同一池内切换档位共用一份预算，身份未核实的自定义入口无法自动合并。
 
@@ -131,7 +142,7 @@ node cli.cjs --config --profile "D:\RouteLab\routelab.profile.json"
 
 ### 可选的本地分工快照
 
-在 MCP 启动参数的资源选项前加 `--board`，例如 `node mcp.cjs --board --live --profile "D:\RouteLab\Alma调度.profile.json"`。也可以用 `node cli.cjs --config --board --demo` 生成配置片段。启用后两项工具会额外更新项目目录内的 `Alma分工台.local.html`，沿用旧文件名，`--board` 本身不启用 Alma 探测。页面保留最近一份分工，重启可恢复这一份计划的编号。对话与页面使用同一个本地调度器。请勿将包含项目描述的本机快照公开。
+在 MCP 启动参数的资源选项前加 `--board`，例如 `node mcp.cjs --board --live --profile "./routelab.profile.json"`。也可以用 `node cli.cjs --config --board --demo` 生成配置片段。启用后两项工具会额外更新项目目录内的 `Alma分工台.local.html`，沿用旧文件名，`--board` 本身不启用 Alma 探测。页面保留最近一份分工，重启可恢复这一份计划的编号。对话与页面使用同一个本地调度器。请勿将包含项目描述的本机快照公开。
 
 - 快照用编号替代任务正文和分析理由，包含资源读数及澄清问题。不要公开此文件。再次生成时覆盖。重启只恢复本版格式的结构化分工，旧版快照可单独打开。
 - 未启用 `--board` 时保持原来的只读模式。启用此模式需要同时保留 `preview.cjs`、`build.cjs`、页面源文件与路由模块。使用 [Alma 的工具输出设置](https://alma.now/docs/settings/mcp)中定义的 `exact` 标记保留结构化回执。
