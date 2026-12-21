@@ -1,19 +1,22 @@
 'use strict';
 // Only fixed, read-only providers. Never run a user prompt or accept a path/URL from MCP.
-const os=require('node:os');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {executable,resolveCli,childEnv}=require('./probes.cjs');
 const {version}=require('./package.json');
 const {spawn,execFile}=require('node:child_process');
 const {createInterface}=require('node:readline');
 const R=require('./router.js');
+const A=require('./adapters.cjs');
 const validName=x=>typeof x==='string'&&x.length<=120&&/^[\p{L}\p{M}\p{N}_ .:/+@()&,–\[\]-]+$/u.test(x);
 const unique=xs=>[...new Set(xs.filter(validName))].slice(0,80);
 const pct=x=>Number.isFinite(x)&&x>=0&&x<=100;
 const count=x=>Number.isSafeInteger(x)&&x>=0?x:null;
 const now=()=>new Date().toISOString();
 function inventory(){
- const paths={},agents=[];
- for(const {name,cli} of [...Object.values(R.catalog),{name:'DeepSeek Harness',cli:'dsh'},{name:'Ollama',cli:'ollama'},{name:'LM Studio',cli:'lms'}]){
+ const paths={},agents=[],seen=new Set();
+ const list=[...A.all().filter(a=>a.cli).map(({name,cli})=>({name,cli})),{name:'Ollama',cli:'ollama'},{name:'LM Studio',cli:'lms'}];
+ for(const {name,cli} of list){
+  if(seen.has(cli))continue;seen.add(cli);
   if((paths[cli]=executable(cli)))agents.push(name);
  }
  return {paths,agents};
@@ -301,6 +304,47 @@ async function alma(signal){
   usage:(u.data?.byModel||[]).filter(t=>t?.providerId==='deepseek'&&validName(t.modelId)&&count(t.totalTokens)!==null)
   .map(t=>({model:t.modelId,tokens:t.totalTokens,cached:count(t.cachedTokens)}))};
 }
+function hasDshCredentials(env=process.env){
+ if(env.DEEPSEEK_API_KEY?.trim())return true;
+ const base=env.DSH_HOME||path.join(os.homedir(),'.dsh');
+ try{return fs.existsSync(path.join(base,'.credentials.yaml'))}catch{return false}
+}
+async function readDsh(file,runCli=run){
+ const adapter=A.get('dsh');
+ const info={state:'missing',models:[],quotaMode:'ledger',capabilities:{},source:'dsh CLI'};
+ if(!file||process.env.ROUTELAB_IN_PROBE)return {...info,state:file?'unknown':'missing'};
+ const [ver,rootHelp,headlessHelp]=await Promise.all([
+  runCli(file,['--version'],4000),
+  runCli(file,['--help'],4000),
+  runCli(file,['--profile','headless','--help'],6000)
+ ]);
+ info.version=ver.out.match(/\d+\.\d+\.\d+(?:-[\w.]+)?/)?.[0]||'未知';
+ const hText=(headlessHelp.help||headlessHelp.out||'')+'\n'+(rootHelp.help||rootHelp.out||'');
+ const caps=info.capabilities={
+  headless:/headless/i.test(hText),
+  json:/--json\b/.test(hText),
+  patch:/--patch\b/.test(hText),
+  model:true,
+  structured:/headless/i.test(hText)&&/--json\b/.test(hText)&&/--patch\b/.test(hText)
+ };
+ if(!caps.structured)return {...info,state:headlessHelp.error||rootHelp.error||'unsupported'};
+ info.models=[...adapter.models];
+ const authed=hasDshCredentials();
+ return {...info,state:authed?'ok':'login',account:authed?'configured':'login-required'};
+}
+async function readLedgerCli(adapter,file,runCli=run){
+ const info={state:'missing',models:[],quotaMode:'ledger',capabilities:{},source:adapter.cli+' CLI'};
+ if(!file||process.env.ROUTELAB_IN_PROBE)return {...info,state:file?'unknown':'missing'};
+ if(typeof adapter.probe==='function')return adapter.probe(file,runCli);
+ const [ver,help]=await Promise.all([runCli(file,['--version'],4000),runCli(file,['--help'],4000)]);
+ info.version=ver.out.match(/\d+\.\d+\.\d+(?:-[\w.]+)?/)?.[0]||'未知';
+ const text=help.help||help.out||'';
+ const structured=adapter.id==='qoder'?(/-p\b|--print\b/.test(text)&&/--output-format\b/.test(text)):
+  adapter.id==='opencode'?(/\brun\b/.test(text)):!help.error;
+ info.capabilities={model:true,structured};
+ if(!structured)return {...info,state:help.error||'unsupported'};
+ return {...info,state:'ok',models:[...adapter.models]};
+}
 async function scan(signal,{includeAlma=false}={}){
  signal?.throwIfAborted();
  const start=Date.now(),{paths,agents}=inventory();
@@ -308,16 +352,24 @@ async function scan(signal,{includeAlma=false}={}){
    signal?.throwIfAborted();
    const state=classify(e);warn(label,state);return {...fallback,state};
  });
- const [codex,agy,ds,host,ollama,lm]=await Promise.all([
-  safe('Codex',readCodex(paths.codex,signal),codexResult()),safe('agy',readAgy(paths.agy,(file,args,ms)=>run(file,args,ms,signal)),{models:[],windows:[],groups:[]}),
-  safe('DeepSeek',deepseek(signal),{models:[]}),includeAlma?safe('Alma',alma(signal),{online:false,models:[],usage:[]}):null,
+ const runner=(file,args,ms)=>run(file,args,ms,signal);
+ const ledgerAdapters=A.all().filter(a=>a.cli&&a.quotaMode==='ledger');
+ const [codex,agy,ds,host,ollama,lm,...ledgerResults]=await Promise.all([
+  safe('Codex',readCodex(paths.codex,signal),codexResult()),
+  safe('agy',readAgy(paths.agy,runner),{models:[],windows:[],groups:[]}),
+  safe('DeepSeek',deepseek(signal),{models:[]}),
+  includeAlma?safe('Alma',alma(signal),{online:false,models:[],usage:[]}):null,
   json('http://127.0.0.1:11434/api/tags',{},850,undefined,x=>Array.isArray(x?.models),signal),
-  json('http://127.0.0.1:1234/v1/models',{},850,undefined,x=>Array.isArray(x?.data),signal)]);
+  json('http://127.0.0.1:1234/v1/models',{},850,undefined,x=>Array.isArray(x?.data),signal),
+  ...ledgerAdapters.map(a=>safe(a.name,a.id==='dsh'?readDsh(paths[a.cli],runner):readLedgerCli(a,paths[a.cli],runner),
+   {models:[],quotaMode:'ledger',capabilities:{},source:a.cli+' CLI'}))
+ ]);
  signal?.throwIfAborted();
  const localModels={ollama:unique((ollama.data?.models||[]).map(t=>t?.name)),lms:unique((lm.data?.data||[]).map(t=>t?.id))};
  const local=unique([...localModels.ollama,...localModels.lms]);
  if(host?.online)agents.push('Alma');
- return {at:now(),elapsedMs:Date.now()-start,agents,codex,agy,ds,...(host?{alma:host}:{}),local,localModels,ollama:{models:localModels.ollama},lmstudio:{models:localModels.lms}};
+ const ledgerPools=Object.fromEntries(ledgerAdapters.map((a,i)=>[a.id,ledgerResults[i]]));
+ return {at:now(),elapsedMs:Date.now()-start,agents,codex,agy,ds,...ledgerPools,...(host?{alma:host}:{}),local,localModels,ollama:{models:localModels.ollama},lmstudio:{models:localModels.lms}};
 }
 function collector(read=scan,clock=Date.now){
  let cached,pending,forced,epoch=0;
@@ -404,8 +456,27 @@ function apply(s,t,{strict=false,profile}={}){
  }else{
   api.enabled=false;api.cash=0;notes.ds=!valid?'数据已过期':labels[r.state]||'无法核实';
  }
- for(const id of R.all(s))if(!R.ids.includes(id)&&!Object.hasOwn(subs,id)){
-  if(strict||!/^extra[123]$/.test(id))s.pools[id].enabled=false;
+ const handled=new Set([...R.ids,...Object.keys(subs)]);
+ for(const a of A.all().filter(x=>x.quotaMode==='ledger')){
+  const lr=t[a.id];
+  if(!lr)continue;
+  handled.add(a.id);
+  const ready=valid&&lr.state==='ok'&&lr.capabilities?.structured!==false;
+  verified[a.id]=ready;
+  if(ready){
+   const models=lr.models?.length?lr.models:[...a.models];
+   grant(a.id,{...R.init().pools.agy,...s.pools[a.id],kind:'subscription',name:a.name,models,enabled:true,left:100,week:100,monthly:false,minutes:300,weekMinutes:10080,used:0,quotaMode:'ledger'},a.abilities);
+   notes[a.id]='本地账本配额 · 已就绪'+(lr.version&&lr.version!=='未知'?' · '+lr.version:'');
+   if(!s.pools[a.id].enabled)notes[a.id]+=' · 已手动停用';
+  }else if(s.pools[a.id]){
+   s.pools[a.id].enabled=false;
+   notes[a.id]=!valid?'数据已过期':labels[lr.state]||'未就绪';
+  }else{
+   notes[a.id]=!valid?'数据已过期':labels[lr.state]||'未检测到 CLI';
+  }
+ }
+ for(const id of R.all(s))if(!handled.has(id)){
+  if(strict||!/^extra[1-6]$/.test(id))s.pools[id].enabled=false;
   notes[id]=strict?'未核验 · 严格模式停用':s.pools[id].enabled?'未核验 · 仅按自定义模拟上限规划':'未核验 · 已手动停用';
  }
  for(const id of Object.keys(subs))if(!s.pools[id].enabled&&notes[id].includes('余 '))notes[id]+=' · 已手动停用';
@@ -419,4 +490,4 @@ function apply(s,t,{strict=false,profile}={}){
  s.telemetry=t;s.verified=verified;s.resourceNotes=notes;s.preset='custom';
  return {s,source:'本机采集 · 仅作规划，消耗与费用为预测'};
 }
-module.exports={inventory,executable,readCodex,readAgy,resetAt,agyCapabilities,deepseek,parseAgy,parseAgyJson,codexResult,balance,apply,scan,collector,labels};
+module.exports={inventory,executable,readCodex,readAgy,readDsh,readLedgerCli,hasDshCredentials,resetAt,agyCapabilities,deepseek,parseAgy,parseAgyJson,codexResult,balance,apply,scan,collector,labels};

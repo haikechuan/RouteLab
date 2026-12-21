@@ -59,7 +59,7 @@ function readPreferences(raw){
  if(!keys(d,['version','mode','auto','locked','prefer','tokens','models'])||d.version!==3||
     typeof d.mode!=='string'||!Object.hasOwn(R.policies,d.mode)||typeof d.auto!=='boolean'||
     !roles(d.locked,x=>typeof x==='boolean')||!roles(d.tokens,x=>integer(x,1,1e6))||
-    !Array.isArray(d.models)||d.models.length<3||d.models.length>6)return null;
+    !Array.isArray(d.models)||d.models.length<3||d.models.length>9)return null;
  const state=fresh(),seen=new Set();
  for(const model of d.models){
    if(!keys(model,['id','kind','name','enabled','rate','budget','scores']))return null;
@@ -69,7 +69,7 @@ function readPreferences(raw){
    if(R.ids.includes(id)){
      if(name!==undefined||kind!==state.pools[id].kind)return null;
    }else{
-     if(!/^extra[123]$/.test(id)||typeof name!=='string'||/[\r\n\x60]/.test(name))return null;
+     if(!/^extra[1-6]$/.test(id)||typeof name!=='string'||/[\r\n\x60]/.test(name))return null;
      const tmp=R.addModel(state,name,kind);
      if(id!==tmp){state.pools[id]=state.pools[tmp];delete state.pools[tmp];delete state.abilities[tmp]}
    }
@@ -88,7 +88,7 @@ if(!boardView&&!detected){
  try{s=readPreferences(localStorage.getItem(KEY))||s}catch{/* Invalid preferences never block the demo. */}
 }
 function persist(){
- if(s.sessionProfile||boardView||detected||s.roleIds?.length>3||R.all(s).some(id=>!R.ids.includes(id)&&!/^extra[123]$/.test(id)))return;
+ if(s.sessionProfile||boardView||detected||s.roleIds?.length>3||R.all(s).some(id=>!R.ids.includes(id)&&!/^extra[1-6]$/.test(id)))return;
  try{localStorage.setItem(KEY,JSON.stringify(preferences(s)))}
  catch{document.querySelector('footer').textContent='仅本次页面有效 · 所有数据均为模拟值，不会调用模型或产生费用'}
 }
@@ -161,7 +161,7 @@ $('profile').onchange=async e=>{
    const next=Object.assign(R.init(),data,{brief:s.brief,title:s.title,parts:s.parts.map(t=>({...t,role:t.role<data.prefer.length?t.role:2})),preset:'custom'});
    // Never flatten advanced settings into a different, partial profile on reload.
    next.sessionProfile=!!(boardView||detected||data.rules||data.roleIds||
-     R.all(next).some(id=>next.pools[id].pricing||next.pools[id].tiers||!R.ids.includes(id)&&!/^extra[123]$/.test(id)));
+     R.all(next).some(id=>next.pools[id].pricing||next.pools[id].tiers||!R.ids.includes(id)&&!/^extra[1-6]$/.test(id)));
    R.plan(next);stopClock();s=next;cards();
    update(english?'Profile imported for simulation':'已导入插件配置，额度仅作模拟');
  }catch{toast(english?'Invalid profile':'配置无效，已保留当前设置')}
@@ -172,7 +172,7 @@ function toast(text){
  clearTimeout(timer);timer=setTimeout(()=>$('toast').classList.remove('show'),3200);
 }
 const duration=n=>(n>=60?Math.floor(n/60)+' 小时 ':'')+(n%60?n%60+' 分钟':'');
-const desc={codex:'GPT · 订阅',agy:'Gemini · 订阅',ds:'按量 API'};
+const desc={codex:'GPT · 订阅',agy:'Gemini · 订阅',ds:'按量 API',dsh:'DeepSeek Harness · Agent CLI',qoder:'Qoder CLI · Agent',opencode:'OpenCode · Agent'};
 function build(){
  for(const key of ['reset','help','undo','run']){
    $(key).insertAdjacentHTML('afterbegin',icon(key==='run'?'play':key));
@@ -627,7 +627,7 @@ $('tick').onclick=()=>{
  render();toast(ticker?'每 3 秒推进一个步长，仅模拟时间和重置':'已停止自动推进');
 };
 $('newModel').onclick=()=>modal('添加自定义模型',`
- <label class="field">模型名称<input required type="text" maxlength="24" name="title" placeholder="例如 Claude Code"></label>
+ <label class="field">模型名称<input required type="text" maxlength="24" name="title" placeholder="例如 Qoder CLI"></label>
  <label class="field">资源类型<select name="kind"><option value="api">按量 API</option><option value="subscription">订阅</option></select></label>
  <p>添加后可在资源卡设置模拟额度，在角色旁调整各项能力分。初始分均为 85。</p>`,f=>{
   const name=f.get('title');
