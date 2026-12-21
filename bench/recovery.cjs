@@ -16,7 +16,7 @@ try{
  const keys=[];
  for(const phase of ['confirmed','reserved','submitted']){
   const id=randomUUID()+':1:1';keys.push(id);
-  const r=spawnSync(process.execPath,[__filename,phase,dir,id],{windowsHide:true,timeout:5000});
+  const r=spawnSync(process.execPath,[__filename,phase,dir,id],{windowsHide:true,timeout:5000,env:require('../probes.cjs').childEnv()});
   assert.equal(r.status,71,r.stderr.toString());
  }
  const b=openLedger({dir,limits});

@@ -31,6 +31,36 @@ function invocation(id,model,message,effort=id==='codex'?'low':null,cwd){
  if(!adapter||!adapter.cli)throw Error('unknown CLI');
  return adapter.invocation(model,message,effort,cwd);
 }
+// Inspect diagnostics only. Generated source, tool output and usage counts can contain HTTP-like numbers.
+function classifyFailure(stderr,stdout='',fallback='worker_failed'){
+ const diagnostics=[];
+ function take(e){
+  if(typeof e==='string')diagnostics.push(e);
+  else if(e&&typeof e==='object'){
+   const {status,statusCode,status_code,code,message,reason,type,kind}=e;
+   for(const n of [status,statusCode,status_code,code])if(/^\d{3}$/.test(String(n)))diagnostics.push('HTTP '+n);
+   for(const v of [code,message,reason,type,status,kind])if(typeof v==='string')diagnostics.push(v);
+  }
+ }
+ for(const [raw,isErr] of [[stderr,true],[stdout,false]]){
+  for(const line of raw.split(/\r?\n/)){
+   if(!line.trim())continue;
+   let obj;try{obj=JSON.parse(line)}catch{if(isErr)take(line);continue}
+   if(isErr||obj?.error||/^(error|turn\.failed|failed)$/.test(obj?.type)||obj?.status==='error'||obj?.type==='final'&&obj.reason?.kind!=='completed'){
+    take(obj);take(obj?.error);take(obj?.error?.error);take(obj?.reason);take(obj?.reason?.error);
+   }
+  }
+ }
+ const msg=diagnostics.join('\n');
+ const status=n=>new RegExp('(?:^|\\b(?:HTTP(?:/\\d(?:\\.\\d)?)?|status(?:[_ ]?code)?|error|code)\\s*[:=]?\\s*)'+n+'\\b','im').test(msg);
+ if(status(429))return 'provider_limit';
+ if(status(401)||status(403)||/unauthenticated|unauthorized|invalid[_ -]api[_ -]key|login required/i.test(msg))return 'authentication';
+ if(status(402))return 'quota_exhausted';
+ if(/rate[_ -]?limit|too many requests|resource_exhausted|usage limit|quota[_ -]exceeded|请求过于频繁|限流/i.test(msg))return 'provider_limit';
+ if(/payment required|\baccount_quota\b|insufficient[_ -]*balance|out of credit|credit[_ -]*exhausted|余额不足|欠费|额度已耗尽/i.test(msg))return 'quota_exhausted';
+ if(/ECONN(?:RESET|REFUSED)|ENOTFOUND|ETIMEDOUT|network error|fetch failed/i.test(msg))return 'transport';
+ return fallback;
+}
 async function command(id,model,message,signal,effort,submit){
  const adapter=A.get(id);
  if(!adapter?.cli)return {error:'missing'};
@@ -70,10 +100,7 @@ async function command(id,model,message,signal,effort,submit){
     const data=Buffer.concat(out).toString('utf8');
     let result;try{result=decode(id,data)}catch{result={error:'protocol'}}
     if(code||result.error){
-     const detail=err+(data.length<16000?data:'');
-     const isExhausted=/\b402\b|payment required|account_quota|insufficient[_\s-]*balance|out of credit|credit[_\s-]*exhausted|quota[_\s-]*exhausted|余额不足|欠费|额度已耗尽/i.test(detail);
-     const isLimit=!isExhausted&&/usage limit|quota exceeded|rate.limit exceeded|resource_exhausted|too many requests|quota_exceeded/i.test(detail);
-     return finish({error:isExhausted?'quota_exhausted':isLimit?'provider_limit':result.error||'worker_failed',usage:result.usage});
+     return finish({error:classifyFailure(err,data,result.error),usage:result.usage});
     }
     finish(result);
    });
@@ -101,7 +128,7 @@ async function deepseek(model,message,signal,effort,submit){
   method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
   body:JSON.stringify({model,messages:[{role:'user',content:message}],response_format:{type:'json_object'},
    max_tokens:4096,stream:false,thinking:{type:effort==='enabled'?'enabled':'disabled'}}),redirect:'error',signal});
- if(!res.ok)return {error:res.status===402?'quota_exhausted':res.status===429?'provider_limit':'worker_failed'};
+ if(!res.ok)return {error:classifyFailure('HTTP '+res.status)};
  const chunks=[];let size=0;
  for await(const b of res.body){
   if((size+=b.length)>limit)return {error:'overflow'};
@@ -125,4 +152,4 @@ async function work({id,model,effort,task,signal,timeoutSeconds,onSubmission,gra
   return {error:signal.aborted?'cancelled':'timeout',usage:r.usage,submitted};
  }catch{return {error:signal.aborted?'cancelled':timeout.aborted?'timeout':'transport',submitted}}
 }
-module.exports={work,tokens,normalizeUsage,decode,artifact,invocation,envForWorker};
+module.exports={classifyFailure,work,tokens,normalizeUsage,decode,artifact,invocation,envForWorker};
