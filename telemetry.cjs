@@ -208,7 +208,7 @@ function agyCapabilities(help,version){
  const usageJson=usage&&(major>1||major===1&&(minor>5||minor===5&&patch>=22));
  const compat=major===1&&minor===5&&patch>=12;
  const slash=compat&&/--print\b/.test(help)&&/--output-format\b/.test(help)&&/--disable-slash-commands\b|\/usage\b/i.test(help);
- return {structured:['--input-format','--output-format','--json-schema','--disable-slash-commands','--settings','--sandbox'].every(x=>help.includes(x)),usage,usageJson,models:command('models'),slash,model:/--model\b/.test(help),effort:/--effort\b/.test(help)};
+ return {structured:['--input-format','--output-format','--json-schema','--disable-slash-commands','--settings','--sandbox'].every(x=>help.includes(x)),usage,usageJson,models:command('models'),slash,model:/--model\b/.test(help),effort:/--effort\b/.test(help),xhigh:/--effort\b[^\n\r]*\bxhigh\b/i.test(help)};
 }
 async function readAgy(file,runCli=run){
  const r=await queryAgy(file,runCli);

@@ -49,11 +49,13 @@ function apply(s,e){
    !integer(e.at,1e15)||e.at<s.at||typeof e.id!=='string'||!validId.test(e.id))corrupt();
  const {data:d,type,id,at}=e,r=s.records.get(id);
  if(type==='reserve'){
-  if(r||!keys(d,['pool','tokens','apiCents','pid','limits'])||!pools.includes(d.pool)||
+  // Original v1 events had no separate estimate. The reserve was the estimate.
+  const fields=['pool','tokens','apiCents','pid','limits'];
+  if(r||!(keys(d,fields)||keys(d,[...fields,'estimate'])&&integer(d.estimate,d.tokens)&&d.estimate>0)||!pools.includes(d.pool)||
    !integer(d.tokens)||!d.tokens||!integer(d.apiCents)||d.pool!=='ds'&&d.apiCents||
    !integer(d.pid,4294967295)||!d.pid||!validCaps(d.limits))corrupt();
   if(!s.limits||at>=s.until){s.limits=d.limits;s.from=at;s.until=at+PERIOD}
-  s.records.set(id,{id,...d,state:'reserved',at});
+  s.records.set(id,{id,...d,estimate:d.estimate??d.tokens,state:'reserved',at});
  }else{
   if(!r||terminal(r))corrupt();
   if(type==='confirmed'&&at>=s.until){s.from=at;s.until=at+PERIOD}
@@ -71,6 +73,8 @@ function apply(s,e){
 function summary(s,limits,now){
  if(now<s.at)throw Error('本机时间回退，请核对时间后重试。');
  const active=s.limits&&now<s.until;
+ const floors=Object.fromEntries(pools.map(pool=>[pool,{}]));
+ const byPool=Object.fromEntries(pools.map(pool=>[pool,zero()]));
  const cap=zero(),spent=zero(),held=zero(),remaining=zero(),pending=[],blocked=new Set(),inFlight=new Set();
  for(const k of units)cap[k]=active?Math.min(limits[k],s.limits[k]):limits[k];
  for(const r of s.records.values()){
@@ -79,6 +83,11 @@ function summary(s,limits,now){
   if(paid&&r.settledAt<(active?s.from:s.until))continue;
   const amounts=paid?spent:held;
   amounts.calls++;amounts.tokens+=r.tokens;amounts.apiCents+=r.apiCents;
+  if(paid){
+   const p=byPool[r.pool];p.calls++;p.tokens+=r.tokens;p.apiCents+=r.apiCents;
+   const bucket=floors[r.pool];
+   if(r.tokens>r.estimate)bucket[r.estimate]=Math.max(bucket[r.estimate]||0,r.tokens);
+  }
   if(!paid){
    const state=r.state==='submitted'&&!live(r.pid)?'unknown':r.state;
    pending.push({id:r.id,pool:r.pool,state,tokens:r.tokens,apiCents:r.apiCents});
@@ -86,7 +95,7 @@ function summary(s,limits,now){
   }
  }
  for(const k of units)remaining[k]=Math.max(0,cap[k]-held[k]-spent[k]);
- return {revision:s.seq,limits:cap,spent,held,remaining,until:active?new Date(s.until).toISOString():null,
+ return {revision:s.seq,limits:cap,spent,held,remaining,byPool,floors,until:active?new Date(s.until).toISOString():null,
   pending,blocked:[...blocked],inFlight:[...inFlight],overrun:units.filter(k=>held[k]+spent[k]>cap[k])};
 }
 // Unforgeable within the normal adapter API. This is not OS isolation from a
@@ -151,13 +160,13 @@ function openLedger({dir=path.join(home(),'ledger'),limits=caps(),clock=Date.now
   throw Error('共享账本繁忙，未获准发送。');
  }
  function view(){return summary(read(),limits,clock())}
- function reserve({id,pool,tokens,apiCents=0,revision}){
+ function reserve({id,pool,tokens,estimate=tokens,apiCents=0,revision}){
   return change((s,v)=>{
    if(s.records.has(id))return {result:'duplicate'};
    if(revision!==undefined&&revision!==v.revision)return {result:'changed'};
-   if(v.blocked.includes(pool)||!v.remaining.calls||tokens>v.remaining.tokens||apiCents>v.remaining.apiCents||
+   if(tokens<(v.floors[pool]?.[estimate]??0)||v.blocked.includes(pool)||!v.remaining.calls||tokens>v.remaining.tokens||apiCents>v.remaining.apiCents||
     pool==='ds'&&apiCents===0)return {result:'denied'};
-   return {event:{id,type:'reserve',data:{pool,tokens,apiCents,pid:process.pid,limits}},result:'reserved'};
+   return {event:{id,type:'reserve',data:{pool,tokens,estimate,apiCents,pid:process.pid,limits}},result:'reserved'};
   });
  }
  function submit(id,args){

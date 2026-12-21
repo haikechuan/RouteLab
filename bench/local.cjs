@@ -94,6 +94,9 @@ async function test(){
   await first('replan',ref);
   await confirm(id,stale.nonce,400);
   assert.equal(calls,0);assert.equal(ledger.view().revision,0);
+  const snapshot=await pending(id);
+  await ui('replan',{id,nonce:snapshot.nonce});
+  await confirm(id,snapshot.nonce,400);
   const request=await pending(id);
   await confirm(id,request.nonce);
   await confirm(id,request.nonce,400);
@@ -122,6 +125,9 @@ async function test(){
   assert.equal(JSON.parse((await stream.next()).value).state,'completed');
   assert.equal((await done)[0],0);
   assert.equal(calls,3);
+  const extra=await second('plan',{tasks:[task()]});
+  assert.equal((await second('cancel',{planId:extra.planId})).state,'cancelled');
+  await assert.rejects(second('execute',{planId:extra.planId}));
   const final=await ui('plan',{tasks:[task()]});
   assert.equal(final.paused,1);
   assert.equal(final.admission.shared.remaining.calls,0);
