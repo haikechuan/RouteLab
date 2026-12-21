@@ -51,10 +51,10 @@ function poolCap(id,baseLimits,env=process.env){
  const slug=id.toUpperCase().replace(/[^A-Z0-9]/g,'_');
  const rawCalls=env['ROUTELAB_'+slug+'_CALLS']??env.ROUTELAB_POOL_CALLS;
  const parsedCalls=rawCalls!==undefined?Number(rawCalls):baseLimits.calls;
- const calls=Number.isSafeInteger(parsedCalls)&&parsedCalls>=1&&parsedCalls<=10000?parsedCalls:baseLimits.calls;
+ const calls=Number.isSafeInteger(parsedCalls)&&parsedCalls>=0&&parsedCalls<=10000?parsedCalls:baseLimits.calls;
  const rawTok=env['ROUTELAB_'+slug+'_TOKENS']??env.ROUTELAB_POOL_TOKENS??env.ROUTELAB_AGENT_WINDOW_TOKENS;
  const parsedTok=rawTok!==undefined?Number(rawTok):baseLimits.tokens;
- const tokens=Number.isSafeInteger(parsedTok)&&parsedTok>=1&&parsedTok<=1e9?parsedTok:baseLimits.tokens;
+ const tokens=Number.isSafeInteger(parsedTok)&&parsedTok>=0&&parsedTok<=1e9?parsedTok:baseLimits.tokens;
  return {calls,tokens,apiCents:id==='ds'?baseLimits.apiCents:0};
 }
 function validCaps(x){
@@ -121,15 +121,13 @@ function estimateBand(memory,pool,level,staticPrior,floor=0){
   };
  }
  if(stat.samples<3){
-  const alpha=stat.samples/(stat.samples+2);
-  const blended=Math.max(500,Math.round((1-alpha)*prior+alpha*stat.weightedMean));
-  const expected=Math.max(blended,floor);
+  const expected=Math.max(prior,floor);
   const spread=Math.max(Math.round(expected*0.25),Math.round(1.25*stat.weightedStd),Math.round(Math.abs(stat.max-expected)*0.7));
   return {
    low:Math.max(500,Math.min(expected,Math.round(expected-spread*0.55))),
    expected,
    high:Math.max(expected,Math.round(expected+spread*0.8)),
-   samples:stat.samples,source:floor>blended?'floor':'blended'
+   samples:stat.samples,source:floor>prior?'floor':'prior'
   };
  }
  const expected=Math.max(500,Math.round(0.6*stat.weightedMean+0.4*stat.p50));
@@ -137,6 +135,11 @@ function estimateBand(memory,pool,level,staticPrior,floor=0){
  const low=Math.max(500,Math.min(expected,Math.round(Math.min(stat.p25,expected-margin*0.6))));
  const high=Math.max(expected,Math.round(Math.max(stat.p85,expected+margin)));
  return {low,expected,high,samples:stat.samples,source:'memory'};
+}
+const tighter=(a,b)=>Object.fromEntries(units.map(k=>[k,Math.min(a[k],b[k])]));
+function officialReset(pool,value,now){
+ const ts=parseReset(value);
+ return ['codex','agy'].includes(pool)&&integer(ts,1e15)&&ts>now&&ts<=now+PERIOD?ts:null;
 }
 function parseReset(value){
  if(typeof value==='number'&&Number.isFinite(value)&&value>0)return value;
@@ -148,9 +151,9 @@ function apply(s,e){
    !integer(e.at,1e15)||e.at<s.at||typeof e.id!=='string'||!validId.test(e.id))corrupt();
  const {data:d,type,id,at}=e,r=s.records.get(id);
  if(type==='reserve'){
-  // v1: base fields; v2: +estimate; v3: +optional level, override, windowUntil.
+  // v1: base fields; v2: +estimate; v3: +optional level, override, windowUntil; v4: +effective poolLimits.
   const fields=['pool','tokens','apiCents','pid','limits'];
-  const opt=['estimate','level','override','windowUntil'];
+  const opt=['estimate','level','override','windowUntil','poolLimits'];
   if(r||!allowedKeys(d,fields,opt)||!validPool(d.pool)||
    !integer(d.tokens)||!d.tokens||!integer(d.apiCents)||d.pool!=='ds'&&d.apiCents||
    !integer(d.pid,4294967295)||!d.pid||!validCaps(d.limits))corrupt();
@@ -158,11 +161,22 @@ function apply(s,e){
   if(d.level!==undefined&&!LEVELS.includes(d.level))corrupt();
   if(d.override!==undefined&&!OVERRIDES.includes(d.override))corrupt();
   if(d.windowUntil!==undefined&&(!integer(d.windowUntil,1e15)||!d.windowUntil))corrupt();
+  if(d.poolLimits!==undefined&&(d.override==='exhaustion'||!validCaps(d.poolLimits)||d.pool!=='ds'&&d.poolLimits.apiCents||
+    d.windowUntil!==undefined&&!officialReset(d.pool,d.windowUntil,at)))corrupt();
   if(!s.limits||at>=s.until){s.limits=d.limits;s.from=at;s.until=at+PERIOD}
+  else s.limits=tighter(s.limits,d.limits);
   let pw=s.poolWindows.get(d.pool);
+  // Older entries did not persist overrides. Use their recorded base as a conservative ceiling.
+  const effective=d.poolLimits??d.limits;
   if(!pw||at>=pw.until){
-   pw={limits:d.limits,from:at,until:d.windowUntil&&d.windowUntil>at?d.windowUntil:at+PERIOD};
+   const reset=officialReset(d.pool,d.windowUntil,at);
+   pw={limits:effective,from:reset?reset-PERIOD:at,until:reset??at+PERIOD,official:!!reset};
    s.poolWindows.set(d.pool,pw);
+  }else{
+   if(d.poolLimits&&units.some(k=>effective[k]>pw.limits[k]))corrupt();
+   pw.limits=tighter(pw.limits,effective);
+   const reset=officialReset(d.pool,d.windowUntil,at);
+   if(!pw.official&&reset){pw.from=reset-PERIOD;pw.until=reset;pw.official=true}
   }
   s.records.set(id,{id,...d,estimate:d.estimate??d.tokens,state:'reserved',at});
  }else{
@@ -170,7 +184,7 @@ function apply(s,e){
   if(type==='confirmed'&&at>=s.until){s.from=at;s.until=at+PERIOD}
   if(type==='confirmed'){
    const pw=s.poolWindows.get(r.pool);
-   if(pw&&at>=pw.until){pw.from=at;pw.until=at+PERIOD}
+   if(pw&&at>=pw.until){pw.from=at;pw.until=at+PERIOD;pw.official=false}
   }
   if(type==='submit'&&r.state==='reserved'&&d===null)r.state='submitted';
   else if(type==='unknown'&&r.state==='submitted'&&d===null)r.state='unknown';
@@ -197,21 +211,17 @@ function summary(s,limits,now,{resets={},poolIsolated=false,env=process.env}={})
  const poolState={};
  for(const pool of known){
   const pBase=poolCap(pool,limits,env);
-  const officialUntil=parseReset(resets?.[pool]);
-  const pw=s.poolWindows.get(pool);
+  const pw=s.poolWindows.get(pool),liveWindow=pw&&now<pw.until;
+  // A published reset stays pinned across stale/missing probes and process restarts.
+  const officialUntil=liveWindow&&pw.official?pw.until:officialReset(pool,resets?.[pool],now);
   let from=0,until=null,resetSource='idle',pActive=false;
-  if(officialUntil&&officialUntil>now){
-   until=officialUntil;from=officialUntil-PERIOD;resetSource='official';pActive=true;
-  }else if(pw&&now<pw.until){
+  if(officialUntil){
+   until=officialUntil;from=until-PERIOD;resetSource='official';pActive=true;
+  }else if(liveWindow){
    from=pw.from;until=pw.until;resetSource='local';pActive=true;
-  }else if(pw){
-   from=pw.until;
   }
-  const pCap={
-   calls:pActive&&resetSource==='local'&&pw?.limits?Math.min(pBase.calls,poolCap(pool,pw.limits,env).calls):pBase.calls,
-   tokens:pActive&&resetSource==='local'&&pw?.limits?Math.min(pBase.tokens,poolCap(pool,pw.limits,env).tokens):pBase.tokens,
-   apiCents:pool==='ds'?cap.apiCents:0
-  };
+  const pCap=liveWindow?tighter(pBase,pw.limits):pBase;
+  if(pool==='ds')pCap.apiCents=Math.min(pCap.apiCents,cap.apiCents);
   poolState[pool]={limits:pCap,spent:zero(),held:zero(),remaining:zero(),from,until:until?new Date(until).toISOString():null,resetSource,active:pActive,overrun:[]};
  }
  for(const r of s.records.values()){
@@ -229,12 +239,12 @@ function summary(s,limits,now,{resets={},poolIsolated=false,env=process.env}={})
   }
   if(ps&&ps.active&&r.settledAt>=ps.from){
    ps.spent.calls++;ps.spent.tokens+=r.tokens;ps.spent.apiCents+=r.apiCents;
+   const bucket=floors[r.pool];
+   if(r.tokens>r.estimate)bucket[r.estimate]=Math.max(bucket[r.estimate]||0,r.tokens);
   }
   if(r.settledAt<(active?s.from:s.until))continue;
   spent.calls++;spent.tokens+=r.tokens;spent.apiCents+=r.apiCents;
   const p=byPool[r.pool]??=zero();p.calls++;p.tokens+=r.tokens;p.apiCents+=r.apiCents;
-  const bucket=floors[r.pool]??={};
-  if(r.tokens>r.estimate)bucket[r.estimate]=Math.max(bucket[r.estimate]||0,r.tokens);
  }
  for(const k of units)remaining[k]=Math.max(0,cap[k]-held[k]-spent[k]);
  const pools={};
@@ -320,21 +330,20 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    if(v.blocked.includes(pool))return {result:'denied'};
    if(pool==='ds'&&apiCents===0)return {result:'denied'};
    if(apiCents>v.remaining.apiCents)return {result:'denied'};
-   const rem=isolated?v.pools[pool]?.remaining??v.remaining:v.remaining;
-   const memKey=pool+':'+(level||(estimate<=3500?'easy':estimate<=20000?'normal':'hard'));
-   const calibrated=(v.memory?.[memKey]?.samples??0)>=3;
-   const floor=calibrated?0:(v.floors[pool]?.[estimate]??0);
-   if(override!=='exhaustion'){
-    if(!rem.calls)return {result:'denied'};
-    if(override!=='borderline'&&(tokens<floor||tokens>rem.tokens))return {result:'denied'};
-   }
-   const data={pool,tokens,estimate,apiCents,pid:process.pid,limits:baseLimits};
+   const ps=v.pools[pool];
+   if(!ps||level!==undefined&&!LEVELS.includes(level)||override!==undefined&&override!=='borderline')return {result:'denied'};
+   const rem=isolated?ps.remaining:tighter(ps.remaining,v.remaining);
+   if(!rem.calls||tokens>rem.tokens||apiCents>rem.apiCents)return {result:'denied'};
+   const floor=v.floors[pool]?.[estimate]??0;
+   const band=estimateBand(v.memory,pool,level??inferLevel({estimate}),estimate,floor);
+   const minimum=override==='borderline'?band.low:(level||band.samples>=3)?band.expected:Math.max(estimate,floor);
+   if(tokens<minimum||override==='borderline'&&(tokens!==rem.tokens||tokens>=band.expected))return {result:'denied'};
+   const data={pool,tokens,estimate,apiCents,pid:process.pid,limits:v.limits,poolLimits:ps.limits};
    if(level&&LEVELS.includes(level))data.level=level;
    if(override&&OVERRIDES.includes(override))data.override=override;
-   const wTs=parseReset(windowUntil);
-   if(wTs)data.windowUntil=wTs;
+   if(ps.resetSource==='official')data.windowUntil=Date.parse(ps.until);
    return {event:{id,type:'reserve',data},result:'reserved'};
-  },{resets});
+  },{resets:resets??{[pool]:windowUntil}});
  }
  function submit(id,args){
   const token=Object.freeze({});

@@ -264,7 +264,7 @@ async function json(url,headers={},timeout=2500,label,check=x=>x!==null&&typeof 
   if(r.ok){
    const data=await r.json();
    if(check(data))return {data};
-  }else state=r.status===401?'login':r.status===429?'limited':'http';
+  }else state=[401,403].includes(r.status)?'login':r.status===429?'limited':r.status===402&&label==='DeepSeek balance'?'blocked':'http';
  }catch(e){state=classify(e)}
  if(label&&!signal?.aborted)warn(label,state);
  return {error:state};
@@ -289,7 +289,7 @@ async function deepseek(signal){
  const [b,m]=await Promise.all([
   json('https://api.deepseek.com/user/balance',headers,4800,'DeepSeek balance',undefined,signal),
   json('https://api.deepseek.com/models',headers,4800,'DeepSeek models',x=>Array.isArray(x?.data),signal)]);
- const amount=b.error?{state:b.error}:balance(b.data);
+ const amount=b.error==='blocked'?{state:'blocked',cents:0}:b.error?{state:b.error}:balance(b.data);
  if(amount.state==='unknown'){warn('DeepSeek balance','invalid');amount.state='invalid'}
  return {...amount,models:unique((m.data?.data||[]).map(t=>t?.id)),...(m.error?{catalogError:m.error}:{})};
 }
@@ -304,15 +304,20 @@ async function alma(signal){
   usage:(u.data?.byModel||[]).filter(t=>t?.providerId==='deepseek'&&validName(t.modelId)&&count(t.totalTokens)!==null)
   .map(t=>({model:t.modelId,tokens:t.totalTokens,cached:count(t.cachedTokens)}))};
 }
-function hasDshCredentials(env=process.env){
- if(env.DEEPSEEK_API_KEY?.trim())return true;
- const base=env.DSH_HOME||path.join(os.homedir(),'.dsh');
- try{return fs.existsSync(path.join(base,'.credentials.yaml'))}catch{return false}
+// No supported login-status command in the current DSH CLI. Never inspect its credential store.
+// An operator attests to login separately and may pin a matching official balance key.
+function dshIdentity(env){
+ const loginState=env.ROUTELAB_DSH_LOGIN_CONFIRMED==='1'?'operator_confirmed':'unverified';
+ const key=env.DEEPSEEK_API_KEY;
+ const bound=loginState==='operator_confirmed'&&(env.ROUTELAB_DSH_PROVIDER||'deepseek-official')==='deepseek-official'&&
+  key?.trim()&&env.ROUTELAB_DSH_WALLET_KEY_SHA256===require('node:crypto').createHash('sha256').update(key).digest('hex');
+ return {loginState,walletBinding:bound?'operator_confirmed':'unbound'};
 }
-async function readDsh(file,runCli=run){
+async function readDsh(file,runCli=run,env=process.env){
  const adapter=A.get('dsh');
- const info={state:'missing',models:[],quotaMode:'ledger',capabilities:{},source:'dsh CLI'};
- if(!file||process.env.ROUTELAB_IN_PROBE)return {...info,state:file?'unknown':'missing'};
+ const info={state:'missing',models:[],quotaMode:'ledger',capabilities:{},source:'dsh CLI',
+  cliReady:false,loginState:'unverified',walletBinding:'unbound'};
+ if(!file||env.ROUTELAB_IN_PROBE)return {...info,state:file?'unknown':'missing'};
  const [ver,rootHelp,headlessHelp]=await Promise.all([
   runCli(file,['--version'],4000),
   runCli(file,['--help'],4000),
@@ -327,10 +332,12 @@ async function readDsh(file,runCli=run){
   model:true,
   structured:/headless/i.test(hText)&&/--json\b/.test(hText)&&/--patch\b/.test(hText)
  };
- if(!caps.structured)return {...info,state:headlessHelp.error||rootHelp.error||'unsupported'};
+ const probeError=[ver,rootHelp,headlessHelp].find(r=>r.auth||r.error==='login');
+ if(probeError)return {...info,cliReady:caps.structured,loginState:'login_required',state:'login'};
+ if(!caps.structured||!headlessHelp.ok)return {...info,state:headlessHelp.error||rootHelp.error||'unsupported'};
  info.models=[...adapter.models];
- const authed=hasDshCredentials();
- return {...info,state:authed?'ok':'login',account:authed?'configured':'login-required'};
+ const identity=dshIdentity(env);
+ return {...info,...identity,cliReady:true,state:identity.loginState==='operator_confirmed'?'ok':'login'};
 }
 async function readLedgerCli(adapter,file,runCli=run){
  const info={state:'missing',models:[],quotaMode:'ledger',capabilities:{},source:adapter.cli+' CLI'};
@@ -462,10 +469,12 @@ function apply(s,t,{strict=false,profile}={}){
   const lr=t[a.id];
   if(!lr)continue;
   handled.add(a.id);
-  const ready=valid&&lr.state==='ok'&&lr.capabilities?.structured!==false;
+  const ready=valid&&lr.state==='ok'&&lr.capabilities?.structured!==false&&
+   (a.id!=='dsh'||lr.cliReady===true&&lr.loginState==='operator_confirmed');
   verified[a.id]=ready;
-  const walletOk=a.id==='dsh'&&valid&&t.ds?.state==='ok';
-  const walletBlocked=a.id==='dsh'&&valid&&t.ds?.state==='blocked';
+  const bound=ready&&a.id==='dsh'&&lr.walletBinding==='operator_confirmed';
+  const walletOk=bound&&t.ds?.state==='ok'&&count(t.ds.cents)!==null;
+  const walletBlocked=bound&&t.ds?.state==='blocked';
   const walletCents=walletOk?t.ds.cents:walletBlocked?0:null;
   const walletVerified=walletOk||walletBlocked;
   if(ready){
@@ -498,4 +507,4 @@ function apply(s,t,{strict=false,profile}={}){
  s.telemetry=t;s.verified=verified;s.resourceNotes=notes;s.preset='custom';
  return {s,source:'本机采集 · 仅作规划，消耗与费用为预测'};
 }
-module.exports={inventory,executable,readCodex,readAgy,readDsh,readLedgerCli,hasDshCredentials,resetAt,agyCapabilities,deepseek,parseAgy,parseAgyJson,codexResult,balance,apply,scan,collector,labels};
+module.exports={inventory,executable,readCodex,readAgy,readDsh,readLedgerCli,resetAt,agyCapabilities,deepseek,parseAgy,parseAgyJson,codexResult,balance,apply,scan,collector,labels};

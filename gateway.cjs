@@ -43,11 +43,13 @@ async function single(socket,wait){
  const plan=await tool('plan',input);
  console.log(JSON.stringify(plan));
  if(!wait)return;
- if(plan.execution.next!=='await_confirmation'){process.exitCode=2;return}
+ if(!['await_confirmation','ask_user_confirmation'].includes(plan.execution.next)){process.exitCode=2;return}
  const ref={planId:plan.planId};
  let job=await tool('execute',ref);
- while(job.state==='awaiting_confirmation'||job.state==='running'){
-  if(job.state==='awaiting_confirmation'){
+ let shown;
+ while(['awaiting_confirmation','confirmation_required','running'].includes(job.state)){
+  if(job.decision&&shown!==job.decision.decisionId){shown=job.decision.decisionId;console.error(job.decision.prompt)}
+  if(job.state!=='running'){
    await new Promise(resolve=>setTimeout(resolve,1200));
    job=await tool('execute',ref);
   }else job=await tool('progress',{...ref,waitSeconds:10});

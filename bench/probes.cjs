@@ -2,7 +2,14 @@
 // Fake local shims and in-memory responses only. No real account or network traffic.
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const P=require('../probes.cjs'),T=require('../telemetry.cjs'),R=require('../router.js'),B=require('../bridge.cjs');
+const cp=require('node:child_process');
+const launches=[];
+const capture=(file,args,options)=>{launches.push({file,options});return ''};
+const {execFileSync,execFile}=cp;
+cp.execFileSync=cp.execFile=capture;
+const P=require('../probes.cjs');
+Object.assign(cp,{execFileSync,execFile});
+const T=require('../telemetry.cjs'),R=require('../router.js'),B=require('../bridge.cjs');
 const checkpoint=require('../checkpoint.cjs');
 const now=Date.UTC(2030,6,12,10);
 const iso=ms=>new Date(ms).toISOString();
@@ -15,6 +22,27 @@ assert.equal(P.allowedDir('\\\\server\\share','C:\\work',true),false);
 assert.equal(P.allowedDir('foo','C:\\work',true),false);assert.equal(P.allowedDir(process.cwd()),false);
 const env=P.childEnv({DEEPSEEK_API_KEY:'private',OPENAI_API_KEY:'private',GH_TOKEN:'private',NODE_OPTIONS:'private',PATH:'.'});
 assert(!JSON.stringify(env).includes('private'));assert.equal(env.PATH,'');
+function windowsEnvironment(){
+ const fixture={DEEPSEEK_API_KEY:'fixture-secret',OPENAI_API_KEY:'fixture-secret',GH_TOKEN:'fixture-secret',
+  ROUTELAB_DSH_WALLET_KEY_SHA256:'fixture-secret',HTTPS_PROXY:'http://user:fixture-secret@localhost:8080'};
+ const old=Object.fromEntries(Object.keys(fixture).map(k=>[k,process.env[k]]));
+ try{
+  Object.assign(process.env,fixture);
+  P.refreshPath();P.executable('fake-probe',[]);
+  assert.throws(()=>P.openOperator('invalid',()=>{}));
+  P.openOperator('http://127.0.0.1:10000/#'+'a'.repeat(64),()=>{});
+  const names=launches.map(x=>path.win32.basename(x.file));
+  assert.deepEqual(names,process.platform==='win32'?['reg.exe','explorer.exe']:['explorer.exe']);
+  for(const {file,options} of launches){
+   assert(path.win32.isAbsolute(file));assert(options.windowsHide);
+   assert.deepEqual(options.env,P.childEnv());
+   assert(!JSON.stringify(options.env).includes('fixture-secret'));
+  }
+ }finally{
+  for(const [k,v] of Object.entries(old))if(v===undefined)delete process.env[k];else process.env[k]=v;
+ }
+}
+windowsEnvironment();
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'routelab-probe-'));
 async function wrappers(){
  const bin=path.join(root,'node_modules','@openai','codex','bin');
@@ -146,7 +174,8 @@ async function network(){
  const key=process.env.DEEPSEEK_API_KEY,fetch=global.fetch;
  try{
   process.env.DEEPSEEK_API_KEY='fixture-not-a-key';
-  for(const [expected,fn] of [['login',()=>new Response('',{status:401})],['limited',()=>new Response('',{status:429})],
+  for(const [expected,fn] of [['login',()=>new Response('',{status:401})],['login',()=>new Response('',{status:403})],
+   ['blocked',()=>new Response('',{status:402})],['limited',()=>new Response('',{status:429})],
    ['invalid',()=>new Response('{}')],['timeout',()=>{throw new DOMException('fixture-not-a-key','TimeoutError')}],
    ['network',()=>{throw Error('fixture-not-a-key')}]]){
    global.fetch=async url=>url.endsWith('/models')?Response.json({data:[]}):fn();

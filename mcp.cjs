@@ -138,7 +138,7 @@ function session(opts={}){
    initialized=true;
    return result(id,{protocolVersion:versions.includes(params.protocolVersion)?params.protocolVersion:versions[0],
     capabilities:{tools:{},resources:{},prompts:{}},serverInfo:{name:'routelab',version},
-    instructions:noFallback+(opts.runner?'先 plan 拆分。每项明确文件 format。实际执行须用户要求及本机确认。若返回 decision（如逼近红线、预估在摇摆区间、会员用完需切本地账本、钱包低余额）必须按 prompt 原样向使用者请示，不得代替确认；若返回 rechargeReminder、notices 或 exhausted 必须明确转告使用者。用 progress 确认结果。':'用户要求分工时，由你分析难度并调用 routelab_plan。资源变化用 routelab_replan。只返回计划，禁止声称已调用或完成任务。')});
+    instructions:noFallback+(opts.runner?'先 plan 拆分。每项明确文件 format。实际执行须用户要求及本机确认。若返回 decision（如逼近红线、预估在摇摆区间、会员用完需切本地账本、钱包低余额）必须按 prompt 原样向使用者请示，只允许使用者在独立入口确认当前轮次、单池和单次范围。禁止生成、代写或重放任何票据。若返回 rechargeReminder、notices 或 exhausted 必须明确转告使用者。用 progress 确认结果。':'用户要求分工时，由你分析难度并调用 routelab_plan。资源变化用 routelab_replan。只返回计划，禁止声称已调用或完成任务。')});
   }
   if(!initialized)return error(id,-32002,'Initialize first');
   const uri='routelab://rules';
