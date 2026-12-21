@@ -395,10 +395,12 @@
     const easy=t.level==='easy', hard=t.level==='hard';
     const meets=q>=t.target;
     const keys=Object.keys(req);
+    const hold=id==='ds'&&s.executionBudget?Math.max(req.cash,s.parts[t.index].guardCents??0):null;
     let block='';
     if(s.parts[t.index].privacy==='local_only'&&!local)block='任务仅限本地';
     else if(st==='off'||st==='empty')block=label;
     else if(!q)block='此角色已排除该模型';
+    else if(hold!==null&&hold>free.cash)block='API 预算不足以预留本项';
     else if(!keys.every(k=>free[k]>=req[k]))block=isApi?(id==='ds'&&s.telemetry?.ds?.state==='noKey'?'项目预算不足以覆盖本项':'余额不足以覆盖本项'):'预留后额度不足';
     else if(t.fixed&&!pref)block=s.auto?'角色已锁定':'已关闭自动调度';
     // Positioning doesn't consult live balances. A small task gets little extra value from peak ability.
@@ -414,7 +416,7 @@
     const headroom=isApi||local?0:Math.min(p.left,p.week,p.monthly?p.month:100)*.05;
     const score=Math.round((base+headroom+expire-pressure-costPenalty)*1000)/1000;
     const affinity=Math.round((base-(isApi&&easy?req.cash:0))*1000)/1000;
-    return {id,q,meets,req,affinity,preference,economy,skill:Math.round(skill*100)/100,baseOpportunityCost:opportunityCost,marginalDelta:0,opportunityCost,headroom:Math.round(headroom*100)/100,
+    return {id,q,meets,req,...(hold===null?{}:{hold}),affinity,preference,economy,skill:Math.round(skill*100)/100,baseOpportunityCost:opportunityCost,marginalDelta:0,opportunityCost,headroom:Math.round(headroom*100)/100,
       expire,pressure,costPenalty,score,block,keys};
   }
   const greater=(a,b)=>{
@@ -490,7 +492,9 @@
       const costPenalty=+(value*rules[s.mode]*(tasks[i].level==='hard'?rules.hardCost:1)).toFixed(3);
       return {...q,opportunityCost:value,marginalDelta:Math.round((value-q.baseOpportunityCost)*1000)/1000,costPenalty,score:+(q.score+q.costPenalty-costPenalty).toFixed(3)};
     }
-    let direct=true;
+    const budget=s.executionBudget;
+    const debit=(q,key)=>q.hold??q.req[key];
+    let direct=!budget||total<=budget.calls&&tasks.reduce((n,t)=>n+t.n,0)<=budget.tokens;
     const leftOver={};
     for(const id of models)leftOver[id]={...remaining[id]};
     for(let i=0;i<total;i++){
@@ -502,7 +506,7 @@
       if(id==='stop'){direct=false;continue}
       const q=row[id];
       if(direct&&adjusted(i,id,leftOver[id]).score!==q.score)direct=false;
-      for(const k of q.keys)if((leftOver[id][k]-=q.req[k])<0)direct=false;
+      for(const k of q.keys)if((leftOver[id][k]-=debit(q,k))<0)direct=false;
     }
     let best=direct?{picks}:null;
     if(!direct){
@@ -519,7 +523,7 @@
           b[5]+=scoreOf(q);b[6]+=Number(q.id===positions[i]);
         }
       }
-      function visit(i,fixed,done,hard,metHard,met,score,fit){
+      function visit(i,fixed,done,hard,metHard,met,score,fit,tokens=0){
         if(best){
           const b=tail[i],rank=[fixed+b[0],done+b[1],hard+b[2],metHard+b[3],met+b[4],score+b[5],fit+b[6]];
           if(greater(best.rank,rank))return;
@@ -534,20 +538,20 @@
           best={rank:[fixed,done,hard,metHard,met,score,fit],picks:picks.slice()};return;
         }
         const t=tasks[i],h=Number(t.level==='hard');
-        if(!s.parts[i].after?.some(n=>picks[n-1]==='stop')){
+        if((!budget||done<budget.calls&&tokens+t.n<=budget.tokens)&&!s.parts[i].after?.some(n=>picks[n-1]==='stop')){
           for(const id of choices[i]){
             const x=quotes[i][id],left=remaining[id];
-            if(x.keys.some(k=>left[k]<x.req[k]))continue;
+            if(x.keys.some(k=>left[k]<debit(x,k)))continue;
             const actual=adjusted(i,id,left);
-            for(const k of x.keys)left[k]-=x.req[k];
+            for(const k of x.keys)left[k]-=debit(x,k);
             picks[i]=id;
             visit(i+1,fixed+Number(t.fixed),done+1,hard+h,metHard+h*Number(x.meets),met+Number(x.meets),
-              score+scoreOf(actual),fit+Number(id===positions[i]));
-            for(const k of x.keys)left[k]+=x.req[k];
+              score+scoreOf(actual),fit+Number(id===positions[i]),tokens+t.n);
+            for(const k of x.keys)left[k]+=debit(x,k);
           }
         }
         picks[i]='stop';
-        visit(i+1,fixed,done,hard,metHard,met,score,fit);
+        visit(i+1,fixed,done,hard,metHard,met,score,fit,tokens);
       }
       visit(0,0,0,0,0,0,0,0);
     }
@@ -558,20 +562,33 @@
       for(const k of models)quotes[i][k]=adjusted(i,k,remaining[k]);
       const slot=allocation[id],x=quotes[i][id];
       slot.tokens+=tasks[i].n;slot.roles.push(i);
-      for(const k of x.keys){slot[k]+=x.req[k];remaining[id][k]-=x.req[k]}
+      for(const k of x.keys){slot[k]+=x.req[k];remaining[id][k]-=debit(x,k)}
     });
+    const selected=best.picks.filter(id=>id!=='stop').length;
+    const planned=Object.values(allocation).reduce((n,a)=>n+a.tokens,0);
     const rows=best.picks.map((id,i)=>{
       const t=tasks[i],original=t.preferred,position=positions[i],first=quotes[i][position],now=quotes[i][id];
       const blockedAfter=(s.parts[i].after||[]).filter(n=>best.picks[n-1]==='stop');
+      let budgetBlock='';
+      if(budget&&id==='stop'&&!blockedAfter.length){
+        const options=models.map(k=>quotes[i][k]);
+        if(options.some(q=>!q.block)){
+          if(selected>=budget.calls)budgetBlock='调用次数上限';
+          else if(planned+t.n>budget.tokens)budgetBlock='Token 预算不足';
+        }
+        if(!budgetBlock&&(!t.fixed||position==='ds')&&options.some(q=>q.hold!=null&&q.q>0&&
+           (q.block==='API 预算不足以预留本项'||!q.block&&remaining[q.id].cash<q.hold)))budgetBlock='API 预算不足以预留本项';
+      }
       for(const other of models){
         const x=quotes[i][other];
         if(!x.block&&blockedAfter.length)x.block='等待前序任务 '+blockedAfter.join('、');
-        if(other!==id&&!x.block&&x.keys.some(k=>remaining[other][k]<x.req[k]))x.block='余量已留给其他任务';
+        if(other!==id&&!x.block&&x.keys.some(k=>remaining[other][k]<debit(x,k)))x.block='余量已留给其他任务';
       }
       const review=!!now&&!now.meets;
       let reason;
       if(id==='stop'){
         if(blockedAfter.length)reason='等待前序任务 '+blockedAfter.join('、');
+        else if(budgetBlock)reason=budgetBlock;
         else if(t.fixed)reason='固定模型不可用 · '+(first?.block||'余量不足');
         else reason='无可用组合，检查额度与能力设置';
       }
@@ -587,7 +604,7 @@
       else if(t.level==='hard')reason='复杂任务，优先匹配角色能力';
       else reason='资源充足，按任务定位执行';
       if(review)reason+=' · 能力 '+now.q+' 低于目标 '+t.target;
-      return {...t,id,original,position,reason,review,changed:id!=='stop'&&id!==position};
+      return {...t,id,original,position,reason,review,...(budgetBlock?{budgetBlock}:{}),changed:id!=='stop'&&id!==position};
     });
     const scoreUnits=best.picks.reduce((v,id,i)=>id==='stop'?v:v+scoreOf(quotes[i][id]),0);
     return {rows,quotes,allocation,scoreUnits,solver:direct?'independent':'bounded',project:projectGrade(tasks),paused:rows.filter(r=>r.id==='stop').length,

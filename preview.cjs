@@ -6,7 +6,7 @@ const {bundle,marker}=require('./build.cjs');
 function create(output){
  function preview(s,source,planId,time){
   const ranks=R.tieRanks(s.parts);
-  const parts=R.describe(s).map(t=>({tieRank:ranks[t.index],role:t.role,level:t.level,privacy:s.parts[t.index].privacy,after:s.parts[t.index].after||[],tokens:t.n,text:'任务 '+(t.index+1)}));
+  const parts=R.describe(s).map(t=>({...(s.executionBudget?{guardCents:s.parts[t.index].guardCents}:{}),tieRank:ranks[t.index],role:t.role,level:t.level,privacy:s.parts[t.index].privacy,after:s.parts[t.index].after||[],tokens:t.n,text:'任务 '+(t.index+1)}));
   const state={...s,title:'RouteLab · 项目分工',origin:'宿主会话模型',preset:'custom',parts,brief:parts.map(p=>p.text).join('；')};
   const view={state,time:time||new Date().toLocaleString('zh-CN',{hour12:false}),source,planId};
   const tmp=output+'.'+randomUUID()+'.tmp';

@@ -128,7 +128,10 @@ async function main(){
  });
  for(const limits of [{ROUTELAB_MAX_CALLS:'1'},{ROUTELAB_STOP_TOKENS:'20000'}]){
   await connect(execute,async({tool})=>{
-   const {planId}=await tool('plan',{tasks});
+   const preview=await tool('plan',{tasks});
+   assert.equal(preview.paused,1);assert.equal(preview.admission.nextTask,1);
+   assert.equal(preview.items[1].assigned,'暂停');
+   const {planId}=preview;
    approve(dir,planId);await tool('execute',{planId});
    const job=await tool('progress',{planId,waitSeconds:2});
    assert.equal(job.state,'budget_stop');assert.equal(job.receipts.length,1);

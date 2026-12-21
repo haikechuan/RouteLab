@@ -8,6 +8,7 @@ const formats=['js','html','json','css','md','txt','py'];
 const sameSettings=(a,b)=>a.model===b.model&&a.effort===b.effort;
 const defaultPolicy={maxCalls:4,timeoutSeconds:90,stopAfterTokens:80000,switchAfterTokens:24000,apiCents:0};
 function policy(values={}){
+ if(!values||typeof values!=='object'||Array.isArray(values)||Object.keys(values).some(k=>!Object.hasOwn(defaultPolicy,k)))throw Error('未知执行上限。');
  const p={...defaultPolicy,...values};
  for(const [key,max] of Object.entries({maxCalls:8,timeoutSeconds:300,stopAfterTokens:500000,switchAfterTokens:500000,apiCents:10000})){
   if(!Number.isInteger(p[key])||p[key]<(key==='apiCents'?0:1)||p[key]>max)throw Error('无效执行上限。');
@@ -89,7 +90,9 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work}){
  const root=rootOf(dir),p=policy(limits);
  let current,controller,completion;
  // Both the approval preview and each dispatch start from a fresh resource state.
- function prepare(s,avoid=new Set(),cost=0){
+ function prepare(s,{avoid=new Set(),cost=0,job,profileCents=p.apiCents,parts=s.parts,done=new Map()}={}){
+  const targets=job?.targets??files(parts);
+  s.executionBudget={calls:p.maxCalls-(job?.receipts.length??0),tokens:p.stopAfterTokens-(job?.tokens??0)};
   const t=s.telemetry;
   for(const id of R.all(s)){
    const r=s.pools[id],wasEnabled=r.enabled;
@@ -98,15 +101,27 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work}){
    if(id==='codex'&&t?.codex?.windows?.some(w=>w.minutes===300&&w.remaining<=1))r.enabled=false;
    if(id==='agy'&&(!t?.agy?.capabilities?.model||!t.agy.capabilities.structured||!r.models.every(R.gemini)))r.enabled=false;
    if(id==='ds'){
-    r.cash=Math.max(0,Math.min(r.cash,p.apiCents-cost));
+    r.cash=Math.max(0,Math.min(r.cash,Math.min(p.apiCents,profileCents)-cost));
     r.models=r.models.filter(R.dsModel);
     const price=r.pricing;
     if(!r.models.length||!r.cash||!profile||!process.env.DEEPSEEK_API_KEY?.trim()||t?.ds?.state!=='ok'||
-       !price||![price.hit,price.miss,price.output].every(Number.isFinite)||price.hit<0||price.hit>price.miss||
+       !price||![price.hit,price.miss,price.output].every(v=>Number.isFinite(v)&&Math.round(v*10000)/10000===v)||price.hit<0||price.hit>price.miss||
        price.miss<=0||price.output<=0)r.enabled=false;
    }
    if(wasEnabled&&!r.enabled&&s.resourceNotes)s.resourceNotes[id]=(s.resourceNotes[id]||'')+' · 本次不可执行';
   }
+  // Only the numeric hold enters a preview. Dependency content stays in memory.
+  const original=parts.map((_,i)=>i).filter(i=>!done.has(i)),requests=[];
+  s.parts=original.map(i=>{
+   const part=parts[i],deps=part.after??[];
+   const task={target:targets[i],request:part.text,role:R.roleNames(s)[part.role],
+    dependencies:deps.map(n=>({file:targets[n-1],content:done.get(n-1)??''}))};
+   requests.push(task);
+   const guardCents=s.pools.ds.enabled?R.apiCost(s.pools.ds,{
+    input:Buffer.byteLength(JSON.stringify(task))+2048,cached:0,output:4096}):0;
+   return {...part,guardCents,after:deps.filter(n=>!done.has(n-1)).map(n=>original.indexOf(n-1)+1)};
+  });
+  return {original,requests};
  }
  function status(id){
   if(!current||id!==current.planId)throw Error('本进程没有这项执行。');
@@ -148,7 +163,7 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work}){
   return status(planId);
  }
  async function run(job,signal,parts,out){
-  const done=new Map(),spent={},avoid=new Set(),attempts={},order=R.topology(parts);
+  const done=new Map(),spent={},avoid=new Set(),attempts={};
   job.stage='scan';
   const refresh=()=>abortable(scan,signal);
   let t=await measure(job,'initialScanMs',refresh),last={},cost=0;
@@ -157,12 +172,10 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work}){
    if(signal.aborted)return stop('cancelled');
    if(job.receipts.length>=p.maxCalls||job.tokens>=p.stopAfterTokens)return stop('budget_stop');
    job.stage='routing';
-   const {s}=B.resources({profile,telemetry:t,strict:true});
+   const {s,profileCents}=B.resources({profile,telemetry:t,strict:true});
    B.checkRoles(s,parts);
-   prepare(s,avoid,cost);
-   const original=order.filter(i=>!done.has(i));
-   const pending=original.map(i=>({...parts[i],after:parts[i].after.filter(n=>!done.has(n-1)).map(n=>original.indexOf(n-1)+1)}));
-   s.parts=pending;
+   const {original,requests}=prepare(s,{avoid,cost,job,profileCents,parts,done});
+   const pending=s.parts;
    const pressured=R.ids.filter(id=>(spent[id]||0)>=p.switchAfterTokens);
    const first=R.plan(s);
    // Soft token threshold changes choices only if coverage and quality are preserved.
@@ -178,7 +191,7 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work}){
    });
    job.decisions.push({at:t.at,assigned:next,changes});last=next;
    const k=result.rows.findIndex((r,j)=>r.id!=='stop'&&!pending[j].after.length);
-   if(k<0)return stop('paused');
+   if(k<0)return stop(result.rows.some(r=>r.budgetBlock)?'budget_stop':'paused');
    const row=result.rows[k],i=original[k],id=row.id,part=parts[i];
    if(part.privacy==='local_only')return stop('privacy_stop');
    const previous=attempts[i],escalate=previous?.attempt||0;
@@ -186,15 +199,7 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work}){
    // A rescan may remove the model that made escalation possible.
    if(previous?.pool===id&&sameSettings(previous,route)){avoid.add(id);continue}
    if(!R.slug(route.model))return stop('unsupported');
-   const target=job.targets[i];
-   const task={target,request:part.text,role:R.roleNames(s)[part.role],
-    dependencies:part.after.map(n=>({file:job.targets[n-1],content:done.get(n-1)}))};
-   if(id==='ds'){
-    const price=s.pools.ds.pricing;
-    const upper=R.apiCost({pricing:price},{input:Buffer.byteLength(JSON.stringify(task))+2048,cached:0,output:4096});
-    if(upper>s.pools.ds.cash||price.hit>price.miss||price.miss<=0||price.output<=0){avoid.add('ds');continue}
-   }
-   if(job.tokens+row.n>p.stopAfterTokens)return stop('budget_stop');
+   const task=requests[k],target=task.target;
    const rec={task:i+1,target,...route,estimatedTokens:row.n,durationMs:null,scanMs:null,usage:null,
     usageStatus:'unknown',attempt:escalate+1,before:readings(t),state:'running'};
    job.receipts.push(rec);
