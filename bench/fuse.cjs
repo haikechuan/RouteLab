@@ -13,7 +13,7 @@ const B=require('../bridge.cjs');
 const root=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'rl-fuse-'));
 
 function dshOk(){
- return {state:'ok',version:'0.3.0-rc.4',models:['deepseek-flash','deepseek-v4-pro'],quotaMode:'ledger',
+ return {state:'ok',cliReady:true,loginState:'operator_confirmed',walletBinding:'unbound',version:'0.3.0-rc.4',models:['deepseek-flash','deepseek-v4-pro'],quotaMode:'ledger',
   capabilities:{headless:true,json:true,patch:true,model:true,structured:true}};
 }
 function sub(left,week=left,reset=null){
@@ -69,7 +69,7 @@ async function testCrossWindowMemoryCalibration(){
  let now=Date.now()-8*PERIOD;
  const dir=path.join(root,'ledger-memory');
  const book=openLedger({dir,clock:()=>now,env:{}});
- // Record 4 real dsh normal runs (~2.5k–3.1k) despite static prior 15,000
+ // Record 4 synthetic dsh normal runs (~2.5k–3.1k) despite static prior 15,000
  for(const actual of [2400,2800,3100,2900]){
   const id=randomUUID()+':1:1';
   assert.equal(book.reserve({id,pool:'dsh',tokens:15000,estimate:15000,level:'normal'}),'reserved');
@@ -80,7 +80,8 @@ async function testCrossWindowMemoryCalibration(){
  for(const actual of [52000,22000,24000,23000]){
   now+=PERIOD+60000;
   const id=randomUUID()+':1:1';
-  assert.equal(book.reserve({id,pool:'agy',tokens:15000,estimate:15000,level:'normal'}),'reserved');
+  const hold=estimateBand(book.view().memory,'agy','normal',15000).expected;
+  assert.equal(book.reserve({id,pool:'agy',tokens:hold,estimate:15000,level:'normal'}),'reserved');
   book.submit(id,{id:'agy'});book.settle(id,'confirmed',actual);
  }
  // Cross 5h window boundary -> spent resets, but memory persists!
@@ -149,7 +150,8 @@ async function testBorderlineSwingUserDecision(){
  assert.equal(paused.receipts.length,0);
 
  // User agrees to proceed -> approveContinue with allowBorderline -> succeeds!
- approveContinue(outDir,pid,{allowBorderline:true});
+ assert.equal(paused.decision.grant.maxTokens,14465);
+ approveContinue(outDir,pid,paused.decision.grant);
  runner.begin(pid,planData);
  await runner.wait();
  const done=runner.status(pid);
@@ -193,9 +195,12 @@ async function testSubscriptionRedlineExhaustionAndFallback(){
  // Step 2: user approves exhausting subscription -> Task 1 runs on agy -> agy drops to 0%
  // Before Task 2, all subscriptions are exhausted -> pauses and asks fallback_to_ledger_agent!
  const pid=randomUUID();
- approve(outDir,pid,{allowExhaustSubscription:true});
+ approve(outDir,pid);
  runner.begin(pid,{parts});
  await runner.wait();
+ const near=runner.status(pid).decision;
+ assert.equal(near.kind,'near_redline');
+ approveContinue(outDir,pid,near.grant);runner.begin(pid);await runner.wait();
  const mid=runner.status(pid);
  assert.equal(mid.state,'confirmation_required');
  assert.deepEqual(mid.completed,[1]);
@@ -203,11 +208,11 @@ async function testSubscriptionRedlineExhaustionAndFallback(){
  assert.equal(mid.decision.kind,'fallback_to_ledger_agent');
  assert.equal(mid.decision.option,'allowLedgerFallback');
  assert.equal(mid.decision.walletVerified,false);
- assert.equal(mid.decision.runUntilExhaustedWarning,true);
+ assert.equal(mid.decision.walletUnverified,true);
  assert.match(mid.decision.prompt,/未接入余额查询/);
 
  // Step 3: user agrees to switch to dsh until completion -> Task 2 runs on dsh -> completed + warning notice!
- approveContinue(outDir,pid,{allowLedgerFallback:true});
+ approveContinue(outDir,pid,mid.decision.grant);
  runner.begin(pid,{parts});
  await runner.wait();
  const done=runner.status(pid);
@@ -222,10 +227,12 @@ async function testSubscriptionRedlineExhaustionAndFallback(){
   return {error:'quota_exhausted',submitted:true};
  }});
  const pidEx=randomUUID();
- approve(outDir,pidEx,{allowLedgerFallback:true});
+ approve(outDir,pidEx);
  runnerEx.begin(pidEx,{parts:[{...parts[1],after:[]}]});
  await runnerEx.wait();
+ approveContinue(outDir,pidEx,runnerEx.status(pidEx).decision.grant);runnerEx.begin(pidEx);await runnerEx.wait();
  const exJob=runnerEx.status(pidEx);
+ assert(exJob.reconciliationRequired);assert.equal(exJob.receipts.length,1);
  assert.equal(exJob.state,'exhausted');
  assert.equal(exJob.exhausted.pool,'dsh');
  assert.equal(exJob.exhausted.rechargeRequired,true);
@@ -241,7 +248,7 @@ async function testLowWalletBalanceAndRechargeReminder(){
   at:new Date().toISOString(),
   codex:{state:'blocked',models:[],windows:[]},
   agy:{...sub(0,0),models:['gemini-medium'],capabilities:{model:true,effort:true,structured:true}},
-  dsh:dshOk(),
+  dsh:{...dshOk(),walletBinding:'operator_confirmed'},
   ds:{state:'ok',cents,models:['deepseek-flash']}
  });
  const runner=executor({dir:outDir,ledger,scan,work:async args=>{
@@ -259,10 +266,13 @@ async function testLowWalletBalanceAndRechargeReminder(){
 
  // User approves fallback, then low_wallet_balance asks whether to continue with recharge warning
  const pid=randomUUID();
- approve(outDir,pid,{allowLedgerFallback:true});
+ approve(outDir,pid);
  runner.begin(pid,planData);
  await runner.wait();
+ const fallback=runner.status(pid).decision;
+ approveContinue(outDir,pid,fallback.grant);runner.begin(pid);await runner.wait();
  const low=runner.status(pid);
+ assert.notEqual(fallback.decisionId,low.decision.decisionId);
  assert.equal(low.state,'confirmation_required');
  assert.equal(low.decision.kind,'low_wallet_balance');
  assert.equal(low.decision.option,'allowLowBalanceContinue');
@@ -270,7 +280,7 @@ async function testLowWalletBalanceAndRechargeReminder(){
  assert.match(low.decision.prompt,/充值/);
 
  // User agrees to continue -> completes AND attaches rechargeReminder + notice!
- approveContinue(outDir,pid,{allowLowBalanceContinue:true});
+ approveContinue(outDir,pid,low.decision.grant);
  runner.begin(pid,planData);
  await runner.wait();
  const done=runner.status(pid);
@@ -323,7 +333,10 @@ async function testLocalServerDecideEndpoint(){
   // Confirm without required consentOptions fails
   await ui('confirm',{id:plan.planId,nonce:st1.nonce,consent:true},400);
   // Confirm with allowExhaustSubscription succeeds
-  await ui('confirm',{id:plan.planId,nonce:st1.nonce,consent:true,consentOptions:{allowExhaustSubscription:true}});
+  for(const consentOptions of [{allowExhaustSubscription:true},{...plan.decision.grant,pool:'qoder'},
+    {...plan.decision.grant,allowLedgerFallback:true},{...plan.decision.grant,calls:2}])
+   await ui('confirm',{id:plan.planId,nonce:st1.nonce,consent:true,consentOptions},400);
+  await ui('confirm',{id:plan.planId,nonce:st1.nonce,consent:true,consentOptions:plan.decision.grant});
   // Wait for confirmation_required on fallback_to_ledger_agent
   let mid;
   for(let i=0;i<80;i++){
@@ -333,7 +346,12 @@ async function testLocalServerDecideEndpoint(){
   }
   assert(mid&&mid.job.decision.kind==='fallback_to_ledger_agent');
   // Operator sends decide with allowLedgerFallback
-  await ui('decide',{id:plan.planId,nonce:mid.nonce,consent:true,consentOptions:{allowLedgerFallback:true}});
+  assert.notEqual(mid.nonce,st1.nonce);
+  const request={id:plan.planId,nonce:mid.nonce,consent:true,consentOptions:mid.job.decision.grant};
+  await ui('decide',{...request,nonce:st1.nonce},400);
+  await ui('decide',{...request,consentOptions:plan.decision.grant},400);
+  await ui('decide',{...request,allowBorderline:true},400);
+  await ui('decide',request);await ui('decide',request,400);
   let final;
   for(let i=0;i<80;i++){
    const cur=(await ui('state')).list.find(x=>x.preview.planId===plan.planId);
@@ -342,6 +360,24 @@ async function testLocalServerDecideEndpoint(){
   }
   assert(final&&final.state==='completed');
   assert.deepEqual(final.receipts.map(r=>r.pool),['agy','dsh']);
+  // Two new plans on one local peer. A paused plan stays active until explicit cancellation.
+  const create=()=>ui('plan',{tasks:[1,2].map(n=>({text:'task '+n,role:'通用编码',level:'常规',format:'js',after:n===2?[1]:[],privacy:'any'}))});
+  const next=await create(),other=await create();
+  const item=async id=>(await ui('state')).list.find(x=>x.preview.planId===id);
+  const confirm=async(p,expected)=>ui('confirm',{id:p.planId,nonce:(await item(p.planId)).nonce,consent:true,consentOptions:p.decision.grant},expected);
+  await confirm(next,200);
+  let paused;
+  for(let i=0;i<80;i++){
+   paused=await item(next.planId);
+   if(paused.job.state==='confirmation_required')break;
+   await new Promise(r=>setTimeout(r,20));
+  }
+  assert.equal(paused.job.state,'confirmation_required');
+  await confirm(other,400);
+  const ref={id:next.planId,nonce:paused.nonce};
+  assert.equal((await ui('cancel',ref)).state,'cancelled');
+  assert.equal((await item(next.planId)).job.state,'cancelled');
+  await ui('decide',{...ref,consent:true,consentOptions:paused.job.decision.grant},400);
  }finally{await service.close()}
 }
 

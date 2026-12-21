@@ -15,7 +15,11 @@ if(!version.includes('-')){
 }
 const env=require('../probes.cjs').childEnv();
 delete env.ROUTELAB_IN_PROBE;
-for(const entry of ['build.cjs --check','test.cjs','bench/routing.cjs','bench/adapters.cjs','bench/fuse.cjs','bench/workers.cjs','bench/execution.cjs','bench/telemetry.cjs','bench/probes.cjs','bench/transport.cjs','bench/control.cjs','bench/contract.cjs','bench/ledger.cjs','bench/recovery.cjs','bench/replay.cjs','bench/local.cjs','bench/artifacts.cjs','examples/plan.cjs','bench/frontend.cjs','integration.cjs']){
- const r=spawnSync(process.execPath,entry.split(' '),{env,cwd:root,stdio:'inherit',windowsHide:true});
- if(r.status!==0)throw Error('Failed: '+entry);
+for(const entry of ['build.cjs --check','test.cjs','bench/routing.cjs','bench/adapters.cjs','bench/fuse.cjs','bench/scope.cjs','bench/windows.cjs','bench/workers.cjs','bench/execution.cjs','bench/telemetry.cjs','bench/probes.cjs','bench/transport.cjs','bench/control.cjs','bench/contract.cjs','bench/ledger.cjs','bench/recovery.cjs','bench/replay.cjs','bench/local.cjs','bench/artifacts.cjs','examples/plan.cjs','bench/frontend.cjs','integration.cjs']){
+ const tmp=fs.mkdtempSync(path.join(fs.realpathSync(require('node:os').tmpdir()),'rl-check-'));
+ try{
+  const r=spawnSync(process.execPath,entry.split(' '),{
+   env:{...env,ROUTELAB_HOME:tmp},cwd:root,stdio:'inherit',windowsHide:true});
+  if(r.status!==0)throw Error('Failed: '+entry);
+ }finally{fs.rmSync(tmp,{recursive:true,force:true,maxRetries:3})}
 }

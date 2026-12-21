@@ -4,7 +4,8 @@ const {randomUUID,randomBytes}=require('node:crypto');
 const {session,queue}=require('./mcp.cjs');
 const {executor,environment,resetsOf}=require('./execution.cjs');
 const {openLedger,home,ensure}=require('./ledger.cjs');
-const {normalizeConsent,hasConsent}=require('./approve.cjs');
+const {strictGrant}=require('./approve.cjs');
+const {openOperator}=require('./probes.cjs');
 const {address,frames}=require('./gateway.cjs');
 const R=require('./router.js'),T=require('./telemetry.cjs'),B=require('./bridge.cjs'),A=require('./adapters.cjs');
 const now=()=>Date.now();
@@ -16,7 +17,7 @@ const listen=(server,...args)=>new Promise((resolve,reject)=>{
 function safeStatus(t){
  const pool=x=>({state:x.state,models:x.models,windows:x.windows,group:x.selectedGroup});
  const extra=Object.fromEntries(A.all().filter(a=>a.quotaMode==='ledger'&&t[a.id]).map(a=>[a.id,{
-  state:t[a.id].state,models:t[a.id].models,version:t[a.id].version??null,quotaMode:'ledger',capabilities:t[a.id].capabilities
+  state:t[a.id].state,...(a.id==='dsh'?{cliReady:t.dsh.cliReady,loginState:t.dsh.loginState,walletBinding:t.dsh.walletBinding}:{}),models:t[a.id].models,version:t[a.id].version??null,quotaMode:'ledger',capabilities:t[a.id].capabilities
  }]));
  return {at:t.at,codex:pool(t.codex),agy:pool(t.agy),...extra,ds:{state:t.ds.state,cents:t.ds.cents??null,models:t.ds.models}};
 }
@@ -38,9 +39,20 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
  });
  const secret=randomBytes(32).toString('hex');
  let origin,closed=false,latest=null;
+ function remove(id,x){
+  if(x.job?.decision)x.runner.cancel(id);
+  plans.delete(id);
+ }
+ function track(id,item,job){
+  item.job=job;runners.add(item.runner);
+  item.runner.wait().then(()=>{
+   item.job=item.runner.status(id);item.time=now();runners.delete(item.runner);
+   if(item.job.decision)item.nonce=randomUUID();
+  });
+ }
  function prune(){
   for(const [id,x] of plans){
-   if(x.job?.state!=='running'&&now()-x.time>ttl)plans.delete(id);
+   if(x.job?.state!=='running'&&now()-x.time>ttl)remove(id,x);
   }
  }
  function createPeer(source){
@@ -71,19 +83,15 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
     },
     run:async(consentOptions)=>{
     if(closed||plans.get(id)?.preview!==preview)throw Error('计划已过期');
-    const consent=normalizeConsent(consentOptions);
-    if(preview.execution.next==='ask_user_confirmation'&&preview.decision?.option&&!consent[preview.decision.option])
-     throw Error('请先确认是否放行本次边界/切换风险。');
+    const expected=preview.decision?.grant;
+    if(!expected&&consentOptions!=null)throw Error('当前计划无可放行的风险。');
+    const consent=expected?strictGrant(consentOptions,expected):null;
     allowed={id,consent,isContinue:false};
     try{
      const reply=dispatch(request('execute',{planId:id}));
      const job=reply?.result?.structuredContent;
      if(!job||job.state!=='running')throw Error('无法启动，请检查是否已有任务运行。');
-     const item=plans.get(id);
-     item.job=job;runners.add(runner);
-     runner.wait().then(()=>{
-      item.job=runner.status(id);item.time=now();runners.delete(runner);
-     });
+     track(id,plans.get(id),job);
      return job;
     }finally{allowed=null}
    },
@@ -91,18 +99,13 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
     const item=plans.get(id);
     if(closed||!item?.job||!['confirmation_required','budget_stop'].includes(item.job.state)||!item.job.decision)
      throw Error('当前计划不在等待确认状态。');
-    const consent=normalizeConsent(consentOptions);
-    if(!hasConsent(consent)||(item.job.decision.option&&!consent[item.job.decision.option]))
-     throw Error('请明确勾选对应的放行确认选项。');
+    const consent=strictGrant(consentOptions,item.job.decision.grant);
     allowed={id,consent,isContinue:true};
     try{
      const reply=dispatch(request('execute',{planId:id}));
      const job=reply?.result?.structuredContent;
      if(!job||job.state!=='running')throw Error('无法继续执行，请检查状态。');
-     item.job=job;runners.add(runner);
-     runner.wait().then(()=>{
-      item.job=runner.status(id);item.time=now();runners.delete(runner);
-     });
+     track(id,item,job);
      return job;
     }finally{allowed=null}
    }});
@@ -123,6 +126,10 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
      const value={planId:id,state:'cancelled',executed:false};
      return {jsonrpc:'2.0',id:message.id,result:{structuredContent:value,content:[{type:'text',text:JSON.stringify(value)}]}};
     }
+    const reply=core(message,telemetry);
+    const job=reply?.result?.structuredContent;
+    if(job?.state==='cancelled')plans.get(id).job=job;
+    return reply;
    }
    return core(message,telemetry);
   }
@@ -176,8 +183,10 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
   const item=plans.get(id);
   if(!item||!nonce||nonce!==item.nonce)throw Error('计划已变更，请重新核对。');
   if(action==='replan'&&!item.job)return item.replan();
-  if(action==='dismiss'&&item.job?.state!=='running'){plans.delete(id);return {removed:true}}
-  if(action==='cancel'&&item.job?.state==='running')return item.runner.cancel(id);
+   if(action==='dismiss'&&item.job?.state!=='running'){remove(id,item);return {removed:true}}
+   if(action==='cancel'&&(item.job?.state==='running'||item.job?.decision))return item.job=item.runner.cancel(id);
+   if(['confirm','decide'].includes(action)&&Object.keys(body).some(k=>!['action','id','nonce','consent','consentOptions'].includes(k)))
+    throw Error('无效确认参数。');
   if(action==='confirm'&&!item.job&&['await_confirmation','ask_user_confirmation'].includes(item.preview.execution.next)&&body.consent===true){
    return item.run(body.consentOptions);
   }
@@ -237,7 +246,7 @@ if(require.main===module){
   process.once('SIGINT',stop);process.once('SIGTERM',stop);
   console.log('RouteLab · 本机实验台。请保持本窗口运行，按 Ctrl+C 停止。授权链接仅供本人使用。');
   if(process.argv.includes('--open')&&process.platform==='win32'){
-   require('node:child_process').execFile('explorer.exe',[service.operatorUrl],{windowsHide:true},err=>{
+   openOperator(service.operatorUrl,err=>{
     if(err&&process.stdout.isTTY)console.log(service.operatorUrl);
    });
   }else console.log(service.operatorUrl);

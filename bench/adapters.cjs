@@ -71,20 +71,26 @@ async function testCodecs(){
 }
 
 async function testMultiAgentRouting(){
- // Verify telemetry.readDsh capability parsing with fake runner
- const prevKey=process.env.DEEPSEEK_API_KEY;
- process.env.DEEPSEEK_API_KEY='fixture-check-only';
- try{
-  const probed=await T.readDsh('dsh',async(file,args)=>{
-   if(args[0]==='--version')return {ok:true,out:'0.3.0-rc.4'};
-   return {ok:true,out:'Usage: dsh --profile headless --patch <path> --json',help:'Usage: dsh --profile headless --patch <path> --json'};
-  });
-  assert.equal(probed.state,'ok');
-  assert.equal(probed.quotaMode,'ledger');
-  assert.deepEqual(probed.models,['deepseek-flash','deepseek-v4-pro']);
- }finally{
-  if(prevKey===undefined)delete process.env.DEEPSEEK_API_KEY;else process.env.DEEPSEEK_API_KEY=prevKey;
- }
+ // The probe only sees CLI capabilities and operator attestations, never a credentials file.
+ const key='fixture-check-only';
+ const pin=require('node:crypto').createHash('sha256').update(key).digest('hex');
+ const probe=env=>T.readDsh('dsh',async(file,args)=>args[0]==='--version'?
+  {ok:true,out:'0.3.0-rc.4'}:{ok:true,out:'Usage: dsh --profile headless --patch <path> --json'},env);
+ const onlyKey=await probe({DEEPSEEK_API_KEY:key,ROUTELAB_DSH_WALLET_KEY_SHA256:pin});
+ assert.equal(onlyKey.cliReady,true);assert.equal(onlyKey.state,'login');assert.equal(onlyKey.walletBinding,'unbound');
+ const login={ROUTELAB_DSH_LOGIN_CONFIRMED:'1'};
+ const bad=await T.readDsh('dsh',async()=>({out:'headless --json --patch',auth:true,error:'login'}),login);
+ assert.equal(bad.loginState,'login_required');assert.equal(bad.state,'login');
+ assert.equal((await T.readDsh(null,null,login)).cliReady,false);
+ const probed=await probe(login);
+ assert.equal(probed.state,'ok');assert.equal(probed.walletBinding,'unbound');
+ assert.equal(probed.quotaMode,'ledger');assert.deepEqual(probed.models,['deepseek-flash','deepseek-v4-pro']);
+ const bound={...login,DEEPSEEK_API_KEY:key,ROUTELAB_DSH_WALLET_KEY_SHA256:pin};
+ assert.equal((await probe(bound)).walletBinding,'operator_confirmed');
+ assert.equal((await probe({...bound,DEEPSEEK_API_KEY:'other'})).walletBinding,'unbound');
+ assert.equal((await probe({...bound,ROUTELAB_DSH_PROVIDER:'custom'})).walletBinding,'unbound');
+ assert(!JSON.stringify(await probe(bound)).includes(pin));
+ assert(!JSON.stringify(await probe(bound)).includes(key));
 
  // End-to-end 3-Agent execution: Codex unavailable -> dsh handles task 1 -> token_threshold switches task 2 to agy
  const frame=(left=80)=>({state:'ok',windows:[300,10080].map(minutes=>({minutes,remaining:left,reset:null}))});
@@ -92,7 +98,7 @@ async function testMultiAgentRouting(){
   at:new Date().toISOString(),
   codex:{state:'missing',models:[],windows:[]},
   agy:{...frame(70),models:['gemini-medium','gemini-high'],capabilities:{model:true,effort:true,structured:true}},
-  dsh:{state:'ok',version:'0.3.0-rc.4',models:['deepseek-flash','deepseek-v4-pro'],quotaMode:'ledger',capabilities:{headless:true,json:true,patch:true,model:true,structured:true}},
+  dsh:probed,
   ds:{state:'noKey',models:[]}
  });
  const ledger=openLedger({dir:path.join(dir,'ledger-dsh'),limits:{calls:4,tokens:80000,apiCents:0}});

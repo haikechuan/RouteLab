@@ -84,6 +84,8 @@ async function main(){
   const plan=await tool('plan',{tasks});
   assert.equal(plan.execution.mode,'controlled');assert.equal(plan.admission.shared.revision,0);
   const ref={planId:plan.planId};
+  for(const extra of [{consent:true},{allowLedgerFallback:true},{consentOptions:{}},{grant:{}},{decisionId:ref.planId}])
+   await assert.rejects(tool('execute',{...ref,...extra}));
   assert.equal((await tool('execute',ref)).state,'awaiting_confirmation');
   assert(!fs.existsSync(path.join(dir,ref.planId)));
   approve(dir,ref.planId);
@@ -111,6 +113,7 @@ async function main(){
     assert.equal(result.tokens,60);assert.equal(result.unaccountedCalls,0);
    }else{
     assert.equal(result.receipts.length,1);assert.equal(result.receipts[0].usageStatus,'unknown');
+    assert(result.reconciliationRequired);assert.equal(result.rechargeReminder,false);
     assert.equal(result.tokens,null);assert.equal(result.unaccountedCalls,1);
     assert.deepEqual(fs.readdirSync(path.join(dir,planId)),[]);
    }

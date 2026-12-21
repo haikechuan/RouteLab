@@ -8,7 +8,7 @@ const states={completed:'文件已生成',cancelled:'已取消',running:'执行�
  confirmation_required:'待使用者决定',exhausted:'额度/余额已耗尽',
  budget_stop:'达到预算上限',reconciliation_required:'等待核账',pool_busy:'订阅正在使用',shared_budget_stop:'共享预算不足',
  interrupted:'已中断',unknown:'待核对',confirmed:'已确认',not_submitted:'未提交',submitted:'已提交',reserved:'已预留',
- missing_usage:'缺少用量回执',provider_limit:'提供方限流',quota_exhausted:'额度/余额耗尽',invalid_output:'产物格式异常'};
+ authentication:'登录失效或权限不足',transport:'连接异常',missing_usage:'缺少用量回执',provider_limit:'提供方限流',quota_exhausted:'额度/余额耗尽',invalid_output:'产物格式异常'};
 const provider={noKey:'未配置独立 API Key',blocked:'额度或账号受限',login:'需登录',missing:'未检测到',partial:'窗口不完整',timeout:'探测超时',network:'网络异常',invalid:'返回格式异常',unsupported:'暂不支持额度查询'};
 const num=n=>n==null?'未知':n.toLocaleString('zh-CN');
 const money=n=>n==null?'未知':'¥'+(n/100).toFixed(2);
@@ -52,15 +52,16 @@ function pools(){
   node.append(row(el('h3',nameOf(id)),el('span',mark,ok&&['已读取','本地账本'].includes(mark)?'pill':'pill warn')));
   const pWin=state.budget.pools?.[id];
   const usage=pWin?.spent||state.budget.byPool?.[id],held=pWin?.held||state.budget.heldByPool?.[id];
-  const cap=pWin?.limits?.tokens||state.budget.limits.tokens,used=(usage?.tokens||0)+(held?.tokens||0);
-  const pct=Math.max(0,Math.floor((cap-used)/Math.max(1,cap)*100));
-  const dshWallet=id==='dsh'&&latest?.ds?.state==='ok'?latest.ds.cents:null;
+  const cap=pWin?.limits?.tokens??state.budget.limits.tokens,used=(usage?.tokens||0)+(held?.tokens||0);
+  const pct=Math.max(0,Math.ceil((cap-used)/Math.max(1,cap)*100));
+  const dshWallet=id==='dsh'&&p?.walletBinding==='operator_confirmed'&&['ok','blocked'].includes(latest?.ds?.state)?latest.ds.cents:null;
   const value=!p?'等待探测':ok?(isLedger?pct+'%':isApi?money(p.cents):num(short?.remaining)+'%'):provider[p.state]||'用量未知';
   node.append(el('strong',value,ok?'':'unknown'));
   const winLabel=pWin?.until?(pWin.resetSource==='official'?'对齐官方 '+when(pWin.until)+' 重置':'独立窗口至 '+when(pWin.until)):'独立 5h 窗口待启动';
-  node.append(el('small',isLedger?(ok?'独立账本 · 已占 '+num(used)+' / '+num(cap)+' Token'+(dshWallet!=null?' · 钱包 '+money(dshWallet):' · 未接余额查询')+(p.version?' · '+p.version:''):'本地账本配额 · Coding Agent CLI'):
-   isApi?'按量 API · 单计划上限 '+money(state.limits.apiCents):
+  node.append(el('small',isLedger?(ok?'独立账本 · 已占 '+num(used)+' / '+num(cap)+' Token'+(dshWallet!=null?' · 钱包 '+money(dshWallet):' · 未接余额查询')+(p.version?' · '+p.version:''):id==='dsh'&&p?.cliReady?'CLI 可用，尚未确认 DSH 自身登录':'本地账本配额 · Coding Agent CLI'):
+   isApi?'独立 Key 钱包 · 旧版 API 单计划上限 '+money(state.limits.apiCents):
    (ok?'五小时剩余 · 周余 '+num(week?.remaining)+'% · '+when(short?.reset)+' 重置':'五小时 / 每周窗口')));
+  if(pWin&&state.budget.poolIsolated)node.append(el('small','本池余 '+num(pWin.remaining.calls)+' 次 · '+num(pWin.remaining.tokens)+' Token'));
   if(usage?.calls)node.append(el('div','本窗 '+usage.calls+' 次 · '+num(usage.tokens)+' Token · '+winLabel,'hint'));
   const memEntries=Object.entries(state.budget.memory||{}).filter(([k])=>k.startsWith(id+':'));
   if(memEntries.length)node.append(el('small','记忆校准：'+memEntries.map(([k,v])=>k.split(':')[1]+' 均值 '+num(v.weightedMean)+' ('+v.samples+'次)').join(' · ')));
@@ -68,10 +69,12 @@ function pools(){
  }
 }
 function budget(){
- const {spent,held,limits,remaining,until,pending,overrun}=state.budget;
+ const {spent,held,limits,remaining,until,pending}=state.budget;
+ const overrun=state.budget.poolIsolated?Object.values(state.budget.pools).flatMap(p=>p.overrun):state.budget.overrun;
  $('window').textContent=state.budget.poolIsolated?'分池独立窗口 · 订阅对齐官方重置，本地账本各计 5 小时':(until?'本地窗口至 '+when(until):'首次预留起计 5 小时 · 独立于订阅窗口');
  $('counters').replaceChildren();
  for(const [k,label,fmt] of [['calls','调用次数',num],['tokens','Token',num],['apiCents','API 费用',money]]){
+  if(state.budget.poolIsolated&&(k!=='apiCents'||!limits.apiCents))continue;
   const n=el('div'),p=el('progress');p.max=Math.max(1,limits[k]);p.value=remaining[k];
   p.setAttribute('aria-label',label+'剩余');
   n.append(row(el('span',label),el('b',fmt(remaining[k])+' / '+fmt(limits[k]))),p,
@@ -117,7 +120,7 @@ function approval(x,consentOptions){
  $('scope').replaceChildren(el('b',(x.source==='local'?'本机计划':'外部宿主提交')+' · '+p.planId));
  if(p.decision)$('scope').append(el('p',p.decision.prompt,'message'));
  for(const t of p.items)$('scope').append(el('p',t.task+'. '+tasks[t.task-1].text+' → '+(p.manifest?.[t.task-1]||[p.targets[t.task-1]]).join('、')+' · '+t.assigned));
- $('scope').append(el('p','批准范围为当前可用执行器（'+(p.candidates?.length?p.candidates.join('、'):'Codex、Antigravity、DeepSeek Harness')+'）。最多 '+p.limits.maxCalls+' 次，每次 '+p.limits.timeoutSeconds+' 秒，API 上限 '+money(p.limits.apiCents)+'。'));
+ $('scope').append(el('p','常规任务按计划调度。风险放行仅限提示中的单池单次。当前可用执行器（'+(p.candidates?.length?p.candidates.join('、'):'Codex、Antigravity、DeepSeek Harness')+'）。最多 '+p.limits.maxCalls+' 次，每次 '+p.limits.timeoutSeconds+' 秒，API 上限 '+money(p.limits.apiCents)+'。'));
  $('scope').append(el('small','单计划 Token 上限 '+num(p.limits.stopAfterTokens)+' · 切换阈值 '+num(p.limits.switchAfterTokens)+' · '+(state.budget.poolIsolated?'分池独立配额':'共享可用 '+num(state.budget.remaining.tokens))));
  $('review').showModal();
 }
@@ -147,7 +150,7 @@ function queue(){
    d.append(el('p',t.task+'. '+info.text),
     el('small',t.role+' · '+t.level+' · '+(p.manifest?.[t.task-1]||[p.targets[t.task-1]]).join('、')+(t.after.length?' · 依赖 '+t.after.join('、'):'')+(info.privacy==='local_only'?' · 仅限本地':'')+bandTxt),
     el('b','计划选择 '+t.assigned+(t.routing.model?' / '+t.routing.model:'')+(t.routing.effort?' · '+t.routing.effort:'')),
-    el('small',t.reason+(t.reservedTokens>t.tokens?' · 同类任务预留上调至 '+num(t.reservedTokens)+' Token':'')));
+    el('small',t.reason+(t.reservedTokens?' · 预留 '+num(t.reservedTokens)+' Token':'')));
    for(const note of t.routing.notes||[])d.append(el('small',note));
    for(const change of (j?.decisions||[]).flatMap(e=>e.changes).filter(c=>c.task===t.task))
     d.append(el('b','改派 '+nameOf(change.from)+' → '+nameOf(change.to)+' · '+({token_threshold:'用量阈值',worker_unavailable:'执行器不可用',fresh_quota_or_reservation:'额度或预留变化'}[change.reason]||change.reason)));
@@ -162,13 +165,13 @@ function queue(){
   if(j)n.append(el('p','已写入 '+j.completed.length+'/'+p.items.length+' 项 · 已确认 '+num(j.confirmedTokens)+' Token · 用量未知 '+j.unaccountedCalls+' 次','hint'));
   if(j?.completed.length)n.append(el('small','文件位置　'+state.dir+' / '+p.planId+'　请另行审查和运行。'));
   const line=row();line.classList.add('actions');
-  if(j?.state==='running')line.append(btn('停止后续派单',async()=>{await api('cancel',params);await refresh()}));
+  if(j?.state==='running'||j?.decision)line.append(btn('停止后续派单',async()=>{await api('cancel',params);await refresh()}));
   else line.append(btn('移除卡片',async()=>{await api('dismiss',params);await refresh()}));
   if(!j)line.append(btn('刷新并复算',async()=>{await api('replan',params);await refresh()}));
   if(!j&&p.execution.next==='await_confirmation')line.append(btn('核对并执行',()=>approval(x),'primary'));
-  if(!j&&p.execution.next==='ask_user_confirmation'&&p.decision)line.append(btn('确认并放行执行',()=>approval(x,{[p.decision.option]:true}),'primary'));
+  if(!j&&p.execution.next==='ask_user_confirmation'&&p.decision)line.append(btn('确认并放行执行',()=>approval(x,p.decision.grant),'primary'));
   if(j&&['confirmation_required','budget_stop'].includes(j.state)&&j.decision)
-   line.append(btn('同意并继续执行',async()=>{await api('decide',{...params,consent:true,consentOptions:{[j.decision.option]:true}});await refresh()},'primary'));
+   line.append(btn('同意并继续执行',async()=>{await api('decide',{...params,consent:true,consentOptions:j.decision.grant});await refresh()},'primary'));
   n.append(line);$('queue').append(n);
  }
 }
