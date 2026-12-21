@@ -156,6 +156,7 @@ function session(opts={}){
     if(t.name==='routelab_status'||actions.includes(t))return t;
     if(t.name==='routelab_plan'){
      t=structuredClone(t);t.inputSchema.properties.tasks.items.properties.role.enum=discoverRoles();
+     if(opts.runner)t.description='在受控入口提交 1 至 6 项任务，逐项填写 after 与白名单 format。规划本身不执行。由本人独立批准，使用 routelab_execute 请求执行、routelab_progress 核对。未批准时等待，不能替用户操作。';
      if(opts.runner)t.inputSchema.properties.tasks.items.properties.format={type:"string",enum:E.formats,description:'单文件后缀，或 web（三个静态文件）、android（三个源码片段）。仅生成文件，不能自行构建、安装或修改现有目录。'};
     }
     return {...t,description:t.description+noFallback+(opts.preview?' 自动更新本机分工快照。':''),

@@ -81,7 +81,8 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
   };
   const core=session({runner,live:true,strict:true,profile,onPlan});
   function dispatch(message,telemetry){
-   const tool=message?.method==='tools/call'?message.params:null;
+   if(message?.jsonrpc!=='2.0'||(typeof message.id!=='string'&&!Number.isSafeInteger(message.id)))return core(message,telemetry);
+   const tool=message.method==='tools/call'?message.params:null;
    if(tool&&['routelab_execute','routelab_replan','routelab_progress','routelab_cancel'].includes(tool.name)){
     const id=tool.arguments?.planId,item=plans.get(id);
     if(!item||item.runner!==runner||(!item.job&&now()-item.time>ttl))

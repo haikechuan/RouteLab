@@ -42,7 +42,8 @@ async function single(socket,wait){
  const tool=async(name,args)=>(await rpc('tools/call',{name:'routelab_'+name,arguments:args})).structuredContent;
  const plan=await tool('plan',input);
  console.log(JSON.stringify(plan));
- if(!wait||plan.execution.next!=='await_confirmation')return;
+ if(!wait)return;
+ if(plan.execution.next!=='await_confirmation'){process.exitCode=2;return}
  const ref={planId:plan.planId};
  let job=await tool('execute',ref);
  while(job.state==='awaiting_confirmation'||job.state==='running'){
