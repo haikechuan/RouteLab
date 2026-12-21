@@ -26,7 +26,7 @@ async function dsh(){
  const ctx={root:{},logger:console,tools:{register(def){defs.set(def.name,def);return ()=>defs.delete(def.name)}},
   effect(f){dispose.push(f())}};
  try{
-  await bridge.apply(ctx,{transport:'stdio',serverName:'routelab',command:process.execPath,args,cwd:root,env:{},
+  await bridge.apply(ctx,{transport:'stdio',serverName:'routelab',command:process.execPath,args,cwd:root,env:require('../probes.cjs').childEnv(),
     toolCallTimeoutMs:12000,failOnStartupError:true});
   await verify('DeepSeek Harness MCP client '+require(path.join(dir,'package.json')).version,
    (k,a)=>defs.get('mcp__routelab__'+k).execute(a,{signal:AbortSignal.timeout(12000)}));
@@ -36,7 +36,7 @@ async function codex(){
  const bin=require('../telemetry.cjs').inventory().paths.codex;
  assert(bin,'Codex executable not detected');
  const config=['-c','mcp_servers.routelab.command='+JSON.stringify(process.execPath),'-c','mcp_servers.routelab.args='+JSON.stringify(args)];
- const proc=spawn(bin,['app-server','--stdio',...config],{windowsHide:true,stdio:['pipe','pipe','ignore']});
+ const proc=spawn(bin,['app-server','--stdio',...config],{windowsHide:true,env:require('../probes.cjs').childEnv(),stdio:['pipe','pipe','ignore']});
  let seq=0;const waiting=new Map();
  function request(method,params){
   return new Promise((resolve,reject)=>{

@@ -1,7 +1,7 @@
 'use strict';
 // Resolve literal launch targets, never interpret a shell wrapper or forward its arguments.
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {execFileSync}=require('node:child_process');
+const {execFileSync,execFile}=require('node:child_process');
 const win=process.platform==='win32';
 let winPathCache={at:0,dirs:[]};
 function refreshPath(){winPathCache={at:0,dirs:[]}}
@@ -12,12 +12,12 @@ function winUserPath(){
  const dirs=[];
  try{
   const reg=path.join(process.env.SystemRoot||'C:\\Windows','System32','reg.exe');
-  const out=execFileSync(reg,['query','HKCU\\Environment','/v','Path'],{encoding:'utf8',timeout:800,windowsHide:true});
+  const out=execFileSync(reg,['query','HKCU\\Environment','/v','Path'],{encoding:'utf8',timeout:800,windowsHide:true,env:childEnv()});
   const m=out.match(/Path\s+REG_(?:EXPAND_)?SZ\s+(.+)/i);
   if(m){
    for(const raw of m[1].trim().split(';')){
-    const expanded=raw.trim().replace(/^"|"$/g,'').replace(/%([^%]+)%/g,(_,k)=>process.env[k]||'');
-    if(expanded)dirs.push(expanded);
+    const expanded=raw.trim().replace(/^"|"$/g,'').replace(/%(USERPROFILE|LOCALAPPDATA|APPDATA|PROGRAMFILES(?:\(x86\))?|SystemRoot|SystemDrive)%/gi,(m,k)=>process.env[k]||m);
+    if(!/[%\uFFFD]/.test(expanded)&&allowedDir(expanded))dirs.push(expanded);
    }
   }
  }catch{}
@@ -78,8 +78,15 @@ function childEnv(env=process.env){
  for(const [k,v] of Object.entries(env)){
   if(/^PATH$/i.test(k)){
    safe[k]=v.split(path.delimiter).map(d=>d.trim().replace(/^"|"$/g,'')).filter(d=>allowedDir(d)&&allowedDir(d,os.homedir())).join(path.delimiter);
+  }else if(/^(?:HTTPS?|ALL)_PROXY$/i.test(k)&&v.includes('@')){
+   continue; // Authenticated proxy URLs also carry credentials.
   }else if(/^(PATHEXT|COMSPEC|SYSTEMROOT|WINDIR|HOMEDRIVE|HOMEPATH|USERNAME|USERPROFILE|HOME|TMP|TEMP|TMPDIR|APPDATA|LOCALAPPDATA|PROGRAMDATA|LANG|LC_ALL|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|CODEX_HOME|DSH_HOME|XDG_CONFIG_HOME|XDG_DATA_HOME|XDG_CACHE_HOME|SYSTEMDRIVE|PROGRAMFILES|PROGRAMFILES\(X86\))$/i.test(k))safe[k]=v;
  }
  return safe;
 }
-module.exports={executable,resolveCli,allowedDir,childEnv,refreshPath};
+function openOperator(url,callback){
+ if(!/^http:\/\/127\.0\.0\.1:\d{1,5}\/#[a-f0-9]{64}$/.test(url))throw Error('无效实验台地址。');
+ const exe=path.win32.join(process.env.SystemRoot||'C:\\Windows','explorer.exe');
+ execFile(exe,[url],{windowsHide:true,env:childEnv()},callback);
+}
+module.exports={executable,resolveCli,allowedDir,childEnv,refreshPath,openOperator};

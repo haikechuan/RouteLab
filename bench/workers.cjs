@@ -32,6 +32,16 @@ const agy={event:'result',result:{status:'SUCCESS',num_turns:1,structured_output
 const opts=(id='codex',signal=new AbortController().signal)=>({id,signal,model:'fixture',effort:'medium',
  task:{request:'fixture text'},timeoutSeconds:2});
 async function main(){
+ for(const [msg,expected] of [['HTTP 402','quota_exhausted'],['ACCOUNT_QUOTA','quota_exhausted'],
+  ['余额不足','quota_exhausted'],['HTTP 429 ACCOUNT_QUOTA','provider_limit'],['429 Too Many Requests','provider_limit'],
+  ['RESOURCE_EXHAUSTED','provider_limit'],['HTTP 401','authentication'],['HTTP 403','authentication'],
+  ['fetch failed ECONNRESET','transport'],['temporary error for 402 tokens','worker_failed']]){
+  assert.equal(W.classifyFailure(msg),expected,msg);
+ }
+ assert.equal(W.classifyFailure('',JSON.stringify({type:'error',error:{status:429,message:'余额不足'}})),'provider_limit');
+ assert.equal(W.classifyFailure('',JSON.stringify({type:'final',reason:{kind:'error',error:{code:'ACCOUNT_QUOTA'}}})),'quota_exhausted');
+ assert.equal(W.classifyFailure('',JSON.stringify({type:'final',reason:{kind:'completed'},text:'HTTP 402 余额不足'})),'worker_failed');
+ assert.equal(W.classifyFailure('',JSON.stringify({type:'status',usage:{total:402}})),'worker_failed');
  assert.deepEqual(await W.work(opts()),{error:'not_authorized',submitted:false});
  const base={prompt_tokens:3,completion_tokens:5};
  for(const extra of [{reasoning_output_tokens:2},{output_tokens_details:{reasoning_tokens:2}},

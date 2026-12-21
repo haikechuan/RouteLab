@@ -48,7 +48,7 @@ async function main(){
  try{
   const dir=path.join(root,'pool');
   for(let i=0;i<20;i++){
-   const child=fork(__filename,['race',dir],{windowsHide:true});
+   const child=fork(__filename,['race',dir],{windowsHide:true,env:require('../probes.cjs').childEnv()});
    children.push({child,ready:once(child,'message'),closed:once(child,'exit')});
   }
   let timer;
