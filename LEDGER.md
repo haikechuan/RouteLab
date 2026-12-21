@@ -11,7 +11,22 @@ RouteLab 在一个本机数据目录中共享账本。默认采用单用户、�
 
 ## 数据位置和配置
 
-Windows 有 D 盘时，默认目录为 `D:\App-Data\RouteLab`，其他情况使用用户目录下的 `.routelab`。本机操作人可在启动前设置 `ROUTELAB_HOME` 为绝对本地路径。共享目录需要支持文件硬链接。避免网络盘、同步盘和符号链接。账本位于 `ledger`，实验台产物位于 `outputs/<planId>`。显式使用 `mcp.cjs --execute` 时只有产物使用指定目录。
+按以下优先级选择目录。实验台、MCP、JSON 网关与恢复命令必须使用同一目录。切换到空目录会启用独立账本，原有预留不会随之转移。
+
+1. 启动前显式设置的 `ROUTELAB_HOME` 优先。使用可写、支持硬链接的本机绝对路径，避免网络盘、同步盘、符号链接和盘符根目录。
+2. Windows 检测到旧版 `D:\App-Data\RouteLab\ledger` 时，沿用 `D:\App-Data\RouteLab`，保留预留与历史。仅有 D 盘不会触发此行为。
+3. 其余情况使用当前用户主目录下的 `.routelab`。Windows 通常为 `%USERPROFILE%\.routelab`，macOS 和 Linux 通常为 `~/.routelab`。
+
+需要改目录时，可在 PowerShell 中这样启动。
+
+```powershell
+$env:ROUTELAB_HOME = Join-Path $HOME 'RouteLab-data'
+node local-server.cjs
+```
+
+macOS 或 Linux 可运行 `export ROUTELAB_HOME="$HOME/RouteLab-data"` 后启动服务。这些设置仅影响当前终端及其子进程。独立启动的宿主也要获得相同的环境变量。已有用户升级前请先核对旧路径和未结项，程序不会自动搬迁文件。
+
+账本位于 `ledger`，实验台产物位于 `outputs/<planId>`。显式使用 `mcp.cjs --execute` 时只有产物使用指定目录。
 
 | 操作人环境变量 | 默认值 | 含义 |
 | --- | ---: | --- |

@@ -14,8 +14,10 @@ const corrupt=()=>{throw Error('共享账本异常，已停止派单。请保留
 const keys=(obj,list)=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&
  Object.keys(obj).length===list.length&&list.every(k=>Object.hasOwn(obj,k));
 function home(){
- const base=process.platform==='win32'&&fs.existsSync('D:\\')?'D:\\App-Data\\RouteLab':path.join(os.homedir(),'.routelab');
- const dir=process.env.ROUTELAB_HOME??base;
+ // Continue using a pre-beta Windows journal without creating one on an arbitrary drive.
+ const legacy='D:\\App-Data\\RouteLab';
+ const dir=process.env.ROUTELAB_HOME??(process.platform==='win32'&&fs.existsSync(path.join(legacy,'ledger'))
+  ?legacy:path.join(os.homedir(),'.routelab'));
  if(!path.isAbsolute(dir)||/^[\\/]{2}/.test(dir)||path.parse(dir).root===path.resolve(dir))throw Error('需要本地独立数据目录。');
  return path.resolve(dir);
 }
