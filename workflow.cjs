@@ -19,10 +19,14 @@ function roundOf(s){
 function transition(state,event){
  const e=event;
  if(!state){
-  fields(e,'type','workflowId','workflowLimits','requestHash');
+  fields(e,'type','workflowId','workflowLimits','requestHash',...['level','privacy','highRisk'].filter(k=>Object.hasOwn(e,k)));
+  requireState((e.level===undefined||['easy','normal','hard'].includes(e.level))&&
+   (e.privacy===undefined||['local_only','any'].includes(e.privacy))&&
+   (e.highRisk===undefined||typeof e.highRisk==='boolean'));
   requireState(e.type==='create'&&digest(e.requestHash));
   checkWorkflow(e);
-  return {workflowId:e.workflowId,workflowLimits:{...e.workflowLimits},requestHash:e.requestHash,revision:1,phase:'proposals',state:'ready',
+  return {workflowId:e.workflowId,workflowLimits:{...e.workflowLimits},requestHash:e.requestHash,revision:1,
+   level:e.level??'normal',privacy:e.privacy??'any',highRisk:e.highRisk??false,phase:'proposals',state:'ready',
    version:0,reviewRound:0,executionRound:0,plans:[],artifacts:[],reviews:[],authors:[]};
  }
  const s=structuredClone(state);
@@ -120,4 +124,147 @@ function estimate(nodes,shared){
  }
  return {stages,first,full};
 }
-module.exports={transition,estimate,roundOf,MAX_ROUNDS};
+
+// A wave is internal to the broker. No approval flags, parent identities,
+// worker paths or budget overrides are accepted from a task or MCP caller.
+const {randomUUID,createHash}=require('node:crypto');
+const R=require('./router.js'),E=require('./execution.cjs');
+const {strictGrant,strictWaveGrant}=require('./approve.cjs');
+const sha=value=>createHash('sha256').update(value).digest('hex');
+function inputs(s,store,request,format){
+ const phase=s.phase;
+ requireState(typeof request==='string'&&request.trim()&&sha(request)===s.requestHash);
+ const design=phase==='plan_review',code=phase==='implementation';
+ const level=s.level||'normal';
+ const review=design||phase==='acceptance';
+ const materials=[];
+ if(phase!=='proposals'){
+  const draft=s.artifacts.find(x=>x.phase==='draft'&&x.sha256===s.planHash);
+  requireState(draft);
+  materials.push({file:'plan.md',content:store.content(draft)});
+ }
+ if(phase==='acceptance'){
+  for(const x of s.artifacts.filter(x=>x.phase==='implementation'&&x.round===s.executionRound))
+   materials.push({file:'candidate-'+x.slot,content:store.content(x)});
+  requireState(materials.length>1);
+ }
+ const minimum=R.reviewFloor(level,[request,...materials.map(x=>x.content)].join('\n'),s.highRisk);
+ const prompts={
+  proposals:['独立提出方案、主要风险与验收方法。','独立提出方案、主要风险与验收方法。'],
+  plan_review:['工程落地审查。检查仓库复用、选型与可交付性。','逻辑边界红队。检查反例、故障路径与边界。'],
+  implementation:['按已批准的方案交付候选文件。'],
+  acceptance:['在新的独立上下文中检查本轮候选产物，标出依赖变化与缺失的测试证据。']
+ };
+ const branches=prompts[phase].map(prompt=>({
+  text:prompt+'\n'+request,role:review?'review':code?'coding':'architecture',
+  level:review&&minimum===90?'hard':level,format:code?format:'md',materials
+ }));
+ return {branches,review,minimum};
+}
+function createWave({store,ledger,scan,work,authorize,profile,limits=E.environment()}){
+ const policy=E.policy(limits);
+ requireState(typeof scan==='function'&&typeof work==='function');
+ let pending,busy=false;
+ async function quote(request,format,signal){
+  const s=store.snapshot();
+  requireState(s?.state==='ready'&&['md','txt','js','json','html','css','py'].includes(format));
+  if(s.privacy==='local_only')return {state:'privacy_stop'};
+  const {branches,review,minimum}=inputs(s,store,request,format);
+  const telemetry=await scan(signal);
+  signal.throwIfAborted();
+  const scope={workflowId:s.workflowId,workflowLimits:s.workflowLimits};
+  const resets=E.resetsOf(telemetry);
+  const shared=ledger.view({...scope,resets}),left=shared.workflow.remaining;
+  if(shared.workflow.unknown)return {state:'reconciliation_required'};
+  const calls=Math.min(policy.maxCalls,left.calls,shared.global.remaining.calls??Infinity);
+  const tokens=Math.min(policy.stopAfterTokens,left.tokens,shared.global.remaining.tokens??Infinity);
+  if(calls<branches.length||!tokens)return {state:'budget_stop'};
+  const options=E.waveOptions({profile,ledger,limits:policy,telemetry,branches,shared});
+  const acceptance=s.phase==='acceptance';
+  const selected=R.selectWave(options,{calls,tokens,authors:s.authors,review,acceptance,minimum});
+  if(!selected)return {state:'paused',reason:'no_eligible_combination'};
+  const assignments=selected.map((x,i)=>({
+   slot:i+1,pool:x.pool,model:x.route.model,effort:x.route.effort,level:x.level,
+   ability:x.ability,minimum:review?minimum:null,expectedTokens:x.expectedTokens,reservedTokens:x.reservedTokens,
+   isolation:acceptance&&s.authors.includes(x.pool)?'same_pool_fresh_context':acceptance?'different_pool':'independent',
+   inputHash:sha(JSON.stringify(x.task)),risks:x.risks,notices:x.notices
+  }));
+  const round=roundOf(s);
+  const intent={workflowId:s.workflowId,revision:s.revision,phase:s.phase,version:s.version,round,
+   planHash:s.planHash,assignments,limits:shared.workflow.limits,timeoutSeconds:policy.timeoutSeconds};
+  return {intent,selected,inputHash:sha(JSON.stringify(intent)),scope,resets,revision:shared.revision};
+ }
+ async function preview(request,{format='js',signal=new AbortController().signal}={}){
+  requireState(!busy);busy=true;pending=null;
+  try{
+   const q=await quote(request,format,signal);
+   if(!q.intent)return q;
+   const planId=randomUUID(),batchId=randomUUID();
+   const decisions=q.intent.assignments.flatMap(x=>x.risks.map(r=>({
+    branchId:x.slot,prompt:r.prompt,
+    grant:strictGrant({planId,decisionId:randomUUID(),pool:x.pool,kind:r.kind,task:x.slot,
+     attempt:1,calls:1,maxTokens:x.reservedTokens,expectedTokens:x.expectedTokens})
+   })));
+   const plan={...q.intent,planId,batchId,decisions,state:decisions.length?'confirmation_required':'awaiting_confirmation'};
+   pending={plan,inputHash:q.inputHash,request,format,expires:Date.now()+900000};
+   return structuredClone(plan);
+  }finally{busy=false}
+ }
+ async function run(batchId,{signal=new AbortController().signal}={}){
+  requireState(!busy&&pending&&pending.plan.batchId===batchId);
+  busy=true;
+  const {plan,inputHash,request,format,expires}=pending;
+  const {planId,phase}=plan;
+  try{
+   signal.throwIfAborted();
+   if(Date.now()>=expires){pending=null;return {state:'expired'}}
+   const approval=authorize?.(structuredClone(plan));
+   if(!approval)return {state:plan.state};
+   pending=null;
+   strictWaveGrant(approval,plan);
+   const q=await quote(request,format,signal);
+   if(!q.intent)return q;
+   if(q.inputHash!==inputHash||Date.now()>=expires)return {state:'replan_required'};
+   signal.throwIfAborted();
+   const holds=q.selected.map((x,i)=>({...q.scope,pool:x.pool,id:planId+':'+(i+1)+':1',
+    tokens:x.reservedTokens,estimate:x.estimate,level:x.level,dependencyTokens:x.band.dependencyTokens,
+    override:x.risks.some(r=>r.kind==='borderline_budget')?'borderline':undefined,resets:q.resets}));
+   const outcome=ledger.reserveWave(holds,q.revision);
+   if(outcome!=='reserved')return {state:'replan_required',reason:outcome};
+   let running;
+   try{
+    signal.throwIfAborted();
+    running=store.append(plan.revision,{type:'begin',planId,phase,inputHash});
+   }finally{
+    if(!running)for(const h of holds)ledger.settle(h.id,'not_submitted');
+   }
+   const receipts=holds.map((h,i)=>({callId:h.id,task:i+1,attempt:1,pool:h.pool,model:q.selected[i].route.model,
+    isolation:plan.assignments[i].isolation,estimatedTokens:q.selected[i].expectedTokens,reservedTokens:h.tokens,
+    usageStatus:'unknown',state:'running',usage:null,durationMs:null}));
+   // No branch can advance the parent. A sibling's failure never detaches an in-flight worker.
+   const results=await Promise.allSettled(q.selected.map((x,i)=>
+    E.executeBranch({ledger,work,limits:policy,signal},x,receipts[i])));
+   const artifacts=[];
+   let interrupted=false;
+   for(const [i,result] of results.entries()){
+    const r=receipts[i];
+    if(result.status==='rejected'){
+     interrupted=true;r.state='interrupted';
+     try{r.usageStatus=ledger.closeInterrupted(r.callId)}catch{r.usageStatus='unknown'}
+    }else if(result.value&&!signal.aborted){
+     try{artifacts.push({slot:i+1,pool:r.pool,...store.save(result.value)})}
+     catch{interrupted=true;r.state='output_failed'}
+    }
+   }
+   const unaccountedCalls=receipts.filter(r=>r.usageStatus==='unknown').length;
+   const confirmedTokens=receipts.reduce((n,r)=>n+(r.usage?.total??0),0);
+   const reason=unaccountedCalls?'reconciliation_required':signal.aborted?'cancelled':interrupted?'interrupted':
+    artifacts.length!==holds.length?'paused':null;
+   const next=store.append(running.revision,reason?{type:'stop',planId,artifacts,reason}:{type:'finish',planId,artifacts});
+   return {state:next.state,phase:next.phase,planId,receipts,artifacts,unaccountedCalls,confirmedTokens,
+    tokens:unaccountedCalls?null:confirmedTokens,workflow:ledger.view(q.scope).workflow};
+  }finally{busy=false}
+ }
+ return {preview,run};
+}
+module.exports={transition,estimate,roundOf,MAX_ROUNDS,createWave};

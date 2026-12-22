@@ -89,7 +89,9 @@ function register(spec){
  const startupTokens=spec.startupTokens??(spec.cli===null?0:2400);
  if(!Number.isSafeInteger(startupTokens)||startupTokens<0||startupTokens>1000000)throw Error('无效启动输入先验。');
  const entry=Object.freeze({
-  models:[],efforts:null,legacy:false,
+  // Fresh one-shot input is required for blind branches. Same-author review
+  // also requires explicit isolation of session/config state.
+  freshContext:false,isolatedReview:false,models:[],efforts:null,legacy:false,
   ...spec,startupTokens,
   abilities:Object.freeze(roleScores(spec.id,spec.abilities)),
   models:Object.freeze([...(spec.models||[])])
@@ -99,7 +101,7 @@ function register(spec){
 }
 
 register({
- id:'codex',name:'Codex',startupTokens:13200,cli:'codex',kind:'subscription',quotaMode:'live',abilities:roleScores('codex'),
+ id:'codex',name:'Codex',freshContext:true,isolatedReview:true,startupTokens:13200,cli:'codex',kind:'subscription',quotaMode:'live',abilities:roleScores('codex'),
  efforts:['low','medium','high'],
  invocation(model,message,effort='low'){
   if(effort!==null&&!['low','medium','high'].includes(effort))throw Error('invalid effort');
@@ -127,7 +129,7 @@ register({
 });
 
 register({
- id:'agy',name:'Antigravity',cli:'agy',kind:'subscription',quotaMode:'live',abilities:roleScores('agy'),
+ id:'agy',name:'Antigravity',freshContext:true,cli:'agy',kind:'subscription',quotaMode:'live',abilities:roleScores('agy'),
  efforts:['low','medium','high'],
  invocation(model,message,effort=null){
   if(effort!==null&&!['low','medium','high'].includes(effort)&&!(effort==='xhigh'&&/-xhigh$/i.test(model)))throw Error('invalid effort');
@@ -175,7 +177,7 @@ register({
 });
 
 register({
- id:'dsh',name:'DeepSeek Harness',startupTokens:2400,cli:'dsh',kind:'subscription',quotaMode:'ledger',abilities:roleScores('dsh'),
+ id:'dsh',name:'DeepSeek Harness',freshContext:true,isolatedReview:true,startupTokens:2400,cli:'dsh',kind:'subscription',quotaMode:'ledger',abilities:roleScores('dsh'),
  models:['deepseek-flash','deepseek-v4-pro'],
  efforts:['off','low','high'],
  invocation(model,message,effort=null,cwd){

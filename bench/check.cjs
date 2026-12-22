@@ -15,7 +15,7 @@ if(!version.includes('-')){
 }
 const env=require('../probes.cjs').childEnv();
 delete env.ROUTELAB_IN_PROBE;
-for(const entry of ['build.cjs --check','test.cjs','bench/routing.cjs','bench/roles.cjs','bench/adapters.cjs','bench/fuse.cjs','bench/scope.cjs','bench/windows.cjs','bench/workflow.cjs','bench/workflow-store.cjs','bench/workflow-ledger.cjs','bench/budgets.cjs','bench/workers.cjs','bench/execution.cjs','bench/telemetry.cjs','bench/probes.cjs','bench/transport.cjs','bench/control.cjs','bench/contract.cjs','bench/ledger.cjs','bench/recovery.cjs','bench/replay.cjs','bench/local.cjs','bench/artifacts.cjs','examples/plan.cjs','bench/frontend.cjs','integration.cjs']){
+for(const entry of ['build.cjs --check','test.cjs','bench/routing.cjs','bench/roles.cjs','bench/adapters.cjs','bench/fuse.cjs','bench/scope.cjs','bench/windows.cjs','bench/workflow.cjs','bench/workflow-store.cjs','bench/workflow-ledger.cjs','bench/parallel.cjs','bench/isolation.cjs','bench/budgets.cjs','bench/workers.cjs','bench/execution.cjs','bench/telemetry.cjs','bench/probes.cjs','bench/transport.cjs','bench/control.cjs','bench/contract.cjs','bench/ledger.cjs','bench/recovery.cjs','bench/replay.cjs','bench/local.cjs','bench/artifacts.cjs','examples/plan.cjs','bench/frontend.cjs','integration.cjs']){
  const tmp=fs.mkdtempSync(path.join(fs.realpathSync(require('node:os').tmpdir()),'rl-check-'));
  try{
   const r=spawnSync(process.execPath,entry.split(' '),{

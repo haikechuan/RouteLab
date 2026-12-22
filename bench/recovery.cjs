@@ -5,6 +5,13 @@ const {reconcile}=require('../recovery.cjs'),{openLedger,PERIOD}=require('../led
 const limits={calls:10,tokens:3000,apiCents:9};
 if(process.argv[2]){
  const [phase,dir,id]=process.argv.slice(2);
+ if(phase==='wave'){
+  const book=openLedger({dir,env:{}}),scope={workflowId:id,workflowLimits:{calls:2,tokens:2000}};
+  const pair=['codex','agy'].map((pool,i)=>({...scope,id:id+':'+(i+1)+':1',pool,tokens:800}));
+  assert.equal(book.reserveWave(pair,0),'reserved');
+  book.submit(pair[0].id,{id:'codex'});
+  process.exit(71);
+ }
  const b=openLedger({dir,limits});
  assert.equal(b.reserve({id,pool:'ds',tokens:1000,apiCents:3}),'reserved');
  if(phase!=='reserved')b.submit(id,{id:'ds'});
@@ -13,6 +20,14 @@ if(process.argv[2]){
 }
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rl-crash-'));
 try{
+ const waveDir=path.join(dir,'wave'),workflowId=randomUUID();
+ const killed=spawnSync(process.execPath,[__filename,'wave',waveDir,workflowId],{windowsHide:true,timeout:5000,env:require('../probes.cjs').childEnv()});
+ assert.equal(killed.status,71);
+ const wave=openLedger({dir:waveDir,env:{}});
+ assert.equal(wave.recover(),2);
+ const after=wave.view({workflowId,workflowLimits:{calls:2,tokens:2000}}).workflow;
+ assert.equal(after.unknown,1);assert.equal(after.held.calls,1);assert.equal(after.remaining.tokens,1200);
+ fs.rmSync(waveDir,{recursive:true,force:true});
  const keys=[];
  for(const phase of ['confirmed','reserved','submitted']){
   const id=randomUUID()+':1:1';keys.push(id);
