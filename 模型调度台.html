@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-03FE7OOlKGRoICtkUOBfoM/N8HGREzchMgrHs1fmXuU=' 'sha256-lF9t2WlyTzCMxYwjqmz7zdwmJKY89zdTylEmiffFm6o='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-5/LpQi1ZIUNuhHEw+ySZD4WpLnMvN1txIuGZ6sIj2jU=' 'sha256-lF9t2WlyTzCMxYwjqmz7zdwmJKY89zdTylEmiffFm6o='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>RouteLab · 模型调度台</title>
 <style>
 *{box-sizing:border-box}
@@ -868,7 +868,7 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
       remaining[id]=available(s,id,limits);
       info[id]={free:remaining[id],state:status(s,id,limits)};
     }
-    const bandOf=(i,id)=>budget?.bands?.[id]?.[tasks[i].level+':'+tasks[i].n]??budget?.bands?.[id]?.[tasks[i].level]??null;
+    const bandOf=(i,id)=>budget?.bands?.[id]?.[i]??budget?.bands?.[id]?.[tasks[i].level+':'+tasks[i].n]??budget?.bands?.[id]?.[tasks[i].level]??null;
     const quotes=tasks.map((t,i)=>{
       const row={};
       for(const id of models){

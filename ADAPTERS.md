@@ -20,6 +20,10 @@ RouteLab 通过 [adapters.cjs](adapters.cjs) 统一管理可执行 Coding Agent�
 4. **`qoder`（Qoder CLI）**：`qoder -p --output-format stream-json`（`quotaMode: 'ledger'`）
 5. **`opencode`（OpenCode）**：`opencode run --format json`（`quotaMode: 'ledger'`）
 
+## 受控执行的启动输入估值
+
+适配器的 `startupTokens` 为非负整数，单位是 Token。Codex 取 13,200，DSH 取 2,400。数值参考一次隔离联调的输入量，其中也可能包含任务、协议和前置文本，无法单独测出精确的启动成本。没有独立样本的 CLI 暂用 2,400 作为可覆盖的起点，旧版无 CLI 的 `ds` 取 0。调用 `register()` 时不填此字段仍兼容。详见[预留与实耗](EXECUTION.md)。
+
 ## 接入新的 Coding Agent
 
 只需在 [adapters.cjs](adapters.cjs) 调用 `register({...})` 注册一个适配器对象，无需修改 `ledger.cjs`、`execution.cjs` 或 `workers.cjs`：

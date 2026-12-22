@@ -84,9 +84,13 @@ function register(spec){
  if(spec.cli!==null&&(typeof spec.cli!=='string'||!/^[a-z0-9_-]+$/i.test(spec.cli)))throw Error('无效 CLI 名称。');
  if(typeof spec.decode!=='function')throw Error('适配器必须提供 decode。');
  if(spec.cli!==null&&typeof spec.invocation!=='function')throw Error('CLI 适配器必须提供 invocation。');
+ // Unmeasured CLI adapters share a conservative fallback. Legacy raw API has
+ // no CLI startup. A host can supply a measured non-negative prior on registration.
+ const startupTokens=spec.startupTokens??(spec.cli===null?0:2400);
+ if(!Number.isSafeInteger(startupTokens)||startupTokens<0||startupTokens>1000000)throw Error('无效启动输入先验。');
  const entry=Object.freeze({
   models:[],efforts:null,legacy:false,
-  ...spec,
+  ...spec,startupTokens,
   abilities:Object.freeze(roleScores(spec.id,spec.abilities)),
   models:Object.freeze([...(spec.models||[])])
  });
@@ -95,7 +99,7 @@ function register(spec){
 }
 
 register({
- id:'codex',name:'Codex',cli:'codex',kind:'subscription',quotaMode:'live',abilities:roleScores('codex'),
+ id:'codex',name:'Codex',startupTokens:13200,cli:'codex',kind:'subscription',quotaMode:'live',abilities:roleScores('codex'),
  efforts:['low','medium','high'],
  invocation(model,message,effort='low'){
   if(effort!==null&&!['low','medium','high'].includes(effort))throw Error('invalid effort');
@@ -171,7 +175,7 @@ register({
 });
 
 register({
- id:'dsh',name:'DeepSeek Harness',cli:'dsh',kind:'subscription',quotaMode:'ledger',abilities:roleScores('dsh'),
+ id:'dsh',name:'DeepSeek Harness',startupTokens:2400,cli:'dsh',kind:'subscription',quotaMode:'ledger',abilities:roleScores('dsh'),
  models:['deepseek-flash','deepseek-v4-pro'],
  efforts:['off','low','high'],
  invocation(model,message,effort=null,cwd){

@@ -42,7 +42,11 @@ node approve.cjs <绝对输出目录> <planId> --continue <decisionId> <pool> <k
 
 启用执行器时，`admission.calls` 和 `admission.tokens` 表示预算上限，`admission.nextTask` 给出当前预计可先执行的任务编号，无可用任务时为 `null`。仍需独立确认。候选池见 `candidates`，任务实际建议看 `items[].assigned` 和 `reason`。
 
-`apiCents` 为预计费用，`admission.reservedApiCents` 为本批 API 预留，两者单位均为人民币分。预留会考虑输入和输出上限。预览时尚未生成的依赖产物按空内容处理，执行中收到上游回执后再计算。预留可能释放，后续任务也可能因输入变长而暂停或改派。计划同时受[共享账本](LEDGER.md)约束。预览不扣款，派单时核对序号并逐项预留。
+受控模式按适配器分别计算 Token。设角色和难度给出的初值为 N，预计输出为 N 的四分之一向上取整。冷启动预估取 N 与「启动输入 + 预计输出」中的较大值，再加每个直接依赖的文本估值。前置文件尚未生成时用前置任务的预计输出，拿到文件后按 UTF-8 字节数除以 3 向上取整。该换算仅为近似。相同角色和难度的任务也会单独估算。
+
+`estimateBand` 给出 `startupTokens`、`dependencyTokens`、`outputTokens` 和冷启动值 `prior`。满三个样本后用历史总量校准，保留本次启动与依赖输入下限及同窗实耗下限。依赖正文只在内存中传递。普通预留采用 `expected`，单池边界放行时以 `reservedTokens` 为准。实耗读 `usage.total`，缺失时必须核对。
+
+`apiCents` 为预计费用，`admission.reservedApiCents` 为本批 API 预留，两者单位均为人民币分。预留会考虑输入和输出上限。旧版 API 的现金保护项在预览时只含已知正文，执行前用实际依赖再计算。预留可能释放，后续任务也可能因输入变长而暂停或改派。计划同时受[共享账本](LEDGER.md)约束。预览不扣款，派单时核对序号并逐项预留。
 
 ## 核对一次改派
 

@@ -5,7 +5,7 @@ const {rootOf,claim,strictGrant,risks,validPlanId}=require('./approve.cjs');
 const R=require('./router.js'),B=require('./bridge.cjs'),T=require('./telemetry.cjs');
 const A=require('./adapters.cjs');
 const W=require('./workers.cjs');
-const {openLedger,estimateBand}=require('./ledger.cjs');
+const {openLedger,taskBand,outputPrior}=require('./ledger.cjs');
 const REDLINE_DEFAULT=5;
 const LOW_BALANCE_DEFAULT=200;
 function environment(env=process.env){
@@ -180,8 +180,8 @@ function estimateWalletCents(s,tokens){
 function evaluateDecision(s,result,opts){
  const out=assess(s,result,opts),d=out.decision;
  if(!d)return out;
- const i=opts.original?.indexOf(d.task-1)??d.task-1,row=result.rows[i];
- const band=s.executionBudget.bands[d.pool][row.level+':'+row.n];
+ const i=opts.original?.indexOf(d.task-1)??d.task-1;
+ const band=s.executionBudget.bands[d.pool][i];
  const expectedTokens=band.expected,maxTokens=Math.min(expectedTokens,opts.poolTokens[d.pool]);
  const attempt=(opts.attempts?.[d.task-1]?.attempt??0)+1;
  d.estimateBand=band;d.decisionId=randomUUID();
@@ -238,7 +238,7 @@ function assess(s,result,{shared,t,consent={},avoid=new Set(),previousFallback=f
     const pool=s.pools[id],q=result.quotes[k][id];
     if(!subLiveButGuarded(id)||!pool.enabled||!q?.q||row.fixed&&row.preferred!==id||
        s.parts[k].privacy==='local_only'||!s.executionBudget.poolCalls[id]||
-       poolTokens[id]<s.executionBudget.bands[id][row.level+':'+row.n].expected)return false;
+       poolTokens[id]<s.executionBudget.bands[id][k].expected)return false;
     if(q.block&&!['短期额度保护','周额度保护','预留后额度不足'].includes(q.block))return false;
     if(q.req.left>pool.left||q.req.week>pool.week)return false;
     return !!q.block||pool.left-q.req.left<=redlinePct||pool.week-q.req.week<=redlinePct;
@@ -272,7 +272,7 @@ function assess(s,result,{shared,t,consent={},avoid=new Set(),previousFallback=f
  // 4. Ledger agent with verified API balance running low -> ask user & attach recharge reminder if continued.
  if(row.id!=='stop'&&A.get(row.id)?.quotaMode==='ledger'){
   const pool=s.pools[row.id],poolName=R.name(s,row.id);
-  const band=row.estimateBand||estimateBand(shared.memory,row.id,row.level,row.n,shared.floors?.[row.id]?.[row.n]??0);
+  const band=s.executionBudget.bands[row.id][k];
   if(pool?.walletVerified){
    const walletCents=pool.walletCents??0;
    if(walletCents<=0){
@@ -302,8 +302,7 @@ function assess(s,result,{shared,t,consent={},avoid=new Set(),previousFallback=f
   for(const id of R.all(s)){
    const q=result.quotes[k][id];
    if(!s.pools[id].enabled||(q?.block&&q.block!=='历史用量或 Token 上限限制'))continue;
-   const floor=shared.floors?.[id]?.[row.n]??0;
-   const band=estimateBand(shared.memory,id,row.level,row.n,floor);
+   const band=s.executionBudget.bands[id][k];
    const hold=band.expected;
    const pRem=poolTokens[id]??planRemTokens;
    const rem=Math.min(planRemTokens,pRem);
@@ -393,13 +392,18 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
    return {...part,taskNo:i+1,guardCents,after:deps.filter(n=>!done.has(n-1)).map(n=>original.indexOf(n-1)+1)};
   });
   const described=R.describe(s);
+  // Use projected output for unresolved predecessors, then the actual UTF-8
+  // bodies before dispatch. Keep the content out of the preview and journal.
+  const dependencies=described.map((_,i)=>requests[i].dependencies.reduce((sum,dep,j)=>{
+   const source=parts[original[i]].after[j]-1;
+   const count=done.has(source)?Math.ceil(Buffer.byteLength(dep.content)/3)
+    :outputPrior(described[original.indexOf(source)].n);
+   return sum+count;
+  },0));
   const bands={};
   for(const id of R.all(s)){
-   bands[id]={};
-   for(const task of described){
-    const key=task.level+':'+task.n;
-    if(!bands[id][key])bands[id][key]=estimateBand(shared.memory,id,task.level,task.n,shared.floors?.[id]?.[task.n]??0);
-   }
+   bands[id]=described.map(({level,n},i)=>
+    taskBand(shared.memory,id,level,n,shared.floors[id]?.[n]??0,dependencies[i]));
   }
   s.executionBudget={
    floors:shared.floors,
@@ -562,7 +566,7 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
    const ledgerOverride=prep.consent.allowBorderline?'borderline':undefined;
    job.stage='ledger';
    const outcome=ledger.reserve({id:key,pool:id,tokens:row.reservedTokens,estimate:row.n,apiCents:hold,revision:shared.revision,
-    level:row.level,override:ledgerOverride,windowUntil:resets[id],resets});
+    level:row.level,dependencyTokens:row.estimateBand.dependencyTokens,override:ledgerOverride,windowUntil:resets[id],resets});
    if(outcome==='changed'&&++conflicts<=5){
     t=await refresh();continue;
    }

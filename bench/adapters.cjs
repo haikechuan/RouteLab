@@ -140,6 +140,9 @@ async function testMultiAgentRouting(){
   decode(raw){return {content:A.parseContent(raw),usage:{input:10,output:5,cached:0,total:15,reasoning:null}}}
  });
  assert(A.has('custom_agent'));
+ assert.equal(A.get('custom_agent').startupTokens,2400);
+ assert.throws(()=>A.register({...A.get('custom_agent'),startupTokens:-1}));
+ assert.equal(A.register({...A.get('custom_agent'),startupTokens:3100}).startupTokens,3100);
  assert.deepEqual(A.get('custom_agent').abilities,[98,98,98,98,98,98,98]);
  for(const a of A.all())assert.equal(a.abilities.length,7);
  assert.throws(()=>A.register({...A.get('custom_agent'),abilities:[1,2,3,4]}));
