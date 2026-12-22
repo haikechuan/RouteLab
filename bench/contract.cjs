@@ -62,6 +62,9 @@ async function main(){
   assert.match((await request('prompts/get',{name})).messages[0].content.text,/routelab_plan/);
   const status=await tool('status',{});
   assert(!('alma' in status));
+  assert.deepEqual(status.shared.global.remaining,{calls:null,tokens:null});
+  assert.equal(status.shared.pools.codex.remaining.calls,4);
+  assert(!('pending' in status.shared));
   const first=await tool('plan',{tasks});
   assert.equal(first.execution.mode,'plan_only');assert.equal(first.execution.directAgentCalls,false);
   assert.equal(first.executed,false);assert.equal(first.paused,2);

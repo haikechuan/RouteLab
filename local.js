@@ -61,20 +61,24 @@ function pools(){
   node.append(el('small',isLedger?(ok?'独立账本 · 已占 '+num(used)+' / '+num(cap)+' Token'+(dshWallet!=null?' · 钱包 '+money(dshWallet):' · 未接余额查询')+(p.version?' · '+p.version:''):id==='dsh'&&p?.cliReady?'CLI 可用，尚未确认 DSH 自身登录':'本地账本配额 · Coding Agent CLI'):
    isApi?'独立 Key 钱包 · 旧版 API 单计划上限 '+money(state.limits.apiCents):
    (ok?'五小时剩余 · 周余 '+num(week?.remaining)+'% · '+when(short?.reset)+' 重置':'五小时 / 每周窗口')));
-  if(pWin&&state.budget.poolIsolated)node.append(el('small','本池余 '+num(pWin.remaining.calls)+' 次 · '+num(pWin.remaining.tokens)+' Token'));
-  if(usage?.calls)node.append(el('div','本窗 '+usage.calls+' 次 · '+num(usage.tokens)+' Token · '+winLabel,'hint'));
+  if(pWin)node.append(el('small','独立剩余 '+num(pWin.remaining.calls)+' 次 · '+num(pWin.remaining.tokens)+' Token · '+winLabel));
+  if(usage?.calls)node.append(el('div','本窗 '+usage.calls+' 次 · '+num(usage.tokens)+' Token · 预留中 '+num(held.tokens)+' Token','hint'));
   const memEntries=Object.entries(state.budget.memory||{}).filter(([k])=>k.startsWith(id+':'));
   if(memEntries.length)node.append(el('small','记忆校准：'+memEntries.map(([k,v])=>k.split(':')[1]+' 均值 '+num(v.weightedMean)+' ('+v.samples+'次)').join(' · ')));
   $('resources').append(node);
  }
 }
+function globalRemaining(){
+ const {calls,tokens}=state.budget.global.remaining;
+ return (calls==null?'次数未设限':num(calls)+' 次')+' · '+(tokens==null?'Token 未设限':num(tokens)+' Token');
+}
 function budget(){
- const {spent,held,limits,remaining,until,pending}=state.budget;
- const overrun=state.budget.poolIsolated?Object.values(state.budget.pools).flatMap(p=>p.overrun):state.budget.overrun;
- $('window').textContent=state.budget.poolIsolated?'分池独立窗口 · 订阅对齐官方重置，本地账本各计 5 小时':(until?'本地窗口至 '+when(until):'首次预留起计 5 小时 · 独立于订阅窗口');
+ const {spent,held,limits,remaining,until,pending,global}=state.budget;
+ const overrun=[...state.budget.overrun,...Object.values(state.budget.pools).flatMap(p=>p.overrun)];
+ $('window').textContent=globalRemaining()+' · '+(until?'本地窗口至 '+when(until):'首次预留起计 5 小时');
  $('counters').replaceChildren();
  for(const [k,label,fmt] of [['calls','调用次数',num],['tokens','Token',num],['apiCents','API 费用',money]]){
-  if(state.budget.poolIsolated&&(k!=='apiCents'||!limits.apiCents))continue;
+  if(k==='apiCents'?!limits.apiCents:global.limits[k]==null)continue;
   const n=el('div'),p=el('progress');p.max=Math.max(1,limits[k]);p.value=remaining[k];
   p.setAttribute('aria-label',label+'剩余');
   n.append(row(el('span',label),el('b',fmt(remaining[k])+' / '+fmt(limits[k]))),p,
@@ -120,8 +124,8 @@ function approval(x,consentOptions){
  $('scope').replaceChildren(el('b',(x.source==='local'?'本机计划':'外部宿主提交')+' · '+p.planId));
  if(p.decision)$('scope').append(el('p',p.decision.prompt,'message'));
  for(const t of p.items)$('scope').append(el('p',t.task+'. '+tasks[t.task-1].text+' → '+(p.manifest?.[t.task-1]||[p.targets[t.task-1]]).join('、')+' · '+t.assigned));
- $('scope').append(el('p','常规任务按计划调度。风险放行仅限提示中的单池单次。当前可用执行器（'+(p.candidates?.length?p.candidates.join('、'):'Codex、Antigravity、DeepSeek Harness')+'）。最多 '+p.limits.maxCalls+' 次，每次 '+p.limits.timeoutSeconds+' 秒，API 上限 '+money(p.limits.apiCents)+'。'));
- $('scope').append(el('small','单计划 Token 上限 '+num(p.limits.stopAfterTokens)+' · 切换阈值 '+num(p.limits.switchAfterTokens)+' · '+(state.budget.poolIsolated?'分池独立配额':'共享可用 '+num(state.budget.remaining.tokens))));
+ $('scope').append(el('p','常规任务按计划调度。风险放行仅限提示中的单池单次。当前可用执行器（'+(p.candidates?.length?p.candidates.join('、'):'Codex、Antigravity、DeepSeek Harness')+'）。单计划最多 '+p.limits.maxCalls+' 次，每次 '+p.limits.timeoutSeconds+' 秒，API 上限 '+money(p.limits.apiCents)+'。'));
+ $('scope').append(el('small','单计划 Token 上限 '+num(p.limits.stopAfterTokens)+' · 切换阈值 '+num(p.limits.switchAfterTokens)+' · 跨计划总剩余 '+globalRemaining()));
  $('review').showModal();
 }
 function queue(){

@@ -56,7 +56,7 @@ function session(opts={}){
  const last=opts.preview?.restore?.();
  if(last)saved.set(last.planId,{...last.data,restored:true});
  const advertised=opts.live?[...tools,{
-   name:'routelab_status',description:'查看检测到的 Agent、模型清单、额度和用量来源。只有用户询问用量时才需要调用，规划工具自己会取数。refresh 为 true 时刷新。',
+   name:'routelab_status',description:'查看检测到的 Agent、模型清单、额度和用量来源。shared.global.remaining 为跨计划总剩余（null 表示该维度未设限），shared.pools 各池的 remaining 为独立剩余。只有用户询问用量时才需要调用，规划工具自己会取数。refresh 为 true 时刷新。',
    annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:true},_meta:{'alma/outputSafetyMode':'exact'},
    inputSchema:object({refresh:{type:'boolean'}})
  }]:[...tools];
@@ -80,7 +80,7 @@ function session(opts={}){
   if(name==='routelab_status'){
    if(!fields(args??{},['refresh'])||(args?.refresh!==undefined&&typeof args.refresh!=='boolean'))throw Error('只能设置 refresh 布尔值。');
    const {s}=B.resources(current);
-   return typed({...telemetry,notes:s.resourceNotes,...(opts.runner?{shared:opts.runner.budget(telemetry)}:{})});
+   return typed({...telemetry,notes:s.resourceNotes,shared:opts.runner?opts.runner.budget(telemetry):E.budgetOf(telemetry)});
   }
   const loaded=B.resources(current),labels=R.roleNames(loaded.s);
   const roleIds=loaded.s.roleIds||R.defaultRoles;

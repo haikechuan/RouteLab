@@ -33,6 +33,9 @@ function safeSummary(v){
  const {pending,...budget}=v;
  return {...budget,unresolved:pending.filter(r=>r.state==='unknown').length};
 }
+function budgetOf(t,ledger=openLedger()){
+ return safeSummary(ledger.view({resets:t?resetsOf(t):{}}));
+}
 function boundaries(before,after){
  const events=[];
  for(const id of ['codex','agy']){
@@ -185,7 +188,7 @@ function evaluateDecision(s,result,opts){
  if(opts.planId)d.grant=strictGrant({planId:opts.planId,decisionId:d.decisionId,pool:d.pool,kind:d.kind,
   task:d.task,attempt,calls:1,maxTokens,expectedTokens});
  d.prompt+=' 仅限任务 '+d.task+' 的第 '+attempt+' 次尝试，使用 '+d.pool+' 池 1 次，最多预留 '+num(maxTokens)+
-  ' Token。计划剩余 '+s.executionBudget.calls+' 次、'+num(opts.planRemTokens)+' Token，上限不变。实际消耗可能超出预估。';
+  ' Token。当前计划与跨计划预算取较小值后，可用  '+s.executionBudget.calls+' 次、'+num(opts.planRemTokens)+' Token，上限不变。实际消耗可能超出预估。';
  return out;
 }
 function assess(s,result,{shared,t,consent={},avoid=new Set(),previousFallback=false,poolTokens,planRemTokens,original,redlinePct=redlineThreshold(),lowBalanceCents=lowBalanceThreshold()}){
@@ -330,8 +333,10 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
   const t=s.telemetry;
   const resets=resetsOf(t);
   const shared=ledger.view({resets});
-  const planRemCalls=Math.max(0,p.maxCalls-(job?.receipts.length??0));
-  const planRemTokens=Math.max(0,p.stopAfterTokens-(job?.tokens??0));
+  // A risk grant can narrow a pool hold, never the plan or the cross-plan gate.
+  const total=shared.global.remaining;
+  const planRemCalls=Math.min(total.calls??Infinity,Math.max(0,p.maxCalls-(job?.receipts.length??0)));
+  const planRemTokens=Math.min(total.tokens??Infinity,Math.max(0,p.stopAfterTokens-(job?.tokens??0)));
   const poolCalls={},poolTokens={};
   for(const id of R.all(s)){
    const r=s.pools[id],wasEnabled=r.enabled,adapter=A.get(id);
@@ -342,10 +347,8 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
    if(id==='codex'&&t?.codex?.windows?.some(w=>w.minutes===300&&w.remaining<=0))r.enabled=false;
    if(id==='agy'&&(!t?.agy?.capabilities?.model||!t.agy.capabilities.structured||!r.models.every(R.gemini)))r.enabled=false;
    const pWin=shared.pools?.[id];
-   const winRemCalls=pWin?.remaining.calls??shared.remaining.calls;
-   const winRemTokens=pWin?.remaining.tokens??shared.remaining.tokens;
-   poolCalls[id]=shared.poolIsolated?Math.min(winRemCalls,planRemCalls):Math.min(shared.remaining.calls,winRemCalls,planRemCalls);
-   poolTokens[id]=Math.min(winRemTokens,shared.poolIsolated?Infinity:shared.remaining.tokens,planRemTokens);
+   poolCalls[id]=Math.min(pWin?.remaining.calls??0,planRemCalls);
+   poolTokens[id]=Math.min(pWin?.remaining.tokens??0,planRemTokens);
    if(adapter?.quotaMode==='ledger'){
     if(t?.[id]?.state!=='ok'||t?.[id]?.capabilities?.structured===false)r.enabled=false;
     const cap=pWin?.limits.tokens??A.quotaCap(id,shared.limits);
@@ -406,8 +409,7 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
    poolIsolated:shared.poolIsolated,
    planTokens:planRemTokens,
    ...(scope?{scope:{task:scope.task,pool:scope.pool,maxTokens:scope.maxTokens,...consent}}:{}),
-   calls:shared.poolIsolated?planRemCalls:Math.min(shared.remaining.calls,planRemCalls),
-   tokens:shared.poolIsolated?planRemTokens:Math.min(shared.remaining.tokens,planRemTokens)
+   calls:planRemCalls,tokens:planRemTokens
   };
   return {original,requests,shared:safeSummary(shared),poolTokens,planRemTokens,resets,consent,attempts};
  }
@@ -518,7 +520,7 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
     const n=original[k]+1;next[n]=r.id;
     if(ctx.last[n]&&ctx.last[n]!==r.id)changes.push({task:n,from:ctx.last[n],to:r.id,reason:avoid.has(ctx.last[n])?'worker_unavailable':useAlt&&first.rows[k].id===ctx.last[n]&&pressured.includes(ctx.last[n])?'token_threshold':'fresh_quota_or_reservation'});
    });
-   job.decisions.push({at:t.at,assigned:next,changes,revision:shared.revision,remaining:shared.remaining,
+   job.decisions.push({at:t.at,assigned:next,changes,revision:shared.revision,remaining:shared.remaining,globalRemaining:shared.global.remaining,
     resetBoundaries:job.receipts.at(-1)?.resetBoundaries??[]});ctx.last=next;
    // Re-scan before use. A changed assignment, estimate, or attempt cannot inherit a grant.
    if(ctx.grants.length){
@@ -617,7 +619,7 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
     rec.state=response.error||'invalid_output';
     if(rec.attempt>=2||!['invalid_output','provider_limit','quota_exhausted','missing','launch'].includes(rec.state))return stop(rec.state==='quota_exhausted'?'exhausted':rec.state);
     if(rec.state==='invalid_output'&&rec.usageStatus!=='confirmed')return stop('missing_usage');
-    if(job.receipts.length>=p.maxCalls||(!job.shared.poolIsolated&&!job.shared.remaining.calls)){
+    if(job.receipts.length>=p.maxCalls||job.shared.global.remaining.calls===0){
      rec.retryBlockedBy='call_limit';return stop(rec.state==='quota_exhausted'?'exhausted':rec.state);
     }
     attempts[i]=rec;
@@ -646,6 +648,6 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
   return out;
  }
  return {begin,status,cancel,prepare,evaluate,
-  budget:(t)=>safeSummary(ledger.view({resets:t?resetsOf(t):{}})),limits:{...p},wait:()=>completion,close:()=>{if(current)cancel(current.planId)}};
+  budget:t=>budgetOf(t,ledger),limits:{...p},wait:()=>completion,close:()=>{if(current)cancel(current.planId)}};
 }
-module.exports={executor,formats,files,manifest,policy,environment,boundaries,evaluateDecision,resetsOf};
+module.exports={executor,formats,files,manifest,policy,environment,boundaries,evaluateDecision,resetsOf,budgetOf};

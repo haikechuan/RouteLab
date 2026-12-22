@@ -11,7 +11,8 @@ const parts=[[],[1],[1,2],[2],[4],[3,5]].map((after,i)=>({
 }));
 async function run(restore){
  const planId=randomUUID();
- const ledger=openLedger({dir:path.join(dir,randomUUID()),limits:{calls:6,tokens:160000,apiCents:0}});
+ const ledger=openLedger({dir:path.join(dir,randomUUID()),limits:{calls:6,tokens:160000,apiCents:0},
+  env:{ROUTELAB_POOL_CALLS:'6',ROUTELAB_POOL_TOKENS:'160000'}});
  const time=now();
  let index=0;
  const iso=n=>new Date(time+n*60000).toISOString();

@@ -47,6 +47,13 @@ function caps(env=process.env){
  return {calls:Number(env.ROUTELAB_SHARED_CALLS??4),tokens:Number(env.ROUTELAB_SHARED_TOKENS??80000),
   apiCents:Number(env.ROUTELAB_SHARED_API_CENTS??0)};
 }
+// A null component has no cross-plan ceiling. Pool defaults never inherit a total.
+const defaults=caps({});
+const totalUnits=['calls','tokens'];
+const tighterLimit=(x,y)=>x==null?y:y==null?x:Math.min(x,y);
+function totalCaps(a,b){
+ return {calls:tighterLimit(a?.calls,b.calls),tokens:tighterLimit(a?.tokens,b.tokens)};
+}
 function poolCap(id,baseLimits,env=process.env){
  const slug=id.toUpperCase().replace(/[^A-Z0-9]/g,'_');
  const rawCalls=env['ROUTELAB_'+slug+'_CALLS']??env.ROUTELAB_POOL_CALLS;
@@ -151,9 +158,9 @@ function apply(s,e){
    !integer(e.at,1e15)||e.at<s.at||typeof e.id!=='string'||!validId.test(e.id))corrupt();
  const {data:d,type,id,at}=e,r=s.records.get(id);
  if(type==='reserve'){
-  // v1: base fields; v2: +estimate; v3: +optional level, override, windowUntil; v4: +effective poolLimits.
+  // v1: base fields; v2: +estimate; v3: +optional level, override, windowUntil; v4: +poolLimits; v5: +totalLimits.
   const fields=['pool','tokens','apiCents','pid','limits'];
-  const opt=['estimate','level','override','windowUntil','poolLimits'];
+  const opt=['estimate','level','override','windowUntil','poolLimits','totalLimits'];
   if(r||!allowedKeys(d,fields,opt)||!validPool(d.pool)||
    !integer(d.tokens)||!d.tokens||!integer(d.apiCents)||d.pool!=='ds'&&d.apiCents||
    !integer(d.pid,4294967295)||!d.pid||!validCaps(d.limits))corrupt();
@@ -163,8 +170,17 @@ function apply(s,e){
   if(d.windowUntil!==undefined&&(!integer(d.windowUntil,1e15)||!d.windowUntil))corrupt();
   if(d.poolLimits!==undefined&&(d.override==='exhaustion'||!validCaps(d.poolLimits)||d.pool!=='ds'&&d.poolLimits.apiCents||
     d.windowUntil!==undefined&&!officialReset(d.pool,d.windowUntil,at)))corrupt();
-  if(!s.limits||at>=s.until){s.limits=d.limits;s.from=at;s.until=at+PERIOD}
-  else s.limits=tighter(s.limits,d.limits);
+  // Old isolated journals stored nominal 4 / 80k limits even with no total.
+  const totals=Object.hasOwn(d,'totalLimits')?d.totalLimits:Object.fromEntries(totalUnits.map(k=>[k,
+   d.poolLimits&&d.limits[k]===defaults[k]?null:d.limits[k]]));
+  if(!keys(totals,totalUnits)||totalUnits.some(k=>totals[k]!==null&&totals[k]!==d.limits[k]))corrupt();
+  if(!s.limits||at>=s.until){
+   s.limits=d.limits;s.totals=totals;s.from=at;s.until=at+PERIOD;
+  }else{
+   if(d.totalLimits&&totalUnits.some(k=>s.totals[k]!=null&&(totals[k]==null||totals[k]>s.totals[k])))corrupt();
+   s.totals=totalCaps(s.totals,totals);
+   s.limits=tighter(s.limits,d.limits);
+  }
   let pw=s.poolWindows.get(d.pool);
   // Older entries did not persist overrides. Use their recorded base as a conservative ceiling.
   const effective=d.poolLimits??d.limits;
@@ -197,7 +213,7 @@ function apply(s,e){
  }
  s.seq=e.seq;s.at=e.at;s.prev=hash(JSON.stringify(e));
 }
-function summary(s,limits,now,{resets={},poolIsolated=false,env=process.env}={}){
+function summary(s,limits,now,{resets={},poolIsolated,totals,env}){
  if(now<s.at)throw Error('本机时间回退，请核对时间后重试。');
  const active=s.limits&&now<s.until;
  const known=new Set([...A.ids(),...[...s.records.values()].map(r=>r.pool)]);
@@ -205,12 +221,14 @@ function summary(s,limits,now,{resets={},poolIsolated=false,env=process.env}={})
  const byPool=Object.fromEntries([...known].map(pool=>[pool,zero()]));
  const heldByPool=Object.fromEntries([...known].map(pool=>[pool,zero()]));
  const cap=zero(),spent=zero(),held=zero(),remaining=zero(),pending=[],blocked=new Set(),inFlight=new Set();
- for(const k of units)cap[k]=active?Math.min(limits[k],s.limits[k]):limits[k];
+ const totalLimits=totalCaps(active?s.totals:null,totals);
+ for(const k of totalUnits)cap[k]=totalLimits[k]??defaults[k];
+ cap.apiCents=active?Math.min(limits.apiCents,s.limits.apiCents):limits.apiCents;
  const memory=buildMemory(s.records);
  // Per-pool independent windows aligned to official 5h resets when provided.
  const poolState={};
  for(const pool of known){
-  const pBase=poolCap(pool,limits,env);
+  const pBase=poolCap(pool,{...defaults,apiCents:limits.apiCents},env);
   const pw=s.poolWindows.get(pool),liveWindow=pw&&now<pw.until;
   // A published reset stays pinned across stale/missing probes and process restarts.
   const officialUntil=liveWindow&&pw.official?pw.until:officialReset(pool,resets?.[pool],now);
@@ -254,9 +272,13 @@ function summary(s,limits,now,{resets={},poolIsolated=false,env=process.env}={})
   pools[pool]={limits:ps.limits,spent:ps.spent,held:ps.held,remaining:ps.remaining,
    until:ps.until,resetSource:ps.resetSource,overrun:ps.overrun};
  }
- return {revision:s.seq,limits:cap,spent,held,remaining,byPool,heldByPool,pools,poolIsolated,memory,floors,
-  until:active?new Date(s.until).toISOString():null,
-  pending,blocked:[...blocked],inFlight:[...inFlight],overrun:units.filter(k=>held[k]+spent[k]>cap[k])};
+ const until=active?new Date(s.until).toISOString():null;
+ // Keep the original numeric summary for older clients. Only global.remaining
+ // describes enforced cross-plan budgets, including a single enabled dimension.
+ const global={limits:totalLimits,until,
+  remaining:Object.fromEntries(totalUnits.map(k=>[k,totalLimits[k]==null?null:remaining[k]]))};
+ return {revision:s.seq,limits:cap,spent,held,remaining,byPool,heldByPool,pools,poolIsolated,global,memory,floors,until,
+  pending,blocked:[...blocked],inFlight:[...inFlight],overrun:units.filter(k=>(k==='apiCents'||totalLimits[k]!=null)&&held[k]+spent[k]>cap[k])};
 }
 // Unforgeable within the normal adapter API. This is not OS isolation from a
 // caller with independent shell access or the ability to replace application code.
@@ -268,11 +290,13 @@ function consume(grant,{id,model,effort,task}){
  return g.id===id&&g.model===model&&g.effort===effort&&g.task===task;
 }
 function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIsolated,env=process.env}={}){
- const explicitGlobal=limits!==undefined||env.ROUTELAB_SHARED_CALLS!==undefined||env.ROUTELAB_SHARED_TOKENS!==undefined;
+ const supplied=limits!==undefined||poolIsolated===false;
  const resolvedLimits=limits??caps(env);
- const isolated=poolIsolated??!explicitGlobal;
  if(!validCaps(resolvedLimits))throw Error('无效共享上限。');
- const baseLimits={...resolvedLimits};
+ const baseLimits={...resolvedLimits},isolated=poolIsolated??true;
+ const totals={calls:supplied||env.ROUTELAB_SHARED_CALLS!==undefined?baseLimits.calls:null,
+  tokens:supplied||env.ROUTELAB_SHARED_TOKENS!==undefined?baseLimits.tokens:null};
+ const options={poolIsolated:isolated,env,totals};
  let highest=0;
  const name=i=>String(i).padStart(9,'0');
  function read(){
@@ -300,7 +324,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
  function change(make,opts){
   const root=ensure(dir,true);
   for(let tries=0;tries<96;tries++){
-   const s=read(),at=clock(),v=summary(s,baseLimits,at,{resets:opts?.resets,poolIsolated:isolated,env});
+   const s=read(),at=clock(),v=summary(s,baseLimits,at,{...options,resets:opts?.resets});
    const op=make(s,v);
    if(!op.event)return op.result;
    const event={seq:s.seq+1,prev:s.prev,at,...op.event};
@@ -322,7 +346,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   }
   throw Error('共享账本繁忙，未获准发送。');
  }
- function view(opts){return summary(read(),baseLimits,clock(),{resets:opts?.resets,poolIsolated:isolated,env})}
+ function view(opts){return summary(read(),baseLimits,clock(),{...options,resets:opts?.resets})}
  function reserve({id,pool,tokens,estimate=tokens,apiCents=0,revision,level,override,windowUntil,resets}){
   return change((s,v)=>{
    if(s.records.has(id))return {result:'duplicate'};
@@ -332,13 +356,15 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    if(apiCents>v.remaining.apiCents)return {result:'denied'};
    const ps=v.pools[pool];
    if(!ps||level!==undefined&&!LEVELS.includes(level)||override!==undefined&&override!=='borderline')return {result:'denied'};
-   const rem=isolated?ps.remaining:tighter(ps.remaining,v.remaining);
+   const rem=ps.remaining,total=v.global.remaining;
+   if(total.calls===0||tokens>(total.tokens??Infinity))return {result:'denied'};
    if(!rem.calls||tokens>rem.tokens||apiCents>rem.apiCents)return {result:'denied'};
    const floor=v.floors[pool]?.[estimate]??0;
    const band=estimateBand(v.memory,pool,level??inferLevel({estimate}),estimate,floor);
+   if(override==='borderline'&&band.expected>(total.tokens??Infinity))return {result:'denied'};
    const minimum=override==='borderline'?band.low:(level||band.samples>=3)?band.expected:Math.max(estimate,floor);
    if(tokens<minimum||override==='borderline'&&(tokens!==rem.tokens||tokens>=band.expected))return {result:'denied'};
-   const data={pool,tokens,estimate,apiCents,pid:process.pid,limits:v.limits,poolLimits:ps.limits};
+   const data={pool,tokens,estimate,apiCents,pid:process.pid,limits:v.limits,poolLimits:ps.limits,totalLimits:v.global.limits};
    if(level&&LEVELS.includes(level))data.level=level;
    if(override&&OVERRIDES.includes(override))data.override=override;
    if(ps.resetSource==='official')data.windowUntil=Date.parse(ps.until);
