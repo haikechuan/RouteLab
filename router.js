@@ -755,7 +755,31 @@
         choices:p.rows.map(row=>name(s,row.id))};
     });
   }
-  const lib={need,opportunity,tieRanks,dsModel,slug,gemini,guessRole,defaultRoles,roleScores,roleGuide,fillLegacyRoles,topology,defaults,settings,apiCost,roleNames,validateProfile,recommend,quote,profile,compare,catalog,fit,init,copy,applyPreset,available,status,plan,run,ids,names,roles,templates,policies,presets,
+  // Internal workflow ranking. Review competence and separate branches
+  // are constraints, not extra points in the ordinary coverage objective.
+  function reviewFloor(level,text,highRisk=false){
+    return level==='hard'||highRisk||/鉴权|认证|权限|加密|密钥|支付|退款|资金|金额|敏感数据|并发|事务|迁移|authenticat|authoriz|credential|payment|refund|encrypt|concurren|migration/i.test(text)?90:80;
+  }
+  function selectWave(options,{authors=[],review=false,acceptance=false,minimum=80,tokens,calls}){
+    if(![1,2].includes(options.length)||options.length>calls)return null;
+    const viable=options.map(list=>list.filter(x=>x.fresh&&(!review||x.ability>=minimum)&&
+      (!acceptance||!authors.includes(x.pool)||x.isolatedReview)));
+    let best=null,rank;
+    function consider(rows){
+      if(new Set(rows.map(x=>x.pool)).size!==rows.length||rows.reduce((n,x)=>n+x.expectedTokens,0)>tokens)return;
+      const sum=fn=>rows.reduce((n,x)=>n+fn(x),0);
+      const score=[acceptance?-sum(x=>+authors.includes(x.pool)):0,
+        -sum(x=>+x.risks.some(r=>r.kind==='near_redline'||r.kind==='low_wallet_balance'||r.kind==='borderline_budget')),
+        -sum(x=>+x.localBudget),review?sum(x=>x.headroom):0,sum(x=>x.score),-sum(x=>x.expectedTokens)];
+      if(!best||greater(score,rank)){best=rows;rank=score}
+    }
+    for(const a of viable[0]){
+      if(options.length===1)consider([a]);
+      else for(const b of viable[1])consider([a,b]);
+    }
+    return best;
+  }
+  const lib={reviewFloor,selectWave,need,opportunity,tieRanks,dsModel,slug,gemini,guessRole,defaultRoles,roleScores,roleGuide,fillLegacyRoles,topology,defaults,settings,apiCost,roleNames,validateProfile,recommend,quote,profile,compare,catalog,fit,init,copy,applyPreset,available,status,plan,run,ids,names,roles,templates,policies,presets,
     all,api,name,examples,levels,cap,split,detect,describe,setProject,addModel,removeModel,advance,promptFor,parseAdvice};
   if(typeof module!=='undefined'&&module.exports)module.exports=lib;
   else root.Router=lib;

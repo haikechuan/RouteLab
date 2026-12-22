@@ -320,12 +320,9 @@ function assess(s,result,{shared,t,consent={},avoid=new Set(),previousFallback=f
  }
  return {decision,notices,rechargeReminder,hardExhausted};
 }
-function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(),authorize}){
- const root=rootOf(dir),p=policy(limits);
- let current,controller,completion,runtime;
- const previews=new Map();
+function makePreparer(ledger,p,profile){
  // Both the approval preview and each dispatch start from a fresh resource state.
- function prepare(s,{avoid=new Set(),cost=0,job,profileCents=p.apiCents,parts=s.parts,done=new Map(),grants=[],attempts={}}={}){
+ return function prepare(s,{avoid=new Set(),cost=0,job,profileCents=p.apiCents,parts=s.parts,done=new Map(),grants=[],attempts={},materials}={}){
   const scope=grants[0];
   const consent=Object.fromEntries(grants.map(g=>[risks[g.kind],true]));
   const targets=job?.targets??files(parts);
@@ -386,6 +383,7 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
    const names=bundle(part.format);
    const task={target:targets[i],...(names?{files:names}:{}),request:part.text,role:R.roleNames(s)[part.role],
     dependencies:deps.map(n=>({file:targets[n-1],content:done.get(n-1)??''}))};
+   if(materials)task.dependencies=materials;
    requests.push(task);
    const guardCents=s.pools.ds.enabled?R.apiCost(s.pools.ds,{
     input:Buffer.byteLength(JSON.stringify(task))+2048,cached:0,output:4096}):0;
@@ -394,7 +392,8 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
   const described=R.describe(s);
   // Use projected output for unresolved predecessors, then the actual UTF-8
   // bodies before dispatch. Keep the content out of the preview and journal.
-  const dependencies=described.map((_,i)=>requests[i].dependencies.reduce((sum,dep,j)=>{
+  const dependencies=described.map((_,i)=>materials?
+    Math.ceil(Buffer.byteLength(JSON.stringify(requests[i]))/3):requests[i].dependencies.reduce((sum,dep,j)=>{
    const source=parts[original[i]].after[j]-1;
    const count=done.has(source)?Math.ceil(Buffer.byteLength(dep.content)/3)
     :outputPrior(described[original.indexOf(source)].n);
@@ -417,6 +416,98 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
   };
   return {original,requests,shared:safeSummary(shared),poolTokens,planRemTokens,resets,consent,attempts};
  }
+}
+
+// Reuse single-task admission for every candidate. Hypothetical exceptions
+// compute a quote only. They never create a ledger grant or cross the adapter.
+function waveOptions({profile,ledger,limits,telemetry,branches,shared}){
+ const prepare=makePreparer(ledger,limits,profile);
+ return branches.map(({text,role,level,format,materials},index)=>{
+  const {s}=B.resources({profile,telemetry,strict:true});
+  const roleIndex=(s.roleIds||R.defaultRoles).indexOf(role);
+  if(roleIndex<0)return [];
+  s.parts=[{text,role:roleIndex,level,format,after:[]}];
+  const prep=prepare(s,{materials});
+  if(prep.shared.revision!==shared.revision)return [];
+  const list=[];
+  for(const pool of R.all(s)){
+   const a=A.get(pool);
+   if(!a?.cli||!a.freshContext||a.legacy||!s.pools[pool].enabled)continue;
+   const isolated=R.copy(s);
+   for(const other of R.all(isolated))if(other!==pool)isolated.pools[other].enabled=false;
+   const pending=[],flags={};
+   // Evaluate all stacked risks for the same branch before asking anyone.
+   for(let n=0;n<=Object.keys(risks).length;n++){
+    const result=R.plan(isolated);
+    const out=assess(isolated,result,{...prep,original:[index],t:telemetry,consent:flags,
+     previousFallback:a.quotaMode==='ledger'&&role!=='coding'});
+    if(out.hardExhausted)break;
+    if(out.decision){
+     const d=out.decision,key=risks[d.kind];
+     if(d.pool!==pool||!key||flags[key])break;
+     pending.push(d);flags[key]=true;
+     const maxTokens=Math.min(prep.poolTokens[pool],s.executionBudget.bands[pool][0].expected);
+     isolated.executionBudget.scope={task:1,pool,maxTokens,...flags};
+     continue;
+    }
+    const row=result.rows[0];
+    if(row.id!==pool)break;
+    const route=R.recommend(isolated,row,{automatic:true});
+    if(!R.slug(route.model))break;
+    const q=result.quotes[0][pool],p=s.pools[pool];
+    const task=prep.requests[0];
+    list.push({pool,route,task,level:row.level,estimate:row.n,band:row.estimateBand,
+     expectedTokens:row.estimateBand.expected,reservedTokens:row.reservedTokens,
+     risks:pending,notices:out.notices,fresh:a.freshContext===true,isolatedReview:a.isolatedReview===true,
+     localBudget:a.quotaMode==='ledger',ability:q.q,score:q.score,headroom:Math.min(p.left,p.week)});
+    break;
+   }
+  }
+  return list;
+ });
+}
+
+// Both serial execution and a parallel branch must cross the same one-use
+// submission boundary. A late result cannot settle or publish a second time.
+async function invokeHeld(ledger,work,args,signal,rec){
+ const {id,task}=args;
+ args.grant=ledger.submit(rec.callId,args);
+ const raw=await measure(rec,'durationMs',()=>dispatch(work,args,signal,rec));
+ const response=!raw.error?W.artifact(raw,task.target,id):raw;
+ account(rec,response);
+ rec.state=response.error||(rec.usage?'returned':'missing_usage');
+ if(response.stream)rec.stream=structuredClone(response.stream);
+ if(rec.usage)rec.overReservation=Math.max(0,rec.usage.total-rec.reservedTokens);
+ return response;
+}
+async function executeBranch({ledger,work,limits,signal},candidate,rec){
+ const {pool:id,task,route}=candidate;
+ const args={id,model:route.model,effort:route.effort,task,timeoutSeconds:limits.timeoutSeconds};
+ let response;
+ try{
+  if(signal.aborted){
+   rec.state='cancelled';rec.usageStatus='not_submitted';
+  }else{
+   response=await invokeHeld(ledger,work,args,signal,rec);
+  }
+ }catch{
+  rec.state='interrupted';
+  // A failed submit may already have a durable marker. Never infer zero.
+  if(!args.grant)throw Error('提交状态待核对。');
+  rec.usageStatus='unknown';
+ }
+ ledger.settle(rec.callId,rec.usageStatus,rec.usage?.total??0);
+ if(signal.aborted)rec.state='cancelled';
+ if(rec.state!=='returned'||rec.usageStatus!=='confirmed')return null;
+ if(!outputs(task,response.content)){rec.state='invalid_output';return null}
+ rec.state='generated';
+ return response.content;
+}
+function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(),authorize}){
+ const root=rootOf(dir),p=policy(limits);
+ let current,controller,completion,runtime;
+ const previews=new Map();
+ const prepare=makePreparer(ledger,p,profile);
  function status(id){
   if(!current||id!==current.planId)throw Error('本进程没有这项执行。');
   const view=structuredClone(current);
@@ -579,14 +670,8 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
    job.stage='worker';job.attempted=true;
    const args={id,model:route.model,effort:route.effort,task,timeoutSeconds:p.timeoutSeconds};
    // Persist possible submission before crossing the external-worker boundary.
-   args.grant=ledger.submit(key,args);
-   const raw=await measure(rec,'durationMs',()=>dispatch(work,args,signal,rec));
-   const response=!raw.error?W.artifact(raw,target,id):raw;
-   account(rec,response);
-   rec.state=response.error||(rec.usage?'returned':'missing_usage');
-   if(response.stream)rec.stream=structuredClone(response.stream);
+   const response=await invokeHeld(ledger,work,args,signal,rec);
    if(rec.usage){
-    rec.overReservation=Math.max(0,rec.usage.total-rec.reservedTokens);
     spent[id]=(spent[id]||0)+rec.usage.total;job.tokens+=rec.usage.total;
     if(id==='ds'){
      rec.estimatedCents=R.apiCost(s.pools.ds,{...rec.usage,cached:rec.usage.cached??0});
@@ -654,4 +739,4 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
  return {begin,status,cancel,prepare,evaluate,
   budget:t=>budgetOf(t,ledger),limits:{...p},wait:()=>completion,close:()=>{if(current)cancel(current.planId)}};
 }
-module.exports={executor,formats,files,manifest,policy,environment,boundaries,evaluateDecision,resetsOf,budgetOf};
+module.exports={executor,waveOptions,executeBranch,formats,files,manifest,policy,environment,boundaries,evaluateDecision,resetsOf,budgetOf};

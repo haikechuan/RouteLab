@@ -146,7 +146,19 @@ async function uncertain(){
  assert.equal(preview().decision.walletVerified,false);
  t.dsh.loginState='unverified';assert.equal(preview().paused,1);assert(!preview().decision);
 }
+function waveScope(){
+ const {strictWaveGrant}=require('../approve.cjs');
+ const batchId=randomUUID(),workflowId=randomUUID(),planId=randomUUID();
+ const decisions=['codex','dsh'].map((pool,i)=>({branchId:i+1,grant:{planId,decisionId:randomUUID(),pool,kind:i?'fallback_to_ledger_agent':'near_redline',
+  task:i+1,attempt:1,calls:1,maxTokens:500,expectedTokens:500}}));
+ const preview={batchId,workflowId,decisions},consents=decisions.map(x=>({...x,workflowId}));
+ assert(strictWaveGrant({batchId,consents},preview));
+ for(const patch of [{branchId:2},{workflowId:randomUUID()},{grant:{...consents[0].grant,pool:'agy'}}])
+  assert.throws(()=>strictWaveGrant({batchId,consents:[{...consents[0],...patch},consents[1]]},preview));
+ assert.throws(()=>strictWaveGrant({batchId,consents:[consents[0],consents[0]]},preview));
+ assert.throws(()=>strictWaveGrant({batchId:randomUUID(),consents},preview));
+}
 (async()=>{
- await scope();await changes();await uncertain();
+ waveScope();await scope();await changes();await uncertain();
  console.log('作用域 · 单次单池、过期/重放、暂停取消、计划防覆盖、叠加确认、未知用量禁止改派通过。');
 })().catch(err=>{console.error(err);process.exitCode=1}).finally(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:3}));

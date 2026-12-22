@@ -411,6 +411,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    if(v.blocked.includes(pool))return {result:'denied'};
    const plan=id.split(':')[0];
    if(s.owners.has(plan)&&s.owners.get(plan)!==workflowId)return {result:'denied'};
+   if(v.inFlight.includes(pool)&&[...s.records.values()].some(r=>r.pool===pool&&r.workflowId&&!terminal(r)))return {result:'denied'};
    let w;
    if(workflowId!==undefined||workflowLimits!==undefined){
     w=workflowView(s,{workflowId,workflowLimits});
@@ -440,6 +441,32 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    return {event:{id,type:'reserve',data},result:'reserved'};
   },{resets:resets??{[pool]:windowUntil}});
  }
+ // Acquire in deterministic slot order. Each CAS checks the latest balances;
+ // a revision race invalidates the whole preview, never launch a partial pair.
+ function reserveWave(items,revision){
+  if(!Array.isArray(items)||![1,2].includes(items.length)||!integer(revision)||
+   new Set(items.map(x=>x.pool)).size!==items.length)throw Error('无效联合预留。');
+  const first=items[0];
+  items.forEach((x,i)=>{
+   checkWorkflow(x);
+   if(!validId.test(x.id)||x.id!==first.id.split(':')[0]+':'+(i+1)+':1'||x.workflowId!==first.workflowId||
+    totalUnits.some(k=>x.workflowLimits[k]!==first.workflowLimits[k]))throw Error('分支身份或预算不一致。');
+  });
+  let ok=false;
+  const held=[];
+  try{
+   for(const item of items){
+    const result=reserve({...item,revision:revision+held.length});
+    if(result!=='reserved')return result;
+    held.push(item.id);
+   }
+   if(read().seq!==revision+held.length)return 'changed';
+   ok=true;
+   return 'reserved';
+  }finally{
+   if(!ok)for(const id of held)settle(id,'not_submitted');
+  }
+ }
  function submit(id,args){
   const token=Object.freeze({});
   change(s=>{
@@ -464,6 +491,16 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    return {event:{id,type:state,data:state==='unknown'?null:{tokens,apiCents,manual}},result:true};
   });
  }
+ // After a rejected branch promise, consult the durable marker. Unlaunched
+ // reservations are refundable. A possible submission remains held.
+ function closeInterrupted(id){
+  const r=read().records.get(id);
+  if(!r?.workflowId||r.pid!==process.pid)throw Error('无此工作流预留。');
+  if(terminal(r)||r.state==='unknown')return r.state;
+  const state=r.state==='reserved'?'not_submitted':'unknown';
+  settle(id,state);
+  return state;
+ }
  function recover(){
   let changed=0;
   for(const r of read().records.values()){
@@ -477,6 +514,6 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   }
   return changed;
  }
- return {reserve,submit,settle,view,recover,poolIsolated:isolated};
+ return {reserve,reserveWave,closeInterrupted,submit,settle,view,recover,poolIsolated:isolated};
 }
 module.exports={openLedger,checkWorkflow,consume,home,ensure,PERIOD,estimateBand,taskBand,outputPrior,poolCap};

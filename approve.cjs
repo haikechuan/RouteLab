@@ -17,6 +17,23 @@ function strictGrant(value,expected){
  validPlanId(value.planId);validPlanId(value.decisionId);
  return Object.freeze(Object.fromEntries(fields.map(k=>[k,value[k]])));
 }
+// The operator must approve the exact batch and each risk independently.
+// This interface is internal: no host transport accepts these fields.
+function strictWaveGrant(reply,preview){
+ const fail=()=>{throw Error('工作流确认范围已变化。')};
+ if(!reply||typeof reply!=='object'||Array.isArray(reply)||Object.keys(reply).length!==2||
+    reply.batchId!==preview.batchId||!Array.isArray(reply.consents)||
+    reply.consents.length!==preview.decisions.length)fail();
+ const used=new Set();
+ for(const item of reply.consents){
+  const expected=preview.decisions.find(d=>d.grant.decisionId===item?.grant?.decisionId);
+  if(!expected||used.has(expected)||!item||Object.keys(item).length!==3||
+     item.workflowId!==preview.workflowId||item.branchId!==expected.branchId)fail();
+  strictGrant(item.grant,expected.grant);
+  used.add(expected);
+ }
+ return true;
+}
 function rootOf(dir){
  if(!path.isAbsolute(dir)||/^[\\/]{2}/.test(dir)||!fs.lstatSync(dir).isDirectory())throw Error('请选择独立输出目录的绝对路径。');
  const root=fs.realpathSync(dir);
@@ -115,4 +132,4 @@ if(require.main===module){
   console.log('已批准启动该计划一次，有效期 5 分钟。');
  }else throw Error('请先人工核对。启动用 --confirm-once，续跑用 --continue decisionId pool kind task attempt maxTokens expectedTokens。');
 }
-module.exports={permit,approve,approveContinue,claim,strictGrant,risks,rootOf,checkTicket,validPlanId};
+module.exports={strictWaveGrant,permit,approve,approveContinue,claim,strictGrant,risks,rootOf,checkTicket,validPlanId};

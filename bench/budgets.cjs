@@ -5,6 +5,20 @@ const {randomUUID}=require('node:crypto'),{spawnSync}=require('node:child_proces
 const {openLedger,taskBand,consume,PERIOD}=require('../ledger.cjs');
 const {executor}=require('../execution.cjs'),{advise}=require('../bridge.cjs');
 const {approve}=require('../approve.cjs'),{childEnv}=require('../probes.cjs');
+// Failed second reservation must release the first before a worker can start.
+{
+ const tmp=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'rl-joint-'));
+ try{
+  const b=openLedger({dir:tmp,env:{}}),scope={workflowId:randomUUID(),workflowLimits:{calls:1,tokens:5000}};
+  const plan=randomUUID(),pair=['codex','agy'].map((pool,i)=>({...scope,id:plan+':'+(i+1)+':1',pool,tokens:1000}));
+  assert.equal(b.reserveWave(pair,0),'denied');
+  assert.equal(b.view(scope).workflow.remaining.calls,1);
+  assert.equal(b.view().held.calls,0);
+  assert.equal(b.view().revision,2);
+  assert.equal(b.reserveWave(pair,0),'duplicate');
+  assert.throws(()=>b.reserveWave([pair[0],{...pair[1],workflowId:randomUUID()}],2));
+ }finally{fs.rmSync(tmp,{recursive:true,force:true})}
+}
 const key=()=>randomUUID()+':1:1',epoch=1780000000000;
 if(process.argv[2]==='peer'){
  // A fresh process with no total configured must inherit the active ceiling.
