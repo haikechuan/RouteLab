@@ -19,10 +19,10 @@ childProcess.spawn=(file,args,opts)=>{
 };
 const W=require('../workers.cjs');
 const tmp=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'rl-worker-test-'));
-const ledger=require('../ledger.cjs').openLedger({dir:tmp,limits:{calls:100,tokens:100000,apiCents:100}});
+const ledger=require('../ledger.cjs').openLedger({dir:tmp,env:{ROUTELAB_POOL_CALLS:'100'},limits:{calls:100,tokens:100000,apiCents:100}});
 async function authorized(options){
  const id=require('node:crypto').randomUUID()+':1:1';
- ledger.reserve({id,pool:options.id,tokens:60,apiCents:options.id==='ds'?1:0});
+ assert.equal(ledger.reserve({id,pool:options.id,tokens:60,apiCents:options.id==='ds'?1:0}),'reserved');
  return W.work({...options,grant:ledger.submit(id,options)});
 }
 function decode(id,...frames){return W.decode(id,frames.map(x=>JSON.stringify(x)).join('\n'))}

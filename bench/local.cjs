@@ -45,7 +45,7 @@ async function test(){
   if(args.task.dependencies.length)assert.equal(args.task.dependencies[0].content,'const f = 1;');
   return {usage:{input:21,output:9,total:30},content:'const f = 1;'};
  };
- const ledger=openLedger({dir:path.join(base,'ledger'),limits:{calls:3,tokens:60000,apiCents:0}});
+ const ledger=openLedger({dir:path.join(base,'ledger'),env:{ROUTELAB_SHARED_CALLS:'3',ROUTELAB_SHARED_TOKENS:'60000'}});
  const service=await start({base,scan,work,ledger});
  const {origin,operatorUrl}=service,auth=operatorUrl.split('#')[1];
  async function ui(action,body={},header={},expected=200){
@@ -109,6 +109,12 @@ async function test(){
   assert.equal(calls,1);
   const concurrent=await second('plan',{tasks:[task()]});
   assert.equal(concurrent.admission.shared.held.calls,1);
+  const during=(await second('status',{})).shared;
+  assert.equal(during.poolIsolated,true);
+  assert.deepEqual(during.global.remaining,{calls:2,tokens:40000});
+  assert.equal(during.pools.codex.remaining.tokens,60000);
+  assert.equal(during.pools.agy.remaining.calls,4);
+  assert.deepEqual((await ui('state')).budget.global,during.global);
   assert.equal(concurrent.items[0].routing.pool,'agy');
   assert.equal((await first('execute',ref)).state,'running');
   release();
@@ -139,6 +145,9 @@ async function test(){
   assert.equal((await exit)[0],2);assert.equal(calls,3);
   assert.equal(final.paused,1);
   assert.equal(final.admission.shared.remaining.calls,0);
+  assert.deepEqual(final.admission.shared.global.remaining,{calls:0,tokens:59910});
+  assert.equal(final.admission.shared.pools.agy.remaining.calls,2);
+  assert.equal(final.decision,undefined);
   await confirm(final.planId,(await pending(final.planId)).nonce,400);
   assert.equal(ledger.view().spent.tokens,90);
   for(const f of fs.readdirSync(path.join(base,'ledger'))){

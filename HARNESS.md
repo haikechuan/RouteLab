@@ -48,7 +48,7 @@ node cli.cjs --config --demo
 | `tools/list` | 根据当前服务公开的工具和角色枚举生成请求。更改 profile 后重新获取。 |
 | `routelab_plan` | 一次提交 1–6 项。每项包含 text、role、level、after。after 从 1 编号，无依赖填空数组。可加 why、privacy。仅启用执行时支持 format。 |
 | `routelab_replan` | 只传本会话的 planId，复用任务结构并重新分配。失效、角色被删除或角色顺序改变时重新规划。 |
-| `routelab_status` | 实时模式可用。发送空对象读取缓存，`{"refresh":true}` 请求刷新。窗口、模型目录、用量来自不同入口，不能相互推定。 |
+| `routelab_status` | 实时模式可用。发送空对象读取缓存，`{"refresh":true}` 请求刷新。读取跨计划剩余用 `shared.global.remaining`，单池余量用 `shared.pools.<id>.remaining`。总额字段为 `null` 表示该维度未设限。窗口、模型目录、用量来自不同入口，不能相互推定。 |
 | `resources/list` 与 `resources/read` | 使用固定 URI `routelab://rules` 读取调度规则。 |
 | `prompts/list` 与 `prompts/get` | 获取无参数的 `plan` 提示词。仅支持工具的客户端可直接按输入 schema 构造请求。 |
 | `routelab_execute` | 操作人事先启用受控执行并核对计划后，宿主只传 planId。未批准返回 awaiting_confirmation，不会调用执行器。 |

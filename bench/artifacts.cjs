@@ -4,7 +4,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('nod
 const {randomUUID}=require('node:crypto');
 const {approve}=require('../approve.cjs');
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rl-files-'));
-const ledger=openLedger({dir:path.join(dir,'ledger'),limits:{calls:16,tokens:500000,apiCents:0}});
+const ledger=openLedger({dir:path.join(dir,'ledger'),limits:{calls:16,tokens:500000,apiCents:0},env:{ROUTELAB_POOL_CALLS:'16'}});
 async function run(format,files){
  const parts=[{role:1,text:'files',level:'easy',after:[],format}];
  const id=randomUUID();

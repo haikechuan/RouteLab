@@ -4,8 +4,9 @@ const {randomUUID}=require('node:crypto'),{fork}=require('node:child_process'),{
 const {openLedger,consume,PERIOD,home}=require('../ledger.cjs');
 const id=()=>randomUUID()+':1:1';
 const limits={calls:20,tokens:30000,apiCents:10};
+const raceEnv={ROUTELAB_DS_CALLS:'20'}; // Exercise the 10-cent gate before the independent pool cap.
 if(process.argv[2]==='race'){
- const book=openLedger({dir:process.argv[3],limits});
+ const book=openLedger({dir:process.argv[3],limits,env:raceEnv});
  process.on('message',()=>{
   const key=id();
   const state=book.reserve({id:key,pool:'ds',tokens:500,apiCents:2});
@@ -13,7 +14,15 @@ if(process.argv[2]==='race'){
    book.submit(key,{id:'ds'});
    book.settle(key,'confirmed',72,2);
   }
-  process.send(state,()=>process.disconnect());
+  // Different pools and distinct plans race for three slots in one home.
+  const pool=['codex','agy','dsh'][Number(process.argv[4])%3];
+  const other=openLedger({dir:path.join(process.argv[3],'..','combined'),env:{ROUTELAB_SHARED_CALLS:'3'}});
+  const slot=other.reserve({id:key,pool,tokens:500});
+  if(slot==='reserved'){
+   other.submit(key,{id:pool});
+   other.settle(key,'confirmed',60);
+  }
+  process.send({state,slot},()=>process.disconnect());
  });
  process.send('ready');
 }else main().catch(err=>{console.error(err);process.exitCode=1});
@@ -48,7 +57,7 @@ async function main(){
  try{
   const dir=path.join(root,'pool');
   for(let i=0;i<20;i++){
-   const child=fork(__filename,['race',dir],{windowsHide:true,env:require('../probes.cjs').childEnv()});
+   const child=fork(__filename,['race',dir,String(i)],{windowsHide:true,env:require('../probes.cjs').childEnv()});
    children.push({child,ready:once(child,'message'),closed:once(child,'exit')});
   }
   let timer;
@@ -59,9 +68,16 @@ async function main(){
   const replies=await Promise.race([Promise.all(runs),fail]);
   assert((await Promise.all(children.map(c=>c.closed))).every(([code])=>code===0));
   clearTimeout(timer);
-  assert.equal(replies.filter(([r])=>r==='reserved').length,5);
-  assert.equal(replies.filter(([r])=>r==='denied').length,15);
-  const race=openLedger({dir,limits}).view();
+  assert.equal(replies.filter(([r])=>r.state==='reserved').length,5);
+  assert.equal(replies.filter(([r])=>r.state==='denied').length,15);
+  assert.equal(replies.filter(([r])=>r.slot==='reserved').length,3);
+  assert.equal(replies.filter(([r])=>r.slot==='denied').length,17);
+  const combined=openLedger({dir:path.join(root,'combined'),env:{}}).view();
+  assert.deepEqual(combined.global.remaining,{calls:0,tokens:null});
+  assert.equal(combined.spent.tokens,180);
+  assert.equal(combined.revision,9);
+  assert.equal(combined.pending.length,0);
+  const race=openLedger({dir,limits,env:raceEnv}).view();
   assert.deepEqual(race.spent,{calls:5,tokens:360,apiCents:10});
   assert.equal(race.revision,15);
   assert.equal(openLedger({dir,limits:{...limits,apiCents:100}}).view().remaining.apiCents,0);
@@ -92,7 +108,7 @@ async function main(){
   const file=path.join(dir,'000000015.json'),before=fs.readFileSync(file);
   fs.writeFileSync(file,'{}');assert.throws(()=>openLedger({dir}).view());
   fs.writeFileSync(file,before);fs.unlinkSync(file);assert.throws(()=>openLedger({dir}).view());
-  console.log('Ledger · 20 competing processes, 5 accepted, 15 denied, 10/10 cents, 100 duplicates ignored; corrupt/truncated journal blocked.');
+  console.log('Ledger · 20 competing processes, 3/3 calls across pools, 5 accepted on the 10/10 cents gate, 100 duplicates ignored; corrupt/truncated journal blocked.');
  }finally{
   for(const {child} of children)if(child.exitCode===null&&!child.killed)child.kill();
   fs.rmSync(root,{recursive:true,force:true,maxRetries:3});
