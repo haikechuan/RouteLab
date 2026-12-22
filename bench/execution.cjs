@@ -149,7 +149,9 @@ async function admission(){
  const denied=await operators(limited,small);
  assert.equal(denied.state,'budget_stop');assert.equal(denied.receipts.length,0);
  const mixed={parts:[one.parts[0],...small.parts]};
- const enough=open({limits:{stopAfterTokens:500}});
+ // The least expensive available CLI still needs its startup context.
+ const tiny=2400+125;
+ const enough=open({limits:{stopAfterTokens:tiny}});
  const chosen=advise(enough,mixed);
  assert.equal(chosen.paused,1);assert.equal(chosen.admission.nextTask,2);
  assert.deepEqual((await operators(enough,mixed)).completed,[2]);
@@ -158,10 +160,10 @@ async function admission(){
  const rev=advise(single,reversed);
  assert.equal(rev.paused,1);assert.equal(rev.admission.nextTask,2);
  assert.deepEqual((await operators(single,reversed)).completed,[2]);
- const exact=open({limits:{stopAfterTokens:1000}});
+ const exact=open({limits:{stopAfterTokens:tiny*2}});
  const pair={parts:[...small.parts,...small.parts]};
  assert.equal(advise(exact,pair).paused,0);
- assert.equal(advise(open({limits:{stopAfterTokens:999}}),pair).paused,1);
+ assert.equal(advise(open({limits:{stopAfterTokens:tiny*2-1}}),pair).paused,1);
  assert.throws(()=>open({limits:{apiCent:10}}));
  const old=process.env.DEEPSEEK_API_KEY,profile=path.join(dir,'admission.json');
  try{
@@ -256,7 +258,8 @@ async function main(){
  assert(a.receipts.every(x=>x.usageStatus==='confirmed'&&elapsed(x.scanMs)&&x.usage.reasoning===null));
  assert.equal(a.state,'completed');assert.equal(a.tokens,120);assert.equal(probes,3);
  assert.deepEqual(a.receipts.map(x=>x.pool),['codex','agy']);
- assert(a.receipts.every(x=>x.estimatedTokens===20000&&Number.isInteger(x.durationMs)&&x.durationMs>=0&&x.usage.total===60));
+ assert.deepEqual(a.receipts.map(x=>x.estimatedTokens),[20000,20000+Math.ceil(Buffer.byteLength(success.content)/3)]);
+ assert(a.receipts.every(x=>Number.isInteger(x.durationMs)&&x.durationMs>=0&&x.usage.total===60));
  assert.equal(a.decisions[1].changes[0].from,'codex');
  assert.throws(()=>open().begin(a.planId,data),/不可重复/);
  const b=await operators(open({limits:{switchAfterTokens:50}}));

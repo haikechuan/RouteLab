@@ -153,6 +153,20 @@ function parseReset(value){
  if(typeof value==='string'){const ts=Date.parse(value);if(Number.isFinite(ts)&&ts>0)return ts}
  return null;
 }
+// The adapter's fixed input is paid even for tiny tasks. Preserve the role estimate
+// as a cold-start floor. Historical totals already include the earlier inputs.
+const outputPrior=estimate=>Math.ceil(estimate/4);
+function taskBand(memory,pool,level,estimate,floor=0,dependencyTokens=0){
+ const startupTokens=A.get(pool)?.startupTokens??0;
+ const outputTokens=outputPrior(estimate);
+ const input=startupTokens+dependencyTokens;
+ const prior=Math.max(estimate,startupTokens+outputTokens)+dependencyTokens;
+ const band=estimateBand(memory,pool,level,prior,floor);
+ const expected=Math.max(band.expected,input,floor);
+ const shift=expected-band.expected;
+ return {...band,low:band.low+shift,expected,high:band.high+shift,
+  startupTokens,dependencyTokens,outputTokens,prior};
+}
 function apply(s,e){
  if(!keys(e,['seq','prev','at','type','id','data'])||e.seq!==s.seq+1||e.prev!==s.prev||
    !integer(e.at,1e15)||e.at<s.at||typeof e.id!=='string'||!validId.test(e.id))corrupt();
@@ -347,7 +361,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   throw Error('共享账本繁忙，未获准发送。');
  }
  function view(opts){return summary(read(),baseLimits,clock(),{...options,resets:opts?.resets})}
- function reserve({id,pool,tokens,estimate=tokens,apiCents=0,revision,level,override,windowUntil,resets}){
+ function reserve({id,pool,tokens,estimate=tokens,apiCents=0,revision,level,override,windowUntil,resets,dependencyTokens}){
   return change((s,v)=>{
    if(s.records.has(id))return {result:'duplicate'};
    if(revision!==undefined&&revision!==v.revision)return {result:'changed'};
@@ -360,9 +374,12 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    if(total.calls===0||tokens>(total.tokens??Infinity))return {result:'denied'};
    if(!rem.calls||tokens>rem.tokens||apiCents>rem.apiCents)return {result:'denied'};
    const floor=v.floors[pool]?.[estimate]??0;
-   const band=estimateBand(v.memory,pool,level??inferLevel({estimate}),estimate,floor);
+   if(dependencyTokens!==undefined&&!integer(dependencyTokens))return {result:'denied'};
+   const band=dependencyTokens===undefined
+    ?estimateBand(v.memory,pool,level??inferLevel({estimate}),estimate,floor)
+    :taskBand(v.memory,pool,level??inferLevel({estimate}),estimate,floor,dependencyTokens);
    if(override==='borderline'&&band.expected>(total.tokens??Infinity))return {result:'denied'};
-   const minimum=override==='borderline'?band.low:(level||band.samples>=3)?band.expected:Math.max(estimate,floor);
+   const minimum=override==='borderline'?band.low:(level||dependencyTokens!==undefined||band.samples>=3)?band.expected:Math.max(estimate,floor);
    if(tokens<minimum||override==='borderline'&&(tokens!==rem.tokens||tokens>=band.expected))return {result:'denied'};
    const data={pool,tokens,estimate,apiCents,pid:process.pid,limits:v.limits,poolLimits:ps.limits,totalLimits:v.global.limits};
    if(level&&LEVELS.includes(level))data.level=level;
@@ -409,4 +426,4 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
  }
  return {reserve,submit,settle,view,recover,poolIsolated:isolated};
 }
-module.exports={openLedger,consume,home,ensure,PERIOD,estimateBand,poolCap};
+module.exports={openLedger,consume,home,ensure,PERIOD,estimateBand,taskBand,outputPrior,poolCap};

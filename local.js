@@ -155,11 +155,15 @@ function queue(){
     el('small',t.role+' · '+t.level+' · '+(p.manifest?.[t.task-1]||[p.targets[t.task-1]]).join('、')+(t.after.length?' · 依赖 '+t.after.join('、'):'')+(info.privacy==='local_only'?' · 仅限本地':'')+bandTxt),
     el('b','计划选择 '+t.assigned+(t.routing.model?' / '+t.routing.model:'')+(t.routing.effort?' · '+t.routing.effort:'')),
     el('small',t.reason+(t.reservedTokens?' · 预留 '+num(t.reservedTokens)+' Token':'')));
+   if(t.estimateBand?.startupTokens!=null){
+    const b=t.estimateBand;
+    d.append(el('small','先验明细 · 启动输入 '+num(b.startupTokens)+' · 依赖 '+num(b.dependencyTokens)+' · 输出 '+num(b.outputTokens)+' Token，综合角色估值和历史用量后预留'));
+   }
    for(const note of t.routing.notes||[])d.append(el('small',note));
    for(const change of (j?.decisions||[]).flatMap(e=>e.changes).filter(c=>c.task===t.task))
     d.append(el('b','改派 '+nameOf(change.from)+' → '+nameOf(change.to)+' · '+({token_threshold:'用量阈值',worker_unavailable:'执行器不可用',fresh_quota_or_reservation:'额度或预留变化'}[change.reason]||change.reason)));
    for(const r of j?.receipts.filter(r=>r.task===t.task)||[]){
-    d.append(el('b','实际 '+r.model+' · '+(r.state==='running'?'进行中':states[r.usageStatus])+' · '+(r.usage?num(r.usage.total)+' Token':'待核实')),
+    d.append(el('b','实际 '+r.model+' · 预留 '+num(r.reservedTokens)+' Token · '+(r.state==='running'?'进行中':states[r.usageStatus])+' · '+(r.usage?'实耗 '+num(r.usage.total)+' Token':r.usageStatus==='not_submitted'?'未产生调用':'待核实')),
      el('small',r.callId+' · '+r.state+(r.durationMs===null?'':' · '+r.durationMs+' ms')));
     if(r.overReservation>0)d.append(el('small','实际超出单项预留 '+num(r.overReservation)+' Token，后续同池同档估算已上调。'));
     for(const w of r.resetBoundaries||[])d.append(el('small',nameOf(w.pool)+' 跨越预计重置时间，已复查。'));

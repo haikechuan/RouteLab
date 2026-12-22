@@ -536,7 +536,7 @@
       remaining[id]=available(s,id,limits);
       info[id]={free:remaining[id],state:status(s,id,limits)};
     }
-    const bandOf=(i,id)=>budget?.bands?.[id]?.[tasks[i].level+':'+tasks[i].n]??budget?.bands?.[id]?.[tasks[i].level]??null;
+    const bandOf=(i,id)=>budget?.bands?.[id]?.[i]??budget?.bands?.[id]?.[tasks[i].level+':'+tasks[i].n]??budget?.bands?.[id]?.[tasks[i].level]??null;
     const quotes=tasks.map((t,i)=>{
       const row={};
       for(const id of models){
