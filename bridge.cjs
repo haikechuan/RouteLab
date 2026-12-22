@@ -71,4 +71,13 @@ function advise({parts,question=''},opts,loaded=resources(opts)){
   paused:p.paused,review:p.review,apiCents:p.cash,unit:'CNY fen'
  };
 }
-module.exports={discover,resources,validate,advise,checkRoles};
+// Internal, read-only preview. Scopes are supplied by the operator, never MCP arguments.
+function previewWorkflow(ledger,{workflowId,workflowLimits},nodes,resets){
+ const shared=ledger.view({workflowId,workflowLimits,resets});
+ const projection=require('./workflow.cjs').estimate(nodes,shared);
+ const {workflow,global}=shared;
+ const fits=({calls,expected})=>!workflow.unknown&&calls<=Math.min(workflow.remaining.calls,global.remaining.calls??Infinity)&&
+  expected<=Math.min(workflow.remaining.tokens,global.remaining.tokens??Infinity);
+ return {workflow,global,...projection,firstFits:fits(projection.first),fullFits:fits(projection.full),executed:false};
+}
+module.exports={discover,resources,validate,advise,checkRoles,previewWorkflow};
