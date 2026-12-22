@@ -3,7 +3,7 @@
 // compare-and-swap. No process owns a filesystem lock while a provider runs.
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {randomUUID,createHash}=require('node:crypto');
-const {rootOf}=require('./approve.cjs');
+const {rootOf,validPlanId}=require('./approve.cjs');
 const A=require('./adapters.cjs');
 const PERIOD=300*60000, units=['calls','tokens','apiCents'];
 const LEVELS=['easy','normal','hard'];
@@ -167,6 +167,43 @@ function taskBand(memory,pool,level,estimate,floor=0,dependencyTokens=0){
  return {...band,low:band.low+shift,expected,high:band.high+shift,
   startupTokens,dependencyTokens,outputTokens,prior};
 }
+// A workflow is a lifetime ceiling, independent of every rolling window.
+// Only reserve events introduce limits. Replaying a release never resets them.
+function checkWorkflow({workflowId,workflowLimits}){
+ validPlanId(workflowId);
+ if(!keys(workflowLimits,totalUnits)||!integer(workflowLimits.calls,10000)||!integer(workflowLimits.tokens,1e9))
+  throw Error('无效工作流上限。');
+}
+function workflowView(s,scope){
+ checkWorkflow(scope);
+ const w=s.flows.get(scope.workflowId);
+ const limits=totalCaps(w?.limits,scope.workflowLimits);
+ const held={...w?.held??{calls:0,tokens:0}},spent={...w?.spent??{calls:0,tokens:0}};
+ const remaining=Object.fromEntries(totalUnits.map(k=>[k,Math.max(0,limits[k]-held[k]-spent[k])]));
+ return {workflowId:scope.workflowId,limits,held,spent,remaining,unknown:w?.unknown??0};
+}
+function recordHold(s,id,d){
+ const plan=id.split(':')[0];
+ if(s.owners.has(plan)&&s.owners.get(plan)!==d.workflowId)corrupt();
+ s.owners.set(plan,d.workflowId);
+ if(!Object.hasOwn(d,'workflowId')&&!Object.hasOwn(d,'workflowLimits'))return;
+ let w;
+ try{w=workflowView(s,d)}catch{corrupt()}
+ if(w.unknown||!w.remaining.calls||d.tokens>w.remaining.tokens||totalUnits.some(k=>d.workflowLimits[k]!==w.limits[k]))corrupt();
+ w.held.calls++;w.held.tokens+=d.tokens;
+ s.flows.set(d.workflowId,w);
+}
+function recordSettlement(s,r,state,d){
+ if(!r.workflowId)return;
+ const w=s.flows.get(r.workflowId);
+ if(state==='unknown'){w.unknown++;return}
+ if(r.state==='unknown')w.unknown--;
+ w.held.calls--;w.held.tokens-=r.tokens;
+ // Cancelling an unlaunched batch releases its slots. Once attempted,
+ // an adapter launch counts even if the provider never received a prompt.
+ if(r.state!=='reserved')w.spent.calls++;
+ w.spent.tokens+=d.tokens;
+}
 function apply(s,e){
  if(!keys(e,['seq','prev','at','type','id','data'])||e.seq!==s.seq+1||e.prev!==s.prev||
    !integer(e.at,1e15)||e.at<s.at||typeof e.id!=='string'||!validId.test(e.id))corrupt();
@@ -174,7 +211,7 @@ function apply(s,e){
  if(type==='reserve'){
   // v1: base fields; v2: +estimate; v3: +optional level, override, windowUntil; v4: +poolLimits; v5: +totalLimits.
   const fields=['pool','tokens','apiCents','pid','limits'];
-  const opt=['estimate','level','override','windowUntil','poolLimits','totalLimits'];
+  const opt=['estimate','level','override','windowUntil','poolLimits','totalLimits','workflowId','workflowLimits'];
   if(r||!allowedKeys(d,fields,opt)||!validPool(d.pool)||
    !integer(d.tokens)||!d.tokens||!integer(d.apiCents)||d.pool!=='ds'&&d.apiCents||
    !integer(d.pid,4294967295)||!d.pid||!validCaps(d.limits))corrupt();
@@ -208,6 +245,7 @@ function apply(s,e){
    const reset=officialReset(d.pool,d.windowUntil,at);
    if(!pw.official&&reset){pw.from=reset-PERIOD;pw.until=reset;pw.official=true}
   }
+  recordHold(s,id,d);
   s.records.set(id,{id,...d,estimate:d.estimate??d.tokens,state:'reserved',at});
  }else{
   if(!r||terminal(r))corrupt();
@@ -217,11 +255,12 @@ function apply(s,e){
    if(pw&&at>=pw.until){pw.from=at;pw.until=at+PERIOD;pw.official=false}
   }
   if(type==='submit'&&r.state==='reserved'&&d===null)r.state='submitted';
-  else if(type==='unknown'&&r.state==='submitted'&&d===null)r.state='unknown';
+  else if(type==='unknown'&&r.state==='submitted'&&d===null){recordSettlement(s,r,type,d);r.state='unknown'}
   else if(['confirmed','not_submitted'].includes(type)&&keys(d,['tokens','apiCents','manual'])&&
     integer(d.tokens)&&integer(d.apiCents)&&(!d.apiCents||r.pool==='ds')&&
     (type==='confirmed'?d.tokens>0&&r.state!=='reserved':!d.tokens&&!d.apiCents)&&
     d.manual===(r.state==='unknown')){
+   recordSettlement(s,r,type,d);
    Object.assign(r,d,{state:type,settledAt:at});
   }else corrupt();
  }
@@ -314,7 +353,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
  let highest=0;
  const name=i=>String(i).padStart(9,'0');
  function read(){
-  const s={seq:0,at:0,prev:'start',records:new Map(),poolWindows:new Map(),until:0};
+  const s={seq:0,at:0,prev:'start',records:new Map(),poolWindows:new Map(),owners:new Map(),flows:new Map(),until:0};
   const root=ensure(dir,false);
   if(root){
    const list=fs.readdirSync(root);
@@ -360,12 +399,24 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   }
   throw Error('共享账本繁忙，未获准发送。');
  }
- function view(opts){return summary(read(),baseLimits,clock(),{...options,resets:opts?.resets})}
- function reserve({id,pool,tokens,estimate=tokens,apiCents=0,revision,level,override,windowUntil,resets,dependencyTokens}){
+ function view(opts){
+  const s=read(),v=summary(s,baseLimits,clock(),{...options,resets:opts?.resets});
+  if(opts?.workflowId!==undefined||opts?.workflowLimits!==undefined)v.workflow=workflowView(s,opts);
+  return v;
+ }
+ function reserve({id,pool,tokens,estimate=tokens,apiCents=0,revision,level,override,windowUntil,resets,dependencyTokens,workflowId,workflowLimits}){
   return change((s,v)=>{
    if(s.records.has(id))return {result:'duplicate'};
    if(revision!==undefined&&revision!==v.revision)return {result:'changed'};
    if(v.blocked.includes(pool))return {result:'denied'};
+   const plan=id.split(':')[0];
+   if(s.owners.has(plan)&&s.owners.get(plan)!==workflowId)return {result:'denied'};
+   let w;
+   if(workflowId!==undefined||workflowLimits!==undefined){
+    w=workflowView(s,{workflowId,workflowLimits});
+    if(w.unknown||!w.remaining.calls||tokens>w.remaining.tokens||pool==='ds'||v.inFlight.includes(pool))
+     return {result:'denied'};
+   }
    if(pool==='ds'&&apiCents===0)return {result:'denied'};
    if(apiCents>v.remaining.apiCents)return {result:'denied'};
    const ps=v.pools[pool];
@@ -378,10 +429,11 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    const band=dependencyTokens===undefined
     ?estimateBand(v.memory,pool,level??inferLevel({estimate}),estimate,floor)
     :taskBand(v.memory,pool,level??inferLevel({estimate}),estimate,floor,dependencyTokens);
-   if(override==='borderline'&&band.expected>(total.tokens??Infinity))return {result:'denied'};
+   if(override==='borderline'&&band.expected>Math.min(total.tokens??Infinity,w?.remaining.tokens??Infinity))return {result:'denied'};
    const minimum=override==='borderline'?band.low:(level||dependencyTokens!==undefined||band.samples>=3)?band.expected:Math.max(estimate,floor);
    if(tokens<minimum||override==='borderline'&&(tokens!==rem.tokens||tokens>=band.expected))return {result:'denied'};
    const data={pool,tokens,estimate,apiCents,pid:process.pid,limits:v.limits,poolLimits:ps.limits,totalLimits:v.global.limits};
+   if(w)Object.assign(data,{workflowId,workflowLimits:w.limits});
    if(level&&LEVELS.includes(level))data.level=level;
    if(override&&OVERRIDES.includes(override))data.override=override;
    if(ps.resetSource==='official')data.windowUntil=Date.parse(ps.until);
@@ -393,6 +445,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   change(s=>{
    const r=s.records.get(id);
    if(r?.state!=='reserved'||r.pid!==process.pid||r.pool!==args.id)throw Error('无可用预留。');
+   if(r.workflowId&&s.flows.get(r.workflowId).unknown)throw Error('工作流有待核对的消耗。');
    return {event:{id,type:'submit',data:null}};
   });
   grants.set(token,{id:args.id,model:args.model,effort:args.effort,task:args.task});
@@ -426,4 +479,4 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
  }
  return {reserve,submit,settle,view,recover,poolIsolated:isolated};
 }
-module.exports={openLedger,consume,home,ensure,PERIOD,estimateBand,taskBand,outputPrior,poolCap};
+module.exports={openLedger,checkWorkflow,consume,home,ensure,PERIOD,estimateBand,taskBand,outputPrior,poolCap};

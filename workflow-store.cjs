@@ -1,0 +1,99 @@
+'use strict';
+// Immutable event index. The only source of truth for calls/tokens is the
+// ledger. Bodies are content-addressed separately under the private output root.
+const fs=require('node:fs'),path=require('node:path');
+const {createHash,randomUUID}=require('node:crypto');
+const {validPlanId}=require('./approve.cjs');
+const {ensure}=require('./ledger.cjs');
+const {transition}=require('./workflow.cjs');
+const hash=value=>createHash('sha256').update(value).digest('hex');
+const seq=i=>String(i).padStart(8,'0')+'.json';
+function check(ok){
+ if(!ok)throw Error('工作流索引、产物或版本异常，已停止。');
+}
+function read(file,max){
+ const st=fs.lstatSync(file);
+ check(st.isFile()&&st.nlink===1&&st.size<=max);
+ const fd=fs.openSync(file,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0));
+ try{
+  const current=fs.fstatSync(fd);
+  check(st.ino===current.ino&&st.dev===current.dev&&current.size<=max);
+  return fs.readFileSync(fd);
+ }finally{fs.closeSync(fd)}
+}
+function publish(dir,name,body){
+ const tmp=path.join(dir,'.pending-'+randomUUID());
+ fs.writeFileSync(tmp,body,{mode:0o600,flag:'wx',flush:true});
+ try{
+  check(ensure(dir,false)===dir);
+  fs.linkSync(tmp,path.join(dir,name));
+ }finally{fs.unlinkSync(tmp)}
+ if(process.platform!=='win32'){
+  const fd=fs.openSync(dir,'r');
+  try{fs.fsyncSync(fd)}finally{fs.closeSync(fd)}
+ }
+}
+function openWorkflowStore({base,workflowId}){
+ validPlanId(workflowId);
+ check(path.isAbsolute(base));
+ const root=ensure(base,true);
+ const index=ensure(path.join(root,'workflows',workflowId),true);
+ const out=ensure(path.join(root,'outputs',workflowId),true);
+ let highest=0;
+ function content(ref){
+  check(ensure(out,false)===out&&typeof ref.sha256==='string'&&/^[a-f0-9]{64}$/.test(ref.sha256)&&ref.file===ref.sha256+'.txt');
+  const bytes=read(path.join(out,ref.file),1048576);
+  check(hash(bytes)===ref.sha256);
+  return bytes.toString('utf8');
+ }
+ function save(body){
+  check(typeof body==='string'&&body.length>0&&Buffer.byteLength(body)<=1048576&&ensure(out,false)===out);
+  const sha256=hash(body),file=sha256+'.txt';
+  try{publish(out,file,body)}catch(e){if(e.code!=='EEXIST')throw e}
+  const ref={file,sha256};
+  check(content(ref)===body);
+  return ref;
+ }
+ function replay(){
+  check(ensure(index,false)===index);
+  const entries=fs.readdirSync(index).filter(f=>!/^\.pending-[a-f0-9-]{36}$/.test(f));
+  const files=entries.filter(f=>/^\d{8}\.json$/.test(f)).sort();
+  check(files.length<=256&&files.length>=highest&&entries.every(f=>files.includes(f)||files.includes(f.replace(/\.ok$/,'.json'))));
+  let state=null,prev='start';
+  for(const [i,file] of files.entries()){
+   check(file===seq(i+1));
+   const raw=read(path.join(index,file),16384).toString('utf8');
+   const {event,digest}=JSON.parse(raw);
+   check(raw===JSON.stringify({event,digest})&&hash(JSON.stringify([workflowId,i+1,prev,event]))===digest);
+   state=transition(state,event);
+   check(state.workflowId===workflowId);
+   prev=digest;
+  }
+  for(const item of state?.artifacts??[])content(item);
+  highest=files.length;
+  return {state,prev};
+ }
+ function append(revision,event){
+  const {state,prev}=replay();
+  check((state?.revision??0)===revision&&revision<256);
+  const clean=structuredClone(event);
+  const next=transition(state,clean);
+  check(next.workflowId===workflowId);
+  for(const item of next.artifacts)content(item);
+  const digest=hash(JSON.stringify([workflowId,next.revision,prev,clean]));
+  const file=seq(next.revision);
+  publish(index,file,JSON.stringify({event:clean,digest}));
+  highest=next.revision;
+  fs.writeFileSync(path.join(index,file.replace('.json','.ok')),'',{flag:'wx',mode:0o600,flush:true});
+  return next;
+ }
+ // A restarted process may inspect a running wave but never re-submit it.
+ // Recovery is explicit and terminal, after the operator has reconciled the ledger.
+ function recover(revision){
+  const s=replay().state;
+  check(s?.revision===revision&&s.state==='running');
+  return append(revision,{type:'stop',planId:s.plans.at(-1),reason:'interrupted',artifacts:[]});
+ }
+ return Object.freeze({snapshot:()=>replay().state,append,save,content,recover});
+}
+module.exports={openWorkflowStore,hash};
