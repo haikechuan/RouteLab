@@ -17,11 +17,11 @@ const response=content=>({content,usage:{input:100,output:20,total:120}});
 function reply(plan){
  return {batchId:plan.batchId,consents:plan.decisions.map(x=>({workflowId:plan.workflowId,branchId:x.branchId,grant:x.grant}))};
 }
-function rig(base,{scan=async()=>frame(),authorize=reply,worker,privacy='any',level='normal',highRisk=false,
+function rig(base,{scan=async()=>frame(),authorize=reply,worker,privacy='any',level='normal',highRisk=false,zeroDependencies=false,
  calls=12,tokens=260000,env={},request=text}={}){
  const workflowId=randomUUID(),scope={workflowId,workflowLimits:{calls,tokens}};
  const store=openWorkflowStore({base,workflowId});
- store.append(0,{type:'create',...scope,requestHash:hash(request),privacy,level,highRisk});
+ store.append(0,{type:'create',...scope,requestHash:hash(request),privacy,level,highRisk,zeroDependencies});
  const ledger=openLedger({dir:path.join(base,'ledger',workflowId),env});
  const seen=[];
  const work=async args=>{

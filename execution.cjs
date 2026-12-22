@@ -456,6 +456,7 @@ function waveOptions({profile,ledger,limits,telemetry,branches,shared}){
     if(!R.slug(route.model))break;
     const q=result.quotes[0][pool],p=s.pools[pool];
     const task=prep.requests[0];
+    if(!W.fitsPrompt(task))break;
     list.push({pool,route,task,level:row.level,estimate:row.n,band:row.estimateBand,
      expectedTokens:row.estimateBand.expected,reservedTokens:row.reservedTokens,
      risks:pending,notices:out.notices,fresh:a.freshContext===true,isolatedReview:a.isolatedReview===true,

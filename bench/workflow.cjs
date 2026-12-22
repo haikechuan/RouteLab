@@ -16,7 +16,7 @@ function wave(...pools){
  send({type:'finish',planId,artifacts:pools.map(artifact)});
 }
 function verdict(v){send({type:'verdict',planId:s.plans.at(-1),verdict:v,reportHash:hash(v)})}
-function draft(text){send({type:'draft',sha256:hash(text),file:hash(text)+'.txt'})}
+function draft(text){send({type:'draft',sha256:hash(text),planHash:hash(text)})}
 function proposals(){
  s=null;send(start);
  assert.throws(()=>send({type:'begin',planId:randomUUID(),phase:'implementation',inputHash:hash('x')}));
@@ -39,6 +39,9 @@ for(const final of ['pass','reject']){
  s=approved;
  for(let n=1;n<=2;n++){
   wave('codex');assert.equal(s.phase,'acceptance');assert.equal(roundOf(s),n);
+  assert.equal(s.state,'awaiting_evidence');
+  assert.throws(()=>wave('agy'));
+  send({type:'evidence',sha256:hash('report'),candidateHash:hash('codex')});
   wave('agy');verdict(n===1?'reject':final);
  }
  assert.deepEqual(s.authors,['codex']);

@@ -20,7 +20,7 @@ try{
  assert.throws(()=>store.append(2,{...finish,artifacts:[{...bodies[0],text:secret},bodies[1]]}));
  assert.throws(()=>store.append(2,{...finish,artifacts:[{...bodies[0],pool:'agy'},bodies[1]]}));
  store.append(2,finish);
- store.append(3,{type:'draft',...store.save(secret+'draft')});
+ store.material(3,'draft',{plan:secret+'draft',repository:'local modules',packages:[]});
  assert.equal(openWorkflowStore(opts).snapshot().phase,'plan_review');
  assert.equal(store.content(bodies[0]),secret+0);
  for(const f of fs.readdirSync(index))assert(!fs.readFileSync(path.join(index,f),'utf8').includes(secret));

@@ -6,6 +6,7 @@ const {createHash,randomUUID}=require('node:crypto');
 const {validPlanId}=require('./approve.cjs');
 const {ensure}=require('./ledger.cjs');
 const {transition}=require('./workflow.cjs');
+const quality=require('./quality.cjs');
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const seq=i=>String(i).padStart(8,'0')+'.json';
 function check(ok){
@@ -54,6 +55,39 @@ function openWorkflowStore({base,workflowId}){
   check(content(ref)===body);
   return ref;
  }
+ const byHash=sha256=>content({sha256,file:sha256+'.txt'});
+ function checkedTransition(state,event){
+  const next=transition(state,event);
+  if(['draft','evidence','sources'].includes(event.type)){
+   const packet=quality.validatePacket(event.type,JSON.parse(byHash(event.sha256)));
+   if(event.type==='draft')check(hash(packet.plan)===event.planHash);
+   if(event.type==='evidence')check(packet.candidateHash===event.candidateHash);
+   if(event.type==='sources')check(quality.evaluate(next,byHash).verdict!=='pending');
+  }
+  if(event.type==='verdict'){
+   const report=quality.evaluate(state,byHash);
+   check(report.verdict===event.verdict&&byHash(event.reportHash)===JSON.stringify(report));
+  }
+  return next;
+ }
+ function grade(revision){
+  const s=snapshot();
+  check(s.revision===revision);
+  const report=quality.evaluate(s,byHash);
+  const reportHash=save(JSON.stringify(report)).sha256;
+  return append(revision,{type:'verdict',planId:report.planId,verdict:report.verdict,reportHash});
+ }
+ function material(revision,type,packet){
+  const state=snapshot();
+  check(state.revision===revision&&({draft:'awaiting_draft',evidence:'awaiting_evidence',sources:'awaiting_sources'})[type]===state.state);
+  quality.validatePacket(type,packet);
+  const event={type,sha256:save(JSON.stringify(packet)).sha256};
+  if(type==='draft')event.planHash=hash(packet.plan);
+  if(type==='evidence')event.candidateHash=packet.candidateHash;
+  const next=append(revision,event);
+  return type==='sources'?grade(next.revision):next;
+ }
+ const snapshot=()=>replay().state;
  function replay(){
   check(ensure(index,false)===index);
   const entries=fs.readdirSync(index).filter(f=>!/^\.pending-[a-f0-9-]{36}$/.test(f));
@@ -65,7 +99,7 @@ function openWorkflowStore({base,workflowId}){
    const raw=read(path.join(index,file),16384).toString('utf8');
    const {event,digest}=JSON.parse(raw);
    check(raw===JSON.stringify({event,digest})&&hash(JSON.stringify([workflowId,i+1,prev,event]))===digest);
-   state=transition(state,event);
+   state=checkedTransition(state,event);
    check(state.workflowId===workflowId);
    prev=digest;
   }
@@ -77,7 +111,7 @@ function openWorkflowStore({base,workflowId}){
   const {state,prev}=replay();
   check((state?.revision??0)===revision&&revision<256);
   const clean=structuredClone(event);
-  const next=transition(state,clean);
+  const next=checkedTransition(state,clean);
   check(next.workflowId===workflowId);
   for(const item of next.artifacts)content(item);
   const digest=hash(JSON.stringify([workflowId,next.revision,prev,clean]));
@@ -94,6 +128,6 @@ function openWorkflowStore({base,workflowId}){
   check(s?.revision===revision&&s.state==='running');
   return append(revision,{type:'stop',planId:s.plans.at(-1),reason:'interrupted',artifacts:[]});
  }
- return Object.freeze({snapshot:()=>replay().state,append,save,content,recover});
+ return Object.freeze({snapshot,append,save,content,byHash,material,grade,recover});
 }
 module.exports={openWorkflowStore,hash};
