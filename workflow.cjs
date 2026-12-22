@@ -4,6 +4,7 @@
 const {validPlanId}=require('./approve.cjs');
 const {checkWorkflow,taskBand}=require('./ledger.cjs');
 const A=require('./adapters.cjs');
+const quality=require('./quality.cjs');
 const MAX_ROUNDS=2;
 const phases=['proposals','plan_review','implementation','acceptance'];
 const digest=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
@@ -19,14 +20,15 @@ function roundOf(s){
 function transition(state,event){
  const e=event;
  if(!state){
-  fields(e,'type','workflowId','workflowLimits','requestHash',...['level','privacy','highRisk'].filter(k=>Object.hasOwn(e,k)));
+  fields(e,'type','workflowId','workflowLimits','requestHash',...['level','privacy','highRisk','zeroDependencies'].filter(k=>Object.hasOwn(e,k)));
   requireState((e.level===undefined||['easy','normal','hard'].includes(e.level))&&
    (e.privacy===undefined||['local_only','any'].includes(e.privacy))&&
-   (e.highRisk===undefined||typeof e.highRisk==='boolean'));
+   (e.highRisk===undefined||typeof e.highRisk==='boolean')&&
+   (e.zeroDependencies===undefined||typeof e.zeroDependencies==='boolean'));
   requireState(e.type==='create'&&digest(e.requestHash));
   checkWorkflow(e);
   return {workflowId:e.workflowId,workflowLimits:{...e.workflowLimits},requestHash:e.requestHash,revision:1,
-   level:e.level??'normal',privacy:e.privacy??'any',highRisk:e.highRisk??false,phase:'proposals',state:'ready',
+   level:e.level??'normal',privacy:e.privacy??'any',highRisk:e.highRisk??false,zeroDependencies:e.zeroDependencies??false,phase:'proposals',state:'ready',
    version:0,reviewRound:0,executionRound:0,plans:[],artifacts:[],reviews:[],authors:[]};
  }
  const s=structuredClone(state);
@@ -67,22 +69,35 @@ function transition(state,event){
    if(s.phase==='proposals')s.state='awaiting_draft';
    else if(s.phase==='implementation'){
     s.authors=[...new Set([...s.authors,...pools])];
-    s.phase='acceptance';s.state='ready';
+    s.phase='acceptance';s.state='awaiting_evidence';
    }else s.state='awaiting_verdict';
    break;
   }
   case 'draft':
-   fields(e,'type','sha256','file');
-   requireState(at('awaiting_draft')&&digest(e.sha256)&&e.file===e.sha256+'.txt'&&s.reviewRound<MAX_ROUNDS);
-   s.planHash=e.sha256;s.version++;s.reviewRound++;
-   s.artifacts.push({phase:'draft',round:s.reviewRound,sha256:e.sha256,file:e.file});
+   fields(e,'type','sha256','planHash');
+   requireState(at('awaiting_draft')&&digest(e.sha256)&&digest(e.planHash)&&s.reviewRound<MAX_ROUNDS);
+   s.planHash=e.planHash;s.draftHash=e.sha256;s.version++;s.reviewRound++;
    s.phase='plan_review';s.state='ready';
+   delete s.sourcesHash;
+   break;
+  case 'evidence':
+   fields(e,'type','sha256','candidateHash');
+   requireState(at('awaiting_evidence')&&digest(e.sha256)&&
+    s.artifacts.some(x=>x.phase==='implementation'&&x.round===s.executionRound&&x.sha256===e.candidateHash));
+   s.evidenceHash=e.sha256;s.state='ready';
+   delete s.sourcesHash;
+   break;
+  case 'sources':
+   fields(e,'type','sha256');
+   requireState(at('awaiting_sources')&&digest(e.sha256)&&!s.sourcesHash);
+   s.sourcesHash=e.sha256;s.state='awaiting_verdict';
    break;
   case 'verdict': {
    fields(e,'type','planId','verdict','reportHash');
-   requireState(at('awaiting_verdict')&&e.planId===s.plans.at(-1)&&['pass','reject','pending'].includes(e.verdict)&&digest(e.reportHash));
+   requireState(at('awaiting_verdict')&&e.planId===s.plans.at(-1)&&['pass','reject','pending','verify'].includes(e.verdict)&&digest(e.reportHash));
    s.reviews.push({phase:s.phase,round:roundOf(s),planId:e.planId,verdict:e.verdict,reportHash:e.reportHash});
-   if(e.verdict==='pending'){s.state='paused';break}
+   if(e.verdict==='pending'){s.state='awaiting_sources';break}
+   if(e.verdict==='verify'){s.state='awaiting_verification';break}
    const design=s.phase==='plan_review';
    if(e.verdict==='pass')s.state=design?'awaiting_approval':'awaiting_handoff';
    else if(roundOf(s)>=MAX_ROUNDS)s.state='round_limit';
@@ -90,6 +105,12 @@ function transition(state,event){
    else{s.phase='implementation';s.executionRound++;s.state='ready'}
    break;
   }
+  case 'attest':
+   fields(e,'type','reportHash');
+   requireState(at('awaiting_verification')&&e.reportHash===s.reviews.at(-1)?.reportHash);
+   s.verifiedHash=e.reportHash;
+   s.state=s.phase==='plan_review'?'awaiting_approval':'awaiting_handoff';
+   break;
   case 'approve':
    fields(e,'type','version','planHash');
    requireState(at('awaiting_approval')&&e.version===s.version&&e.planHash===s.planHash);
@@ -98,7 +119,7 @@ function transition(state,event){
   case 'handoff':
    fields(e,'type','evidenceHash');
    requireState(at('awaiting_handoff')&&digest(e.evidenceHash));
-   s.evidenceHash=e.evidenceHash;s.state='completed';
+   s.handoffHash=e.evidenceHash;s.state='completed';
    break;
   case 'cancel':
    fields(e,'type');requireState(!at('running'));s.state='cancelled';break;
@@ -139,14 +160,23 @@ function inputs(s,store,request,format){
  const review=design||phase==='acceptance';
  const materials=[];
  if(phase!=='proposals'){
-  const draft=s.artifacts.find(x=>x.phase==='draft'&&x.sha256===s.planHash);
-  requireState(draft);
-  materials.push({file:'plan.md',content:store.content(draft)});
+  const packet=JSON.parse(store.byHash(s.draftHash));
+  materials.push({file:'plan.md',content:packet.plan},{file:'repository.txt',content:packet.repository});
+  if(design)materials.push({file:'candidates.json',content:JSON.stringify(packet.packages.map(x=>x.id))});
+  if(code&&s.executionRound>1){
+   const prior=s.artifacts.find(x=>x.phase==='implementation'&&x.round===s.executionRound-1);
+   const feedback=JSON.parse(store.byHash(s.reviews.at(-1).reportHash));
+   materials.push({file:'previous.txt',content:store.content(prior)},
+    {file:'corrections.json',content:JSON.stringify(feedback.findings)});
+  }
  }
  if(phase==='acceptance'){
   for(const x of s.artifacts.filter(x=>x.phase==='implementation'&&x.round===s.executionRound))
    materials.push({file:'candidate-'+x.slot,content:store.content(x)});
-  requireState(materials.length>1);
+  requireState(materials.length>2);
+  const evidence=JSON.parse(store.byHash(s.evidenceHash));
+  materials.push({file:'changes.diff',content:evidence.diff},{file:'dependencies.txt',content:evidence.dependencies},
+   {file:'tests.json',content:JSON.stringify(evidence.tests)},{file:'externals.json',content:JSON.stringify(evidence.packages.map(x=>x.id))});
  }
  const minimum=R.reviewFloor(level,[request,...materials.map(x=>x.content)].join('\n'),s.highRisk);
  const prompts={
@@ -155,8 +185,8 @@ function inputs(s,store,request,format){
   implementation:['按已批准的方案交付候选文件。'],
   acceptance:['在新的独立上下文中检查本轮候选产物，标出依赖变化与缺失的测试证据。']
  };
- const branches=prompts[phase].map(prompt=>({
-  text:prompt+'\n'+request,role:review?'review':code?'coding':'architecture',
+ const branches=prompts[phase].map((prompt,i)=>({
+  text:prompt+(review?'\n'+quality.instruction(s,i+1):'')+'\n'+request,role:review?'review':code?'coding':'architecture',
   level:review&&minimum===90?'hard':level,format:code?format:'md',materials
  }));
  return {branches,review,minimum};
@@ -260,7 +290,8 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
    const confirmedTokens=receipts.reduce((n,r)=>n+(r.usage?.total??0),0);
    const reason=unaccountedCalls?'reconciliation_required':signal.aborted?'cancelled':interrupted?'interrupted':
     artifacts.length!==holds.length?'paused':null;
-   const next=store.append(running.revision,reason?{type:'stop',planId,artifacts,reason}:{type:'finish',planId,artifacts});
+   let next=store.append(running.revision,reason?{type:'stop',planId,artifacts,reason}:{type:'finish',planId,artifacts});
+   if(next.state==='awaiting_verdict')next=store.grade(next.revision);
    return {state:next.state,phase:next.phase,planId,receipts,artifacts,unaccountedCalls,confirmedTokens,
     tokens:unaccountedCalls?null:confirmedTokens,workflow:ledger.view(q.scope).workflow};
   }finally{busy=false}
