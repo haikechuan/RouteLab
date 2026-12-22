@@ -14,7 +14,7 @@ node cli.cjs --dsh --gateway
 
 把生成的 stdio 配置交给宿主。接入端通过本机命名管道或 Unix 域套接字连接操作人已启动的服务。每条连接单独保存计划。只允许使用返回的 planId。服务未启动、计划过期、额度未知、用户拒绝或能力不足时停止，禁止降级为直接运行 CLI。操作人 URL 仅供本人在本机打开，不放入宿主配置。
 
-- MCP 先用 `routelab_plan`。检查 `execution.mode`、`execution.next`、`manifest`、`limits` 和 `admission.shared`。得到 `plan_only` 应停在建议阶段。`controlled` 允许请求执行，交给用户在实验台核对。没有批准时 `routelab_execute` 返回 `awaiting_confirmation`。用户在独立页确认后启动，使用 `routelab_progress` 查询，`routelab_cancel` 可撤回未执行计划或取消后续派单。
+- 快速直派的 MCP 会话先用 `routelab_plan`。检查 `execution.mode`、`execution.next`、`manifest`、`limits` 和 `admission.shared`。得到 `plan_only` 应停在建议阶段。`controlled` 允许请求执行，交给用户在实验台核对。没有批准时 `routelab_execute` 返回 `awaiting_confirmation`。用户在独立页确认后启动，使用 `routelab_progress` 查询，`routelab_cancel` 可撤回未执行计划或取消后续派单。
 - 没有 MCP 的客户端可将相同的 UTF-8 JSON 经标准输入送给 `node gateway.cjs --submit`，仅接收一行分工并留在实验台等待核对。追加 `--wait` 后，允许执行的计划会保持连接直到收到另一行终态。等待模式下，计划不可执行时只输出分工并以 2 退出。退出码 0 表示提交成功，等待模式下还要求执行完成。没有任务正文命令行参数。
 - 每条会话最多保留 16 份计划。未批准计划 15 分钟后过期。重新计算会更换本机确认标识。服务重启后需要新计划，账本继续有效。
 - 对不应直调模型的宿主，只授予该接入端及必要的只读能力，在宿主侧禁用 Shell、其他模型调用和任意网络请求。没有工具隔离的宿主仍可在插件范围外行动，不能声称其全部流量均已受控。宿主自行拆解任务时产生的主脑费用不由本账本自动采集。
@@ -24,6 +24,30 @@ node cli.cjs --dsh --gateway
 ```json
 {"tasks":[{"text":"实现一个整数均分函数","role":"通用编码","level":"简单","after":[],"format":"js"}]}
 ```
+
+## 协同审校工作流（开发分支）
+
+工程项目保持一条网关连接，调用 MCP 工具 `routelab_workflow`。无 MCP 的宿主可用 `node gateway.cjs --workflow`，每行发送同样的 JSON 参数，按行读取响应。标准输入保持打开。连接关闭会停止未完成的派单，已提交的调用仍须核账。单条连接只支持一个工作流。独立的 `mcp.cjs` 和演示模式不提供该工具。
+
+```json
+{"action":"open","request":"生成一个小组件，返回单文件实现及最小验证方式","level":"normal","format":"js","zeroDependencies":true}
+```
+
+后续请求带服务返回的 `workflowId`。除 `status` 和 `read`，还必须带上最新 `revision`。不得向宿主提供操作人链接、挑战票据或审批标识。只发送允许交给执行池的材料，事先移除密钥和个人数据。需要保密时传 `privacy: "local_only"`，无合适执行路径时停在 `privacy_stop`。
+
+| 步骤 | 宿主动作 | 本机门禁 |
+| --- | --- | --- |
+| 独立提案 | 按 `next` 发送 `preview`。通过 `status` 查询。两路都结束后用 `read` 加返回的 `sha256` 读取产物 | 使用者核对执行池、材料、预算，逐条确认本批风险 |
+| 双审 | 提交 `draft`，其 `packet` 包含 `plan`、`repository` 和 `packages`。再预览 | 工程审校和逻辑红队独立审查。缺证据先补齐。用新稿替换已审方案会消耗下一轮并使旧授权失效 |
+| 方案拍板 | `next=wait_for_operator` 时等待。不得转快速直派 | 核实资料后，使用者单独拍板当前版本。执行批次需另行确认 |
+| 实现与独立验收 | 提交 `evidence`，其 `packet` 包含本轮 `candidateHash`、`diff`、`dependencies`、`tests`（`status` 为 `passed` 或 `failed`，附 `summary`）及 `packages`。再预览 | 人工复核测试与依赖证据。未通过按反馈返工，方案审查和实现验收各最多两轮 |
+| 交接 | 只在 `completed` 后，由宿主另行完成归档或代码合入 | 本机确认移交不会执行构建、安装、修改仓库或推送 |
+
+`packages` 无新增依赖时传空数组。有外部项目时，每项给出固定版本 `id`（如 `example@1.0.0`）和 `checks`。五个键分别为 `existence`、`adoption`、`license`、`engineering`、`stability`。单项填写 `status`（`supported`、`pending` 或 `failed`），主张有据时必须提供 HTTPS `source` 和 `evidence`。处于 `awaiting_sources` 时用 `sources` 提交 `packet.packages` 补齐缺项。服务不访问这些网址，材料真实性由使用者核实。选择零依赖后新增外部项目直接打回。
+
+默认每个工作流最多 10 次、160,000 Token 预留预算，服务启动前可用 `ROUTELAB_WORKFLOW_CALLS` 和 `ROUTELAB_WORKFLOW_TOKENS` 收紧。各池、单计划和跨计划额度仍分别生效。预留无法保证实耗上限。正常首轮为 6 次调用，实际可行性取决于池资格和剩余额度。出现未知用量须先核账。可用 `cancel` 停止后续派单。票据 15 分钟有效，按工作流、计划、版本、轮次、材料摘要及预算校验，不支持断线后自动续跑。
+
+当前每轮实现交付一个候选文件。允许的格式为 `js/json/html/css/txt/md/py`。两个审查窗口分别检查方案和候选变更。任一材料不符、复核未完成或调用受限时均不得宣称成功。宿主仍需自行隔离 Shell 与其他执行权限。
 
 ## 最短自检路径
 

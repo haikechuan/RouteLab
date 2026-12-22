@@ -154,6 +154,21 @@ async function test(){
    const raw=fs.readFileSync(path.join(base,'ledger',f),'utf8');
    assert(!raw.includes('local fixture')&&!raw.includes(auth)&&!raw.includes('const f'));
   }
+  // A non-MCP host keeps the same JSON-line session through multiple turns.
+  const live=startChild(['--workflow']),completed=once(live,'exit');
+  const replies=createInterface({input:live.stdout})[Symbol.asyncIterator]();
+  const ask=async data=>{
+   live.stdin.write(JSON.stringify(data)+'\n');
+   return JSON.parse((await replies.next()).value);
+  };
+  const project=await ask({action:'open',request:'mock widget'});
+  const workflowId=project.workflowId;
+  assert.equal(project.state,'ready');
+  assert.equal((await ask({action:'approve',workflowId})).error,'request_refused');
+  assert.equal((await ask({action:'status',workflowId})).workflowId,workflowId);
+  assert.equal((await ask({action:'cancel',workflowId,revision:project.revision})).state,'cancelled');
+  live.stdin.end();
+  assert.equal((await completed)[0],0);assert.equal(calls,3);
   assert(probe>=4);
   console.log('Broker · two stdio peers + JSON stdin + operator API; consent, isolation, shared holds, reroute and budget stop passed.');
  }finally{release?.();await service.close()}

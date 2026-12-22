@@ -80,4 +80,25 @@ function previewWorkflow(ledger,{workflowId,workflowLimits},nodes,resets){
   expected<=Math.min(workflow.remaining.tokens,global.remaining.tokens??Infinity);
  return {workflow,global,...projection,firstFits:fits(projection.first),fullFits:fits(projection.full),executed:false};
 }
-module.exports={discover,resources,validate,advise,checkRoles,previewWorkflow};
+// Host-facing data deliberately excludes the operator challenge and risk
+// grants. Only a local authenticated inspection can obtain those.
+function workflowView(s,workflow,{busy,stopping,preview,result}){
+ const stage=s.state;
+ const waiting=stage==='ready'&&preview?.batchId;
+ const blocked=stage==='ready'&&(preview&&!waiting?preview.state:
+  result&&['interrupted','reconciliation_required','replan_required','expired','paused','budget_stop','privacy_stop'].includes(result.state)?result.state:null);
+ const state=busy?(stopping?'stopping':stage==='running'?'running':'checking'):waiting?preview.state:blocked||stage;
+ const operator=['awaiting_approval','awaiting_verification','awaiting_handoff'].includes(state)||!!waiting;
+ const next=busy?'status':operator?'wait_for_operator':({
+  expired:'preview',replan_required:'preview',ready:'preview',awaiting_draft:'draft',awaiting_evidence:'evidence',awaiting_sources:'sources',
+  completed:'host_handoff'
+ })[state]??'stop';
+ return {workflowId:s.workflowId,revision:s.revision,phase:s.phase,state,next,version:s.version,
+  round:require('./workflow.cjs').roundOf(s),workflow,level:s.level,privacy:s.privacy,zeroDependencies:s.zeroDependencies,
+  artifacts:s.artifacts.map(({phase,round,slot,pool,sha256})=>({phase,round,slot,pool,sha256})),reviews:s.reviews,
+  ...(preview?{preview:{state:preview.state,reason:preview.reason,planId:preview.planId,assignments:preview.assignments,
+   prompts:preview.decisions?.map(d=>d.prompt),timeoutSeconds:preview.timeoutSeconds}}:{}),
+  ...(result?{last:{state:result.state,planId:result.planId,receipts:result.receipts,tokens:result.tokens,
+   unaccountedCalls:result.unaccountedCalls}}:{})};
+}
+module.exports={workflowView,discover,resources,validate,advise,checkRoles,previewWorkflow};

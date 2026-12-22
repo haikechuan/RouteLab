@@ -79,7 +79,9 @@ function openWorkflowStore({base,workflowId}){
  }
  function material(revision,type,packet){
   const state=snapshot();
-  check(state.revision===revision&&({draft:'awaiting_draft',evidence:'awaiting_evidence',sources:'awaiting_sources'})[type]===state.state);
+  const revisionAllowed=type==='draft'&&state.reviewRound<2&&(state.state==='awaiting_approval'||
+   state.state==='ready'&&state.phase==='implementation'&&!state.authors.length);
+  check(state.revision===revision&&(revisionAllowed||({draft:'awaiting_draft',evidence:'awaiting_evidence',sources:'awaiting_sources'})[type]===state.state));
   quality.validatePacket(type,packet);
   const event={type,sha256:save(JSON.stringify(packet)).sha256};
   if(type==='draft')event.planHash=hash(packet.plan);

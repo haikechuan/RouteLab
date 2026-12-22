@@ -35,16 +35,18 @@
   </section>
   <section class="panel">
    <div class="bar title"><h2>执行队列</h2><span id="count"></span></div>
+   <div id="flows"></div>
    <div id="queue"></div>
   </section>
  </div>
  <details class="help"><summary>如何让不同宿主共用这个入口</summary>
  <p>保持实验台运行，在相同用户和数据目录下使用以下任一命令生成宿主配置。只有任务和状态进入宿主通道，真实执行需要你在本页核对并批准。</p>
  <code>node cli.cjs --config --gateway</code><code>node cli.cjs --codex --gateway</code><code>node cli.cjs --dsh --gateway</code>
- <p>未提供 MCP 的宿主可向 node gateway.cjs --submit --wait 的标准输入发送任务 JSON。请在宿主侧关闭独立终端、其他 Agent 和外部 API 直调权限。独立于 RouteLab 的外部消费无法自动归属。</p>
+ <p>未提供 MCP 的宿主可向 node gateway.cjs --submit --wait 的标准输入发送任务 JSON。协同审校可使用同一连接的 routelab_workflow 或 node gateway.cjs --workflow。请在宿主侧关闭独立终端、其他 Agent 和外部 API 直调权限。独立于 RouteLab 的外部消费无法自动归属。</p>
  </details>
  <footer id="folder"></footer>
 </main>
+<dialog id="flow-review"><div id="flow-scope"></div></dialog>
 <dialog id="review">
  <h2>确认一次真实执行</h2>
  <div id="scope"></div>

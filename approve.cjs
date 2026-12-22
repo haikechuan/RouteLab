@@ -34,6 +34,31 @@ function strictWaveGrant(reply,preview){
  }
  return true;
 }
+// A phase decision never carries a worker grant. The local operator sees the
+// snapshot and must return the entire challenge. It is consumed by the broker.
+function phaseScope(state,action,manifest,limits){
+ const phases={approve:'awaiting_approval',attest:'awaiting_verification',handoff:'awaiting_handoff'};
+ if(!Object.hasOwn(phases,action)||state.state!==phases[action])throw Error('当前阶段不能确认。');
+ const report=state.reviews.at(-1);
+ if(!report||report.planId!==state.plans.at(-1))throw Error('缺少本轮审查记录。');
+ const snapshot={workflowId:state.workflowId,revision:state.revision,phase:state.phase,
+  planId:report.planId,version:state.version,round:report.round,action,planHash:state.planHash,
+  draftHash:state.draftHash,reportHash:report.reportHash,evidenceHash:state.evidenceHash??null,
+  limits:{calls:limits.calls,tokens:limits.tokens}};
+ const digest=require('node:crypto').createHash('sha256');
+ snapshot.manifestHash=digest.update(JSON.stringify(manifest)).digest('hex');
+ return snapshot;
+}
+function phaseTicket(scope,now=Date.now()){
+ return {...scope,decisionId:randomUUID(),expires:now+900000};
+}
+function checkPhaseTicket(expected,received,scope,now=Date.now()){
+ const {isDeepStrictEqual}=require('node:util');
+ if(!expected||!isDeepStrictEqual(received,expected)||now>=expected.expires||
+    !isDeepStrictEqual(expected,{...scope,decisionId:expected.decisionId,expires:expected.expires}))
+  throw Error('审批范围已变化或已过期，请重新核对。');
+ return require('node:crypto').createHash('sha256').update(JSON.stringify(expected)).digest('hex');
+}
 function rootOf(dir){
  if(!path.isAbsolute(dir)||/^[\\/]{2}/.test(dir)||!fs.lstatSync(dir).isDirectory())throw Error('请选择独立输出目录的绝对路径。');
  const root=fs.realpathSync(dir);
@@ -132,4 +157,4 @@ if(require.main===module){
   console.log('已批准启动该计划一次，有效期 5 分钟。');
  }else throw Error('请先人工核对。启动用 --confirm-once，续跑用 --continue decisionId pool kind task attempt maxTokens expectedTokens。');
 }
-module.exports={strictWaveGrant,permit,approve,approveContinue,claim,strictGrant,risks,rootOf,checkTicket,validPlanId};
+module.exports={phaseScope,phaseTicket,checkPhaseTicket,strictWaveGrant,permit,approve,approveContinue,claim,strictGrant,risks,rootOf,checkTicket,validPlanId};
