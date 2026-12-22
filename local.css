@@ -58,6 +58,10 @@ summary{font-weight:500}
 .help{padding:16px 0}.help p,dialog p{margin:10px 0}
 code{padding:5px 10px;background:#e8eeeb;border-radius:5px;margin:4px 0}
 dialog{width:min(92%,550px);color:inherit;max-height:88vh;overflow:auto;padding:24px}
+#flow-review{width:min(94%,800px);overflow-wrap:anywhere}
+#flow-review pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;background:#f4f7fa;font-size:13px}
+#flow-review label{display:block;margin:14px 0}
+#flow-review input{width:auto;margin-right:8px}
 dialog::backdrop{background:#102a2570}
 #scope{margin:14px 0}
 footer{border-top:1px solid var(--edge);padding:16px 0 30px}

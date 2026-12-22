@@ -37,6 +37,7 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
   if(!signal?.aborted&&(!latest||Date.parse(t.at)>=Date.parse(latest.at)))latest=safeStatus(t);
   return t;
  });
+ const workflows=require('./workflow-control.cjs').createWorkflowControl({base,limits,profile,ledger,scan:collect.fresh,work});
  const secret=randomBytes(32).toString('hex');
  let origin,closed=false,latest=null;
  function remove(id,x){
@@ -110,10 +111,14 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
     }finally{allowed=null}
    }});
   };
-  const core=session({runner,live:true,strict:true,profile,onPlan});
+  const flow=source==='harness'?workflows.peer():null;
+  const core=session({runner,live:true,strict:true,profile,onPlan,workflow:flow?.call});
   function dispatch(message,telemetry){
    if(message?.jsonrpc!=='2.0'||(typeof message.id!=='string'&&!Number.isSafeInteger(message.id)))return core(message,telemetry);
    const tool=message.method==='tools/call'?message.params:null;
+   if(flow&&tool&&((flow.bound()&&['routelab_plan','routelab_replan','routelab_execute'].includes(tool.name))||
+     (tool.name==='routelab_workflow'&&[...plans.values()].some(x=>x.runner===runner))))
+    return {jsonrpc:'2.0',id:message.id,error:{code:-32602,message:'同一连接不能混用快速直派与协同工作流。'}};
    if(tool&&['routelab_execute','routelab_replan','routelab_progress','routelab_cancel'].includes(tool.name)){
     const id=tool.arguments?.planId,item=plans.get(id);
     if(!item||item.runner!==runner||(!item.job&&now()-item.time>ttl))
@@ -133,6 +138,7 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
    }
    return core(message,telemetry);
   }
+  dispatch.disconnect=flow?.disconnect;
   return dispatch;
  }
  function request(name,args){return {jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'routelab_'+name,arguments:args}}}
@@ -144,6 +150,7 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
   clients.add(socket);socket.on('close',()=>clients.delete(socket));
   socket.on('error',()=>socket.destroy());
   const dispatch=createPeer('harness');
+  socket.once('close',()=>{try{dispatch.disconnect()}catch{console.error('[RouteLab] workflow · check local state')}});
   let queued=0;
   const receive=queue(dispatch,collect,response=>{
    if(!socket.destroyed)socket.write(JSON.stringify(response)+'\n');
@@ -163,8 +170,9 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
     job:x.job?.state==='running'?x.runner.status(x.preview.planId):x.job
    }));
    const adapters=A.all().filter(a=>!a.legacy).map(({id,name,quotaMode,cli})=>({id,name,quotaMode,cli}));
-   return {dir,limits,formats:require('./execution.cjs').formats,budget:ledger.view({resets:latest?resetsOf(latest):{}}),latest,list,adapters,names:{...A.names(),stop:'暂停'},roles:R.roleNames(B.resources(profile?{profile}:{demo:true}).s)};
+   return {workflows:workflows.list(),dir,limits,formats:require('./execution.cjs').formats,budget:ledger.view({resets:latest?resetsOf(latest):{}}),latest,list,adapters,names:{...A.names(),stop:'暂停'},roles:R.roleNames(B.resources(profile?{profile}:{demo:true}).s)};
   }
+  if(['workflow_inspect','workflow_confirm','workflow_cancel'].includes(action))return workflows.operator(body);
   if(action==='recover')return {recovered:ledger.recover()};
   if(action==='scan'){await collect(true);return latest}
   if(action==='draft')return draft(body.text,profile?B.resources({profile}).s:R.init());
@@ -236,6 +244,7 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
   web.closeAllConnections();
   const closing=[ipc,web].map(s=>new Promise(resolve=>s.close(resolve)));
   for(const r of runners){r.close();closing.push(r.wait())}
+  closing.push(workflows.close());
   await Promise.all(closing);
  }
  return {origin,operatorUrl:origin+'/#'+secret,close};

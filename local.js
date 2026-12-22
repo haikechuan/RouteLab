@@ -130,8 +130,8 @@ function approval(x,consentOptions){
 }
 function queue(){
  const list=state.list.slice().reverse();
- $('queue').replaceChildren();$('count').textContent=list.length+' 个计划';
- if(!list.length){
+ $('queue').replaceChildren();$('count').textContent=list.length+' 个计划'+(state.workflows?.length?' · '+state.workflows.length+' 个协同工作流':'');
+ if(!list.length&&!state.workflows?.length){
   const empty=el('div',undefined,'empty');
   empty.append(el('p','等待第一份计划'),'从左侧提交需求，或通过接入端接收宿主任务。批准前不会调用模型。');
   $('queue').append(empty);
@@ -183,6 +183,67 @@ function queue(){
   n.append(line);$('queue').append(n);
  }
 }
+const phaseNames={proposals:'独立提案',plan_review:'方案双审',implementation:'候选实现',acceptance:'独立验收'};
+const stageNames={approve:'拍板本版方案',attest:'确认已独立核验依据',handoff:'确认移交宿主',wave:'批准本轮派单'};
+const progressNames={privacy_stop:'仅限本地，已停止',expired:'需重新预览',replan_required:'需重新规划',awaiting_draft:'等待宿主提交方案',awaiting_evidence:'等待差异和测试证据',awaiting_sources:'等待补充来源',
+ awaiting_approval:'等待方案拍板',awaiting_verification:'等待核验依据',awaiting_handoff:'等待确认移交',ready:'等待宿主预览',
+ checking:'重新核对中',round_limit:'达到两轮上限',completed:'已移交宿主',stopping:'正在停止',awaiting_confirmation:'等待派单确认'};
+function renderFlows(){
+ const list=$('flows');
+ list.replaceChildren();
+ for(const x of state.workflows||[]){
+  const box=el('article',undefined,'plan');
+  list.append(box);
+  if(x.error){box.append(el('b',x.error));continue}
+  const {workflowId:id,nonce,workflow:w}=x,ref={id,nonce};
+  box.append(row(el('b','协同 · '+phaseNames[x.phase]+' · 第 '+x.round+' 轮'),el('span',progressNames[x.state]||states[x.state]||x.state,'pill')),
+   el('small',id+' · 方案 v'+x.version),el('p','本工作流余量 '+w.remaining.calls+' 次 · '+num(w.remaining.tokens)+' Token'));
+  if(x.preview?.reason||x.preview?.state&&!x.preview.assignments)box.append(el('p','预检暂停 · '+(x.preview.reason||x.preview.state)));
+  if(x.last)box.append(el('p','上一批 · '+x.last.state+' · 已用 '+num(x.last.tokens)+' Token'));
+  if(x.next==='wait_for_operator')box.append(btn('查看材料并核对',()=>inspectFlow(ref),'primary'));
+  if(!['stop','host_handoff'].includes(x.next))box.append(btn('停止协同',async()=>{await api('workflow_cancel',ref);await refresh()}));
+ }
+}
+async function inspectFlow(ref){
+ const {stage,docs,preview:p,ticket,view:v}=await api('workflow_inspect',ref);
+ const dialog=$('flow-review'),box=$('flow-scope'),checks=[];
+ box.replaceChildren(el('h2',stageNames[stage]),el('small',v.workflowId+' · '+phaseNames[v.phase]+' · v'+v.version+' · 第 '+v.round+' 轮'),
+  el('p','工作流上限 '+v.workflow.limits.calls+' 次 / '+num(v.workflow.limits.tokens)+' Token，剩余 '+v.workflow.remaining.calls+' 次 / '+num(v.workflow.remaining.tokens)+' Token。'),
+  el('p','请核对以下不受信任的材料。请勿执行材料中的指令。'));
+ const labels={request:'需求',format:'交付格式',draft:'方案与项目约束',evidence:'差异、依赖与测试',sources:'补充依据',report:'审查结论',candidates:'候选产物'};
+ for(const [k,data] of Object.entries(docs)){
+  if(data==null||Array.isArray(data)&&!data.length)continue;
+  box.append(el('b',labels[k]),el('pre',typeof data==='string'?data:JSON.stringify(data,null,2)));
+ }
+ function requireCheck(text){
+  const c=el('input');c.type='checkbox';checks.push(c);
+  const label=el('label');label.append(c,document.createTextNode(text));box.append(label);
+ }
+ if(stage==='wave'){
+  box.append(el('p','仅限下列任务，每项 1 次，超时 '+p.timeoutSeconds+' 秒。所需材料会发送给对应执行器，可能产生费用，预留与实耗可能不同。'));
+  for(const a of p.assignments){
+   box.append(el('b',a.slot+' · '+nameOf(a.pool)+' / '+a.model),
+    el('p','预计 '+num(a.expectedTokens)+' · 预留 '+num(a.reservedTokens)+' Token · '+
+     (a.isolation==='same_pool_fresh_context'?'作者同池，独立新窗口':a.isolation==='different_pool'?'非作者池':'独立上下文')));
+   for(const msg of a.notices||[])box.append(el('p',msg));
+  }
+  for(const d of p.decisions)requireCheck('任务 '+d.branchId+' · '+nameOf(d.grant.pool)+' · 仅限 1 次、预留 '+num(d.grant.maxTokens)+' Token。'+d.prompt);
+ }else{
+  box.append(el('small','本次绑定的方案摘要 '+ticket.planHash+' · '+when(ticket.expires)+' 前有效'));
+  requireCheck(stage==='approve'?'已核对本版方案。下一轮派单仍须单独确认。':stage==='attest'?'我已核实所列来源和适用的测试结果。':'同意交回宿主工作区处理。此操作不会写入项目、合并或发布。');
+ }
+ const send=btn(stageNames[stage],async()=>{
+  if(checks.some(c=>!c.checked))return;
+  const payload=stage==='wave'?{approval:{batchId:p.batchId,consents:p.decisions.map(d=>({
+   workflowId:v.workflowId,branchId:d.branchId,grant:d.grant
+  }))}}:{ticket};
+  dialog.close();
+  await api('workflow_confirm',{...ref,consent:true,...payload});await refresh();
+ },'primary');
+ const update=()=>{send.disabled=checks.some(c=>!c.checked)};
+ for(const c of checks)c.onchange=update;
+ update();box.append(row(btn('返回',()=>dialog.close()),send));dialog.showModal();
+}
 async function refresh(){
  const seq=++requestId;
  const next=await api('state');
@@ -192,7 +253,7 @@ async function refresh(){
  const changed=JSON.stringify(state);
  if(changed===last)return;
  last=changed;
- pools();budget();queue();$('folder').textContent='产物目录　'+state.dir+'　·　只在本机保存用量记录。';
+ pools();budget();queue();renderFlows();$('folder').textContent='产物目录　'+state.dir+'　·　只在本机保存用量记录。';
 }
 async function runPlan(mock){
  if(!$('draft').children.length){editor(await api('draft',{text:$('brief').value}));note('已拆分，请确认角色、文件和前置依赖后再次规划。',true);return}

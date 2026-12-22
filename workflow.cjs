@@ -75,9 +75,10 @@ function transition(state,event){
   }
   case 'draft':
    fields(e,'type','sha256','planHash');
-   requireState(at('awaiting_draft')&&digest(e.sha256)&&digest(e.planHash)&&s.reviewRound<MAX_ROUNDS);
+   requireState((at('awaiting_draft','awaiting_approval')||at('ready')&&s.phase==='implementation'&&!s.authors.length)&&digest(e.sha256)&&digest(e.planHash)&&s.reviewRound<MAX_ROUNDS);
    s.planHash=e.planHash;s.draftHash=e.sha256;s.version++;s.reviewRound++;
-   s.phase='plan_review';s.state='ready';
+   s.phase='plan_review';s.state='ready';s.executionRound=0;
+   delete s.approvedHash;delete s.verifiedHash;
    delete s.sourcesHash;
    break;
   case 'evidence':
