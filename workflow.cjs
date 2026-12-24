@@ -320,4 +320,19 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
  }
  return {preview,run};
 }
-module.exports={transition,estimate,roundOf,MAX_ROUNDS,createWave};
+const PHASE_ROLE_MAP=Object.freeze({
+ proposals:'proposal',
+ plan_review:'review',
+ implementation:'implementation',
+ acceptance:'acceptance'
+});
+function phaseToRole(phase){
+ return Object.hasOwn(PHASE_ROLE_MAP,phase)?PHASE_ROLE_MAP[phase]:'general';
+}
+function remainingStagesForPhase(phase){
+ if(phase==='proposals')return [{role:'review',count:2},{role:'implementation',count:1,criticality:'blocking'},{role:'acceptance',count:1,criticality:'blocking'}];
+ if(phase==='plan_review')return [{role:'implementation',count:1,criticality:'blocking'},{role:'acceptance',count:1,criticality:'blocking'}];
+ if(phase==='implementation')return [{role:'acceptance',count:1,criticality:'blocking'}];
+ return [];
+}
+module.exports={transition,estimate,roundOf,MAX_ROUNDS,createWave,phaseToRole,remainingStagesForPhase};
