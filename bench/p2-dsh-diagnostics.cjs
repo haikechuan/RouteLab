@@ -102,15 +102,60 @@ function testMainWorkspaceZeroPollution(base){
  assert.deepEqual(afterSnap,beforeSnap);
 }
 
-function main(){
+async function testLiveDiagnosticWiringAnd5DMemory(base){
+ // (a) agy.decode structured diagnostics on invalid_result_frame and unexpected_turns_3
+ const badFrame=W.decode('agy',JSON.stringify({event:'init'}));
+ assert.equal(badFrame.error,'worker_failed');
+ assert.equal(badFrame.diagnostic.reason,'invalid_result_frame');
+ assert.equal(badFrame.diagnostic.lastEvent,'init');
+
+ const badTurns=W.decode('agy',[
+  JSON.stringify({event:'init'}),
+  JSON.stringify({event:'result',result:{status:'SUCCESS',num_turns:3,structured_output:{content:'ok'},usage:{input_tokens:5,output_tokens:7,total_tokens:12}}})
+ ].join('\n'));
+ assert.equal(badTurns.error,'worker_failed');
+ assert.equal(badTurns.diagnostic.reason,'unexpected_turns_3');
+ assert.equal(badTurns.diagnostic.providerTurns,3);
+
+ // (b) executeBranch + store.saveDiagnostic writes diagnostic bundle and sets rec.diagnosticFile
+ const {rig,response}=require('./parallel.cjs');
+ const diagRig=rig(base,{worker:async({task})=>{
+  if(task.target.endsWith('.md'))return {...response(null),error:'worker_failed',usage:null,
+   diagnostic:W.buildFailureDiagnostic({adapterId:'agy',poolId:'agy',exitCode:0,durationMs:65000,error:'worker_failed',stderr:'synthetic stderr',decoderDiagnostic:badTurns.diagnostic})};
+  return response('ok');
+ }});
+ const failRun=await diagRig.go();
+ assert.equal(failRun.state,'reconciliation_required');
+ const failedRec=failRun.receipts.find(r=>r.usageStatus==='unknown');
+ assert(failedRec,'expected unknown receipt');
+ assert(failedRec.diagnosticFile&&failedRec.diagnosticFile.startsWith('diagnostics/'),'expected diagnosticFile relative path');
+ const savedDiag=JSON.parse(fs.readFileSync(path.join(base,failedRec.diagnosticFile),'utf8'));
+ assert.equal(savedDiag.decoderDiagnostic.reason,'unexpected_turns_3');
+
+ // (c) createWave confirmed run populates ledger.view().memory5d with split ewmaInput/ewmaOutput
+ const okBase=path.join(base,'ok-5d');
+ fs.mkdirSync(okBase,{recursive:true});
+ const okRig=rig(okBase,{worker:async()=>({content:'proposal body',usage:{input:1200,output:3400,cached:0,total:4600,reasoning:null},submitted:true})});
+ const okRun=await okRig.go();
+ assert.equal(okRun.state,'awaiting_draft');
+ const okView=okRig.ledger.view();
+ const keys5d=Object.keys(okView.memory5d);
+ assert(keys5d.length>0,'expected non-empty memory5d after confirmed wave');
+ const firstEntry=okView.memory5d[keys5d[0]];
+ assert.equal(firstEntry.ewmaInput,1200);
+ assert.equal(firstEntry.ewmaOutput,3400);
+}
+
+async function main(){
  const base=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'rl-p2-diag-'));
  try{
   testMissingUsageDiagnosticAndFreeze(base);
   testTimeoutAndEmptyOutputRedaction(base);
   testMainWorkspaceZeroPollution(base);
-  console.log('P2-2.2 · DSH missing-usage diagnostics, timeout/empty redaction, unknown_frozen and workspace isolation passed.');
+  await testLiveDiagnosticWiringAnd5DMemory(base);
+  console.log('P2-2.2 · DSH/AGY diagnostics wiring, timeout/empty redaction, unknown_frozen, 5D memory and workspace isolation passed.');
  }finally{
   fs.rmSync(base,{recursive:true,force:true,maxRetries:3});
  }
 }
-main();
+main().catch(err=>{console.error(err);process.exitCode=1});

@@ -33,6 +33,8 @@ function testMatrixAndPrompts(){
  const p2Prompt=Q.instruction({workflowId:randomUUID(),phase:'plan_review',version:1,planHash:'a'.repeat(64),draftHash:'b'.repeat(64),zeroDependencies:true,reviewRound:1,executionRound:0},1);
  const p3Prompt=Q.instruction({workflowId:randomUUID(),phase:'acceptance',version:1,planHash:'a'.repeat(64),draftHash:'b'.repeat(64),evidenceHash:'c'.repeat(64),zeroDependencies:true,reviewRound:1,executionRound:1},1);
  assert.match(p2Prompt,/严禁要求提交实际源码文件/);
+ assert.match(p2Prompt,/仅当材料中实际存在/);
+ assert.match(p2Prompt,/严禁列入 findings/);
  assert.match(p3Prompt,/本阶段为实现验收/);
 }
 

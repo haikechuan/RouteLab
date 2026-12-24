@@ -478,6 +478,14 @@ function waveOptions({profile,ledger,limits,telemetry,branches,shared}){
 
 // Both serial execution and a parallel branch must cross the same one-use
 // submission boundary. A late result cannot settle or publish a second time.
+function settleOptsFor(rec){
+ const opts={usageSource:rec.usageSource};
+ if(rec.usageStatus==='confirmed'&&rec.usage&&Number.isSafeInteger(rec.usage.input)&&
+    Number.isSafeInteger(rec.usage.output)&&rec.usage.input+rec.usage.output<=rec.usage.total){
+  opts.inputTokens=rec.usage.input;opts.outputTokens=rec.usage.output;
+ }
+ return opts;
+}
 async function invokeHeld(ledger,work,args,signal,rec){
  const {id,task}=args;
  args.grant=ledger.submit(rec.callId,args);
@@ -486,10 +494,13 @@ async function invokeHeld(ledger,work,args,signal,rec){
  account(rec,response);
  rec.state=response.error||(rec.usage?'returned':'missing_usage');
  if(response.stream)rec.stream=structuredClone(response.stream);
+ if(response.diagnostic){
+  rec.diagnostic={...response.diagnostic,callId:rec.callId,adapterId:rec.adapterId??id,poolId:rec.poolId??id};
+ }
  if(rec.usage)rec.overReservation=Math.max(0,rec.usage.total-rec.reservedTokens);
  return response;
 }
-async function executeBranch({ledger,work,limits,signal},candidate,rec){
+async function executeBranch({ledger,work,limits,signal,onDiagnostic},candidate,rec){
  const {pool:id,task,route}=candidate;
  const ident=A.identityOf(id);
  rec.adapterId??=candidate.adapterId??ident.adapterId;
@@ -509,14 +520,20 @@ async function executeBranch({ledger,work,limits,signal},candidate,rec){
   if(!args.grant)throw Error('提交状态待核对。');
   rec.usageStatus='unknown';
  }
- ledger.settle(rec.callId,rec.usageStatus,rec.usage?.total??0,0,false,{usageSource:rec.usageSource});
+ ledger.settle(rec.callId,rec.usageStatus,rec.usage?.total??0,0,false,settleOptsFor(rec));
+ if(rec.diagnostic&&typeof onDiagnostic==='function'){
+  try{
+   const saved=onDiagnostic(rec.diagnostic,rec);
+   if(saved?.relativePath)rec.diagnosticFile=saved.relativePath;
+  }catch{}
+ }
  if(signal.aborted)rec.state='cancelled';
  if(rec.state!=='returned'||rec.usageStatus!=='confirmed')return null;
  if(!outputs(task,response.content)){rec.state='invalid_output';return null}
  rec.state='generated';
  return response.content;
 }
-function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(),authorize}){
+function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(),authorize}){
  const root=rootOf(dir),p=policy(limits);
  let current,controller,completion,runtime;
  const previews=new Map();
@@ -694,7 +711,13 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
     }
    }
    job.stage='ledger';
-   ledger.settle(key,rec.usageStatus,rec.usage?.total??0,rec.estimatedCents??0,false,{usageSource:rec.usageSource});
+   ledger.settle(key,rec.usageStatus,rec.usage?.total??0,rec.estimatedCents??0,false,settleOptsFor(rec));
+   if(rec.diagnostic&&diagnosticBase){
+    try{
+     const saved=W.writeDiagnosticBundle({base:diagnosticBase,runId:job.planId,stepId:'task-'+rec.task+'-a'+rec.attempt,diagnostic:{...rec.diagnostic,runId:job.planId,stepId:'task-'+rec.task+'-a'+rec.attempt}});
+     rec.diagnosticFile=saved.relativePath;
+    }catch{}
+   }
    job.shared=safeSummary(ledger.view({resets}));
    // An uncertain charge is a terminal stop, even with a second ready pool.
    if(rec.usageStatus==='unknown'){

@@ -95,7 +95,7 @@ function instruction(s,slot){
   '逐项替换 checks 的占位文字，列出实际证据。externals 列出全部新增外部项目的 name@version。',
   'findings 逐项填写 {rule,location,candidate,covers}，分别为规则、章节或行号、替代方案及额外覆盖的边界。',
   '判定优先复用仓库实现、语言标准库，再考虑成熟项目。红牌规则 '+blockers.join('、')+'。',
-  '安全、鉴权、加密、拼接 SQL、复杂格式解析、跨时区计算、浮点金额、无退避重试、非原子写入、不可回滚迁移和忽略已有实现必须列出。缺证或其他缺陷用 defect。',
+  '仅当材料中实际存在安全、鉴权、加密、拼接 SQL、复杂格式解析、跨时区计算、浮点金额、无退避重试、非原子写入、不可回滚迁移或忽略已有实现等真实风险/违规时，才将其写入 findings；不适用或已满足的规则严禁列入 findings（切勿以“不适用”占位）。缺证或其他缺陷用 defect。',
   '自建模块另用 core、pure 或 general，附 lines 正整数。大于 50 行的非核心通用模块再附 tradeoff 对象，须含 alternative、maintenance、reason。',
   s.zeroDependencies?'项目声明零外部依赖，检查仓库和标准库复用。':'外部选型必须列明实际版本。'
  ].join('\n');
