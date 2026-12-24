@@ -4,6 +4,19 @@
 const {createHash}=require('node:crypto');
 
 const criteria=['existence','adoption','license','engineering','stability'];
+const DEFECT_SEVERITIES=Object.freeze(['blocker','required','suggestion']);
+const STAGE_GATE_MATRIX=Object.freeze({
+ plan_review:Object.freeze({
+  allows:Object.freeze(['requirement_coverage','tech_selection','boundary_design','test_plan']),
+  forbids:Object.freeze(['source_code','code_diff','executed_test_output'])
+ }),
+ acceptance:Object.freeze({
+  allows:Object.freeze(['source_code','code_diff','dependencies','executed_test_output','security','maintainability']),
+  forbids:Object.freeze([])
+ })
+});
+const TRUE_BLOCKER_PATTERN=/__proto__|constructor|prototype|isSafeInteger|安全整数|溢出|overflow|重复|duplicate|callId|unknown|未知|除零|zero|budget|预算|ratio|remaining|security|auth|crypto|sql|unsafe_write|负数|非有限|NaN|Infinity/i;
+const OUT_OF_PHASE_DESIGN_DEMAND=/仅计划无实现|无实现与测试结果|补交实际单文件|补交.*\.[a-z]{1,4}.*自测|缺实际源码|未提交.*(?:源码|实现文件|diff|测试运行|自测输出)/i;
 const dimensions={
  engineering:['reuse','selection','delivery'],
  redteam:['logic','failure','boundaries'],
@@ -73,8 +86,12 @@ function reviewSpec(s,slot){
 }
 function instruction(s,slot){
  const spec=reviewSpec(s,slot);
+ const stageRule=s.phase==='plan_review'
+  ?'本阶段为方案审校（仅核查需求覆盖、技术选型、边界条件设计与测试方案），严禁要求提交实际源码文件、代码 Diff 或测试运行输出。findings 可选附 severity（blocker/required/suggestion）。'
+  :'本阶段为实现验收（核查源码、Diff、依赖变更与测试运行结果）。findings 可选附 severity（blocker/required/suggestion）。';
  return [
   '独立核查所给材料。输出文件的正文必须是一个 JSON 对象，结构为 '+JSON.stringify(spec)+'。',
+  stageRule,
   '逐项替换 checks 的占位文字，列出实际证据。externals 列出全部新增外部项目的 name@version。',
   'findings 逐项填写 {rule,location,candidate,covers}，分别为规则、章节或行号、替代方案及额外覆盖的边界。',
   '判定优先复用仓库实现、语言标准库，再考虑成熟项目。红牌规则 '+blockers.join('、')+'。',
@@ -83,8 +100,27 @@ function instruction(s,slot){
   s.zeroDependencies?'项目声明零外部依赖，检查仓库和标准库复用。':'外部选型必须列明实际版本。'
  ].join('\n');
 }
+function isOutOfPhaseDesignDemand(item){
+ if(!item||item.rule!=='defect')return false;
+ const target=[item.covers||'',item.candidate||''].join(' ');
+ const full=[item.location||'',target].join(' ');
+ return OUT_OF_PHASE_DESIGN_DEMAND.test(target)&&!TRUE_BLOCKER_PATTERN.test(full);
+}
+function classifySeverity(item,{phase='plan_review',color='red'}={}){
+ if(phase==='plan_review'&&isOutOfPhaseDesignDemand(item)){
+  return {severity:'suggestion',outOfPhase:true};
+ }
+ if(item?.severity&&DEFECT_SEVERITIES.includes(item.severity)){
+  const protectedBlocker=blockers.includes(item.rule)&&TRUE_BLOCKER_PATTERN.test([item.location||'',item.covers||'',item.candidate||''].join(' '));
+  return {severity:protectedBlocker&&item.severity==='suggestion'?'blocker':item.severity,outOfPhase:false};
+ }
+ if(color==='red')return {severity:'blocker',outOfPhase:false};
+ if(color==='yellow_open')return {severity:'required',outOfPhase:false};
+ return {severity:'suggestion',outOfPhase:false};
+}
 function classify(item,zeroDependencies){
- shape(item,['rule','location','candidate','covers'],['lines','tradeoff']);
+ shape(item,['rule','location','candidate','covers'],['lines','tradeoff','severity']);
+ if(item.severity!==undefined)requireData(DEFECT_SEVERITIES.includes(item.severity));
  for(const key of ['location','candidate','covers'])requireData(text(item[key]));
  if(blockers.includes(item.rule))return 'red';
  requireData(['core','pure','general'].includes(item.rule)&&Number.isSafeInteger(item.lines)&&item.lines>0);
@@ -104,7 +140,11 @@ function parseReview(s,slot,body){
  requireData(Object.values(data.checks).every(v=>text(v)&&!/^(逐项写出可核对的依据|通过|pass|ok|n\/a|无|已核实)$/i.test(v.trim())));
  requireData(Array.isArray(data.externals)&&data.externals.length<=12&&data.externals.every(validId));
  requireData(Array.isArray(data.findings)&&data.findings.length<=24);
- const findings=data.findings.map(item=>({...item,color:classify(item,s.zeroDependencies)}));
+ const findings=data.findings.map(item=>{
+  const color=classify(item,s.zeroDependencies);
+  const {severity,outOfPhase}=classifySeverity(item,{phase:s.phase,color});
+  return {...item,color,severity,outOfPhase};
+ });
  return {...data,findings};
 }
 function packageCard(id,item,zeroDependencies){
@@ -135,13 +175,13 @@ function evaluate(s,content){
    reviews.push({kind:review.kind,checks:review.checks});
    for(const id of review.externals)if(!candidates.has(id))candidates.set(id,null);
    findings.push(...review.findings);
-  }catch{
-   findings.push({rule:'invalid_report',location:'审查分支 '+file.slot,candidate:'重新提供与本轮材料匹配的结构化报告',
-    covers:'防止缺项、错轮及无依据放行',color:'red'});
-  }
+   }catch{
+    findings.push({rule:'invalid_report',location:'审查分支 '+file.slot,candidate:'重新提供与本轮材料匹配的结构化报告',
+     covers:'防止缺项、错轮及无依据放行',color:'red',severity:'blocker',outOfPhase:false});
+   }
  }
  if(!design&&packet.tests.status==='failed')findings.push({rule:'failed_tests',location:'测试记录',
-  candidate:'修复失败用例后重新验证',covers:'功能回归',color:'red'});
+  candidate:'修复失败用例后重新验证',covers:'功能回归',color:'red',severity:'blocker',outOfPhase:false});
  if(s.sourcesHash){
   const extra=validatePacket('sources',JSON.parse(content(s.sourcesHash)));
   for(const item of extra.packages){
@@ -159,18 +199,56 @@ function evaluate(s,content){
  const packages=Array.from(candidates,([id,item])=>packageCard(id,item,s.zeroDependencies));
  for(const card of packages)if(card.status==='failed')findings.push({
   rule:'external_rejected',location:design?'方案依赖':'实际依赖变更',candidate:card.id,
-  covers:s.zeroDependencies?'仅允许仓库已有实现和标准库':'五项准入存在失败项',color:'red'
+  covers:s.zeroDependencies?'仅允许仓库已有实现和标准库':'五项准入存在失败项',color:'red',severity:'blocker',outOfPhase:false
  });
- const rejected=findings.some(x=>['red','yellow_open'].includes(x.color));
+ const blockingFindings=findings.filter(x=>['red','yellow_open'].includes(x.color)&&!x.outOfPhase&&x.severity!=='suggestion');
+ const severityCounts={blocker:0,required:0,suggestion:0};
+ let outOfPhaseFiltered=0;
+ for(const x of findings){
+  const sev=x.severity??(x.color==='red'?'blocker':x.color==='yellow_open'?'required':'suggestion');
+  severityCounts[sev]=(severityCounts[sev]||0)+1;
+  if(x.outOfPhase)outOfPhaseFiltered++;
+ }
+ const rejected=blockingFindings.length>0;
  const missing=packages.some(x=>x.status==='pending');
  const verdict=rejected?'reject':missing?'pending':packages.length||!design?'verify':'pass';
  // Keep the five checks in the package table once. Cards reference its
  // versioned keys so even many findings cannot multiply a long source list.
- const cards=findings.filter(x=>['red','yellow_open'].includes(x.color)).map(x=>({
+ const cards=blockingFindings.map(x=>({
   location:x.location,candidate:x.candidate,
   inspection:packages.length?packages.map(p=>p.id):['repository','standard_library'],
   covers:x.covers,verification:'failed'
  }));
- return {subject:subject(s),planId:current,verdict,reviews,packages,findings,cards};
+ return {subject:subject(s),planId:current,verdict,reviews,packages,findings,cards,severityCounts,outOfPhaseFiltered};
 }
-module.exports={criteria,dimensions,reviewSpec,validatePacket,instruction,evaluate,classify,subject};
+function summarizeRoundClosure(round1Report,round2Report){
+ const keyOf=f=>`${f.rule}|${f.location}|${f.covers}`;
+ const isActive=f=>!f.outOfPhase&&['blocker','required'].includes(f.severity??(f.color==='red'?'blocker':f.color==='yellow_open'?'required':'suggestion'));
+ const r1=new Map((round1Report?.findings||[]).filter(isActive).map(f=>[keyOf(f),f]));
+ const r2=new Map((round2Report?.findings||[]).filter(isActive).map(f=>[keyOf(f),f]));
+ const closed=[],remaining=[],introduced=[];
+ for(const [k,f] of r1){
+  if(r2.has(k))remaining.push(f);
+  else closed.push(f);
+ }
+ for(const [k,f] of r2){
+  if(!r1.has(k))introduced.push(f);
+ }
+ return {closed,remaining,introduced,allClosed:remaining.length===0&&introduced.length===0};
+}
+function toKernelFeedback(report,meta={}){
+ const passed=['pass','verify'].includes(report?.verdict);
+ const invalid=(report?.findings||[]).some(f=>f.rule==='invalid_report');
+ const failureType=passed?'none':invalid?'schema_invalid':'quality_rejected';
+ const blockerCount=report?.severityCounts?.blocker??
+  (report?.findings||[]).filter(f=>!f.outOfPhase&&(f.severity==='blocker'||(!f.severity&&f.color==='red'))).length;
+ return {passed,failureType,blockerCount,...meta};
+}
+function emitQualityFeedback(kernel,callId,report,meta={}){
+ return kernel.recordQualityFeedback(callId,toKernelFeedback(report,meta));
+}
+module.exports={
+ criteria,dimensions,DEFECT_SEVERITIES,STAGE_GATE_MATRIX,
+ isOutOfPhaseDesignDemand,classifySeverity,summarizeRoundClosure,toKernelFeedback,emitQualityFeedback,
+ reviewSpec,validatePacket,instruction,evaluate,classify,subject
+};
