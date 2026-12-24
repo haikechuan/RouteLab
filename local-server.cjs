@@ -73,7 +73,7 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
  }
  function createPeer(source){
   let allowed=null;
-  const runner=executor({dir,limits,profile,ledger,scan:collect.fresh,work,
+  const runner=executor({dir,diagnosticBase:base,limits,profile,ledger,scan:collect.fresh,work,
    authorize:(id,meta)=>{
     if(closed||!allowed||allowed.id!==id)return false;
     if(Boolean(meta?.continue)!==Boolean(allowed.isContinue))return false;

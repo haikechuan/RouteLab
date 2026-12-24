@@ -162,6 +162,9 @@ function openWorkflowStore({base,workflowId}){
  function saveCandidate({runId,stepId,filename,content}){
   return writeIsolatedCandidate({base:root,runId,stepId,filename,content});
  }
- return Object.freeze({snapshot,append,save,saveCandidate,content,byHash,material,grade,recover});
+ function saveDiagnostic({runId,stepId,diagnostic}){
+  return require('./workers.cjs').writeDiagnosticBundle({base:root,runId,stepId,diagnostic});
+ }
+ return Object.freeze({snapshot,append,save,saveCandidate,saveDiagnostic,content,byHash,material,grade,recover});
 }
 module.exports={openWorkflowStore,writeIsolatedCandidate,hash};

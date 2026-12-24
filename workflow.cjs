@@ -268,6 +268,8 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
    signal.throwIfAborted();
    const holds=q.selected.map((x,i)=>({...q.scope,pool:x.pool,id:planId+':'+(i+1)+':1',
     tokens:x.reservedTokens,estimate:x.estimate,level:x.level,dependencyTokens:x.band.dependencyTokens,
+    model:x.route.model,role:phaseToRole(phase),difficulty:LEVEL_DIFF_MAP[x.level]??'medium',
+    ...(x.route.effort&&EFFORT_5D_SET.has(x.route.effort)?{reasoningEffort:x.route.effort}:{}),
     override:x.risks.some(r=>r.kind==='borderline_budget')?'borderline':undefined,resets:q.resets}));
    const outcome=ledger.reserveWave(holds,q.revision);
    if(outcome!=='reserved')return {state:'replan_required',reason:outcome};
@@ -282,8 +284,12 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
     isolation:plan.assignments[i].isolation,estimatedTokens:q.selected[i].expectedTokens,reservedTokens:h.tokens,
     usageStatus:'unknown',state:'running',usage:null,durationMs:null}));
    // No branch can advance the parent. A sibling's failure never detaches an in-flight worker.
+   const onDiagnostic=(diag,rec)=>store.saveDiagnostic?.({
+    runId:planId,stepId:phase+'-r'+plan.round+'-s'+rec.task,
+    diagnostic:{...diag,runId:planId,stepId:phase+'-r'+plan.round+'-s'+rec.task}
+   });
    const results=await Promise.allSettled(q.selected.map((x,i)=>
-    E.executeBranch({ledger,work,limits:policy,signal},x,receipts[i])));
+    E.executeBranch({ledger,work,limits:policy,signal,onDiagnostic},x,receipts[i])));
    const artifacts=[],isolatedCandidates=[];
    let interrupted=false;
    for(const [i,result] of results.entries()){
@@ -326,6 +332,8 @@ const PHASE_ROLE_MAP=Object.freeze({
  implementation:'implementation',
  acceptance:'acceptance'
 });
+const LEVEL_DIFF_MAP=Object.freeze({easy:'low',normal:'medium',hard:'high'});
+const EFFORT_5D_SET=new Set(['off','low','medium','high','xhigh']);
 function phaseToRole(phase){
  return Object.hasOwn(PHASE_ROLE_MAP,phase)?PHASE_ROLE_MAP[phase]:'general';
 }

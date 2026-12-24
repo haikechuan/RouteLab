@@ -166,9 +166,10 @@ register({
   };
  },
  decode(raw){
+  if(typeof raw!=='string'||!raw.trim())return {error:'empty_output',usage:null,diagnostic:{reason:'empty_stdout',results:0}};
   const events=raw.split(/\r?\n/).filter(Boolean).map(l=>JSON.parse(l));
   const finals=events.filter(e=>e.event==='result');
-  if(finals.length!==1||events.at(-1)!==finals[0])return {error:'worker_failed',usage:null};
+  if(finals.length!==1||events.at(-1)!==finals[0])return {error:'worker_failed',usage:null,diagnostic:{reason:'invalid_result_frame',results:finals.length,eventCount:events.length,lastEvent:events.at(-1)?.event??null}};
   const result=finals[0].result;
   const tool=events.some(e=>e.step_update?.step_type==='tool');
   const usage=tokens(result?.usage);
@@ -186,7 +187,12 @@ register({
      events.filter(e=>e.event==='init').length===1&&events.some(e=>e.event==='finish'||e.step_update?.step_type==='finish')&&
      !!usage&&!!parseContent(result?.structured_output);
   const ok=result?.status==='SUCCESS'&&(single||schemaTurn);
-  return finishDecode({content,usage,ok,tool,stream});
+  const diagnostic=(!ok||!usage)?{
+   reason:!ok?(result?.status!=='SUCCESS'?('status_'+String(result?.status??'missing')):('unexpected_turns_'+String(turns))):'missing_usage',
+   status:result?.status??null,providerTurns:turns,userSteps:indices.size,results:finals.length,
+   hasUsage:Boolean(usage),hasStructured:Boolean(parseContent(result?.structured_output)),hasResponse:Boolean(parseContent(result?.response))
+  }:undefined;
+  return finishDecode({content,usage,ok,tool,stream,diagnostic});
  },
  artifact(response,target){
   // agy can pass the entire first JSON answer to the schema formatter as
