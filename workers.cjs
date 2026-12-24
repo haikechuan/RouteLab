@@ -153,4 +153,79 @@ async function work({id,model,effort,task,signal,timeoutSeconds,onSubmission,gra
   return {error:signal.aborted?'cancelled':'timeout',usage:r.usage,submitted};
  }catch{return {error:signal.aborted?'cancelled':timeout.aborted?'timeout':'transport',submitted}}
 }
-module.exports={fitsPrompt,classifyFailure,work,tokens,normalizeUsage,decode,artifact,invocation,envForWorker};
+function applyOutputGovernance(adapterId,{effort=null,maxOutputTokens=null,outputContract=null}={},message=''){
+ const adapter=A.get(adapterId);
+ const caps=A.paramCapabilitiesOf(adapterId);
+ const order=['off','low','medium','high','xhigh'];
+ let nativeEffort=null;
+ if(caps.reasoningEffort==='native_param'&&effort!==null){
+  const supported=adapter?.efforts;
+  if(Array.isArray(supported)&&supported.length){
+   if(supported.includes(effort))nativeEffort=effort;
+   else{
+    const idx=order.indexOf(effort);
+    if(idx>=0){
+     for(let i=idx-1;i>=0;i--)if(supported.includes(order[i])){nativeEffort=order[i];break}
+     if(nativeEffort===null)nativeEffort=supported[0];
+    }else nativeEffort=supported[0];
+   }
+  }else nativeEffort=effort;
+ }
+ const nativeMaxOutputTokens=caps.maxOutputTokens==='native_param'&&Number.isSafeInteger(maxOutputTokens)&&maxOutputTokens>0
+  ?maxOutputTokens:null;
+ const guardLines=[];
+ if(caps.reasoningEffort==='prompt_guard'&&effort!==null){
+  guardLines.push('reasoning_effort: '+effort);
+ }
+ if(caps.maxOutputTokens==='prompt_guard'&&Number.isSafeInteger(maxOutputTokens)&&maxOutputTokens>0){
+  guardLines.push('max_output_tokens_budget: '+maxOutputTokens);
+ }
+ if(outputContract&&typeof outputContract==='object'){
+  guardLines.push('output_schema: '+JSON.stringify(outputContract));
+ }
+ const governedMessage=guardLines.length
+  ?(message?message+'\n':'')+'[OUTPUT_GOVERNANCE]\n'+guardLines.join('\n')+'\n[/OUTPUT_GOVERNANCE]'
+  :message;
+ return {
+  message:governedMessage,
+  nativeEffort,
+  nativeMaxOutputTokens,
+  effectiveDelivery:{
+   reasoningEffort:caps.reasoningEffort,
+   maxOutputTokens:caps.maxOutputTokens
+  },
+  recorded:true
+ };
+}
+function isTruncatedJson(text){
+ if(typeof text!=='string')return false;
+ const t=text.trim();
+ if(!t||(t[0]!=='{'&&t[0]!=='['))return false;
+ try{JSON.parse(t);return false}catch{
+  const last=t[t.length-1];
+  if(t[0]==='{'&&last!=='}')return true;
+  if(t[0]==='['&&last!==']')return true;
+  let open=0,inStr=false,esc=false;
+  for(const ch of t){
+   if(esc){esc=false;continue}
+   if(inStr){if(ch==='\\')esc=true;else if(ch==='"')inStr=false;continue}
+   if(ch==='"')inStr=true;
+   else if(ch==='{'||ch==='[')open++;
+   else if(ch==='}'||ch===']')open--;
+  }
+  return inStr||open>0;
+ }
+}
+function classifyOutputFailure({raw='',content=null,usage=null,maxOutputTokens=null,finishReason=null,schemaValid=true,qualityPassed=true}={}){
+ const fr=typeof finishReason==='string'?finishReason.toLowerCase():'';
+ if(fr==='length'||fr==='max_tokens')return 'output_truncated';
+ const textToCheck=typeof content==='string'?content:raw;
+ if(isTruncatedJson(textToCheck))return 'output_truncated';
+ const hitCeiling=Number.isSafeInteger(maxOutputTokens)&&maxOutputTokens>0&&
+  Number.isSafeInteger(usage?.output)&&usage.output>=Math.floor(maxOutputTokens*0.95);
+ if(hitCeiling&&(!schemaValid||!qualityPassed||!textToCheck?.trim()))return 'output_truncated';
+ if(!schemaValid)return 'schema_invalid';
+ if(!qualityPassed)return 'quality_rejected';
+ return 'none';
+}
+module.exports={fitsPrompt,classifyFailure,applyOutputGovernance,classifyOutputFailure,work,tokens,normalizeUsage,decode,artifact,invocation,envForWorker};

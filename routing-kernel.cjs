@@ -31,6 +31,40 @@ const DIFFICULTY_MULTIPLIER=Object.freeze({
 const ROLE_ABILITY_INDEX=Object.freeze({
  proposal:3,review:4,implementation:2,acceptance:4,general:2
 });
+const ROLE_OUTPUT_CONTRACTS=Object.freeze({
+ proposal:Object.freeze({type:'object',required:['summary','architecture','risks','verification'],additionalProperties:false,maxProseChars:2000}),
+ review:Object.freeze({type:'object',required:['kind','subject','checks','externals','findings'],additionalProperties:false,maxProseChars:1600}),
+ implementation:Object.freeze({type:'object',required:['content'],additionalProperties:false,maxProseChars:24000}),
+ acceptance:Object.freeze({type:'object',required:['kind','subject','checks','externals','findings'],additionalProperties:false,maxProseChars:1600}),
+ general:Object.freeze({type:'object',required:['content'],additionalProperties:false,maxProseChars:4000})
+});
+function assembleIncrementalContext({baseRequest='',openDefects=[],keyDiff='',anchors=[],previousFullHistory=''}={}){
+ if(typeof baseRequest!=='string'||typeof keyDiff!=='string'||typeof previousFullHistory!=='string')
+  throw codedError('无效上下文文本','INVALID_CONTEXT');
+ if(!Array.isArray(openDefects)||!Array.isArray(anchors))
+  throw codedError('无效缺陷或锚点列表','INVALID_CONTEXT');
+ const retained=openDefects.filter(d=>{
+  if(!d||typeof d!=='object')return false;
+  const sev=d.severity??d.level??'blocker';
+  const status=d.status??'open';
+  return status!=='closed'&&(sev==='blocker'||sev==='required');
+ }).map(d=>({
+  ...(d.id!==undefined?{id:d.id}:{}),
+  severity:d.severity??d.level??'blocker',
+  location:d.location??'',
+  summary:d.summary??d.candidate??d.message??''
+ }));
+ const packet={request:baseRequest,openDefects:retained,keyDiff,anchors};
+ const text=JSON.stringify(packet);
+ const baselineText=JSON.stringify({request:baseRequest,previousFullHistory,defects:openDefects,keyDiff,anchors});
+ const baselineBytes=Buffer.byteLength(baselineText,'utf8');
+ const incrementalBytes=Buffer.byteLength(text,'utf8');
+ const baselineTokens=Math.ceil(baselineBytes/3);
+ const incrementalTokens=Math.ceil(incrementalBytes/3);
+ const savedTokens=Math.max(0,baselineTokens-incrementalTokens);
+ const reductionRatio=baselineTokens>0?Math.round((savedTokens/baselineTokens)*10000)/10000:0;
+ return {packet,text,stats:{baselineBytes,incrementalBytes,baselineTokens,incrementalTokens,savedTokens,reductionRatio}};
+}
 const DEFAULT_WATERMARK_RATIO=0.30;
 
 function codedError(message,code){
@@ -187,6 +221,8 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
  const feedbackLog=new Map();
  const roleLocks=new Map(); // `${runId}\0${role}` -> { reasoningEffort, reason }
  const ceilingBumps=new Map(); // `${runId}\0${role}` -> number
+ const truncationCounts=new Map(); // `${runId}\0${role}` -> number
+ const effortCaps=new Map(); // `${runId}\0${role}` -> max effort string after repeated truncation
  const decisionTrace=[];
 
  function lockKey(runId,role){return runId+'\0'+role}
@@ -425,6 +461,16 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
    return {cand,effort:eff,est,available,reworkCalls,reworkTokens,callsOk,tokensOk,completionFeasible,bottleneck};
   }
 
+  const maxCap=effortCaps.get(lockKey(task.runId,task.role))??null;
+  if(maxCap){
+   const effOrder=['off','low','medium','high','xhigh'];
+   if(effOrder.indexOf(targetEffort)>effOrder.indexOf(maxCap)){
+    targetEffort=maxCap;
+    effortSource='truncation_effort_cap';
+    lockedReason='capped_after_output_truncation';
+    effortLocked=true;
+   }
+  }
   const primaryEval=evaluate(primary,targetEffort);
   let chosen=primaryEval;
   let decision='ALLOW';
@@ -504,7 +550,7 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
     maxOutputTokens,
     paramDelivery:cand.paramDetails.mode,
     paramDetails:{reasoningEffort:cand.paramDetails.reasoningEffort,maxOutputTokens:cand.paramDetails.maxOutputTokens},
-    outputContract:null,
+    outputContract:ROLE_OUTPUT_CONTRACTS[task.role]??ROLE_OUTPUT_CONTRACTS.general,
     collaborationType:shared?.poolGroups?adapters.collaborationKind(eligible.map(x=>x.poolId),shared.poolGroups):'single_pool'
    },
    budgetBreakdown,
@@ -663,15 +709,26 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
     const prevBump=ceilingBumps.get(lk)??1;
     const nextBump=Math.min(4,Math.round(prevBump*1.35*100)/100);
     ceilingBumps.set(lk,nextBump);
+    const truncCount=(truncationCounts.get(lk)??0)+1;
+    truncationCounts.set(lk,truncCount);
+    const curEffort=outcome.reasoningEffort??reg.reasoningEffort??'low';
+    const baseCeiling=outcome.maxOutputTokens??reg.maxOutputTokens??6000;
+    nextMaxOutputTokens=Math.min(65536,Math.ceil(baseCeiling*1.35));
+    // Never escalate reasoningEffort on truncation; widen ceiling first, and if
+    // already near cap or repeatedly truncated, step down reasoningEffort by one notch.
+    let cappedEffort=null;
+    if(truncCount>=2||baseCeiling>=48000){
+     const order=['off','low','medium','high','xhigh'];
+     const idx=order.indexOf(curEffort);
+     if(idx>0){
+      cappedEffort=order[idx-1];
+      effortCaps.set(lk,cappedEffort);
+     }
+    }
     adjustOutputCeiling=true;
     escalate=false;
-    action='widen_output_ceiling';
-    nextMaxOutputTokens=computeOutputCeiling({
-     role,difficulty:reg.difficulty??'medium',
-     reasoningEffort:outcome.reasoningEffort??reg.reasoningEffort??'low',
-     estimatedOutputTokens:outcome.maxOutputTokens??reg.maxOutputTokens??6000,
-     bumpFactor:nextBump
-    });
+    lockedEffort=cappedEffort;
+    action=cappedEffort?'widen_ceiling_and_cap_effort':'widen_output_ceiling';
    }else{
     lockedEffort='high';
     roleLocks.set(lk,{reasoningEffort:lockedEffort,reason:'escalated_after_quality_failure'});
@@ -702,5 +759,6 @@ module.exports={
  createRoutingKernel,
  ROLES,DIFFICULTIES,CRITICALITIES,ADMISSION_DECISIONS,BUDGET_VIEW_MODES,
  FAILURE_TYPES,PARAM_DELIVERY_MODES,ESCALATION_OPTIONS,REASONING_EFFORTS,SETTLE_STATES,
- computeOutputCeiling,estimateBaseline,estimateCost5D
+ computeOutputCeiling,estimateBaseline,estimateCost5D,
+ ROLE_OUTPUT_CONTRACTS,assembleIncrementalContext
 };

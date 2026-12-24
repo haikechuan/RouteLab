@@ -77,6 +77,18 @@ function dshPatch({model,effort,cwd,provider=process.env.ROUTELAB_DSH_PROVIDER||
 
 const registry=new Map();
 
+const PARAM_DELIVERY_MODES=Object.freeze(['native_param','prompt_guard']);
+function normalizeParamCapabilities(spec){
+ const raw=spec.paramCapabilities;
+ const defaultEffort=spec.efforts?'native_param':'prompt_guard';
+ if(raw===undefined)return Object.freeze({reasoningEffort:defaultEffort,maxOutputTokens:'prompt_guard'});
+ if(!raw||typeof raw!=='object'||Array.isArray(raw))throw Error('无效参数承载能力声明。');
+ const reasoningEffort=raw.reasoningEffort??defaultEffort;
+ const maxOutputTokens=raw.maxOutputTokens??'prompt_guard';
+ if(!PARAM_DELIVERY_MODES.includes(reasoningEffort)||!PARAM_DELIVERY_MODES.includes(maxOutputTokens))
+  throw Error('无效参数承载能力声明。');
+ return Object.freeze({reasoningEffort,maxOutputTokens});
+}
 function register(spec){
  if(!spec||typeof spec!=='object'||!validSlug(spec.id))throw Error('无效 Agent 适配器编号。');
  if(spec.poolId!==undefined&&(spec.poolId!==spec.id||!validSlug(spec.poolId)))throw Error('无效逻辑池编号。');
@@ -97,11 +109,12 @@ function register(spec){
  const poolId=spec.id;
  const adapterId=spec.adapterId??(spec.cli&&registry.has(spec.cli)?spec.cli:spec.id);
  const budgetGroupId=spec.budgetGroupId??spec.id;
+ const paramCapabilities=normalizeParamCapabilities(spec);
  const entry=Object.freeze({
   // Fresh one-shot input is required for blind branches. Same-author review
   // also requires explicit isolation of session/config state.
   freshContext:false,isolatedReview:false,models:[],efforts:null,legacy:false,
-  ...spec,poolId,adapterId,budgetGroupId,startupTokens,
+  ...spec,poolId,adapterId,budgetGroupId,paramCapabilities,startupTokens,
   abilities:Object.freeze(roleScores(spec.id,spec.abilities)),
   models:Object.freeze([...(spec.models||[])])
  });
@@ -112,6 +125,7 @@ function register(spec){
 register({
  id:'codex',name:'Codex',freshContext:true,isolatedReview:true,startupTokens:13200,cli:'codex',kind:'subscription',quotaMode:'live',abilities:roleScores('codex'),
  efforts:['low','medium','high'],
+ paramCapabilities:{reasoningEffort:'native_param',maxOutputTokens:'prompt_guard'},
  invocation(model,message,effort='low'){
   if(effort!==null&&!['low','medium','high'].includes(effort))throw Error('invalid effort');
   return {
@@ -140,6 +154,7 @@ register({
 register({
  id:'agy',name:'Antigravity',freshContext:true,cli:'agy',kind:'subscription',quotaMode:'live',abilities:roleScores('agy'),
  efforts:['low','medium','high'],
+ paramCapabilities:{reasoningEffort:'native_param',maxOutputTokens:'prompt_guard'},
  invocation(model,message,effort=null){
   if(effort!==null&&!['low','medium','high'].includes(effort)&&!(effort==='xhigh'&&/-xhigh$/i.test(model)))throw Error('invalid effort');
   const settings={permissions:{deny:['command(*)','read_file(*)','write_file(*)','mcp(*)','read_url(*)','execute_url(*)']},toolPermission:'request-review'};
@@ -189,6 +204,7 @@ register({
  id:'dsh',name:'DeepSeek Harness',freshContext:true,isolatedReview:true,startupTokens:2400,cli:'dsh',kind:'subscription',quotaMode:'ledger',abilities:roleScores('dsh'),
  models:['deepseek-flash','deepseek-v4-pro'],
  efforts:['off','low','high'],
+ paramCapabilities:{reasoningEffort:'native_param',maxOutputTokens:'prompt_guard'},
  invocation(model,message,effort=null,cwd){
   if(effort!==null&&!['off','low','high','max'].includes(effort))throw Error('invalid effort');
   return {
@@ -215,6 +231,7 @@ register({
 register({
  id:'qoder',name:'Qoder CLI',cli:'qoder',kind:'subscription',quotaMode:'ledger',abilities:roleScores('qoder'),
  models:['qoder-default'],
+ paramCapabilities:{reasoningEffort:'prompt_guard',maxOutputTokens:'prompt_guard'},
  invocation(model,message){
   if(model&&!/^[a-z0-9][a-z0-9_.-]{0,90}$/i.test(model))throw Error('invalid model');
   return {
@@ -238,6 +255,7 @@ register({
 register({
  id:'opencode',name:'OpenCode',cli:'opencode',kind:'subscription',quotaMode:'ledger',abilities:roleScores('opencode'),
  models:['opencode-default'],
+ paramCapabilities:{reasoningEffort:'prompt_guard',maxOutputTokens:'prompt_guard'},
  invocation(model,message){
   if(model&&!/^[a-z0-9][a-z0-9_.\/:-]{0,90}$/i.test(model))throw Error('invalid model');
   return {
@@ -261,6 +279,7 @@ register({
 register({
  id:'ds',name:'DeepSeek',cli:null,kind:'api',quotaMode:'live',legacy:true,abilities:roleScores('ds'),
  models:['deepseek-flash','deepseek-v4-pro','deepseek-chat','deepseek-reasoner'],
+ paramCapabilities:{reasoningEffort:'native_param',maxOutputTokens:'native_param'},
  decode(raw){
   const c=raw?.choices?.[0];
   const usage=tokens(raw?.usage);
@@ -293,6 +312,16 @@ function collaborationKind(poolIds,poolGroups){
  const groups=poolIds.map(id=>identityOf(id,poolGroups).budgetGroupId);
  return new Set(groups).size<groups.length?'same_group_multi_window':'heterogeneous_multi_group';
 }
+function paramCapabilitiesOf(poolId){
+ if(typeof poolId!=='string'||isForbiddenKey(poolId)||!validSlug(poolId))throw Error('无效逻辑池编号。');
+ const entry=registry.get(poolId)||null;
+ const caps=entry?.paramCapabilities??{reasoningEffort:'prompt_guard',maxOutputTokens:'prompt_guard'};
+ return {
+  mode:caps.reasoningEffort==='native_param'?'native_param':'prompt_guard',
+  reasoningEffort:caps.reasoningEffort,
+  maxOutputTokens:caps.maxOutputTokens
+ };
+}
 const all=()=>[...registry.values()];
 const ids=()=>[...registry.keys()];
 const get=id=>registry.get(id)||null;
@@ -303,7 +332,7 @@ const liveIds=()=>all().filter(a=>a.quotaMode==='live').map(a=>a.id);
 const names=()=>Object.fromEntries(all().map(a=>[a.id,a.name]));
 
 module.exports={
- register,all,ids,get,has,cliIds,ledgerIds,liveIds,names,identityOf,collaborationKind,
- FORBIDDEN_KEYS,isForbiddenKey,validGroupId,
+ register,all,ids,get,has,cliIds,ledgerIds,liveIds,names,identityOf,collaborationKind,paramCapabilitiesOf,
+ FORBIDDEN_KEYS,isForbiddenKey,validGroupId,PARAM_DELIVERY_MODES,
  normalizeUsage,tokens,sumUsages,parseContent,dshPatch,quotaCap,validSlug,schema
 };
