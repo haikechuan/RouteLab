@@ -15,7 +15,132 @@ function codedError(message,code){
  const err=Error(message);err.code=code;return err;
 }
 const validPool=pool=>!A.isForbiddenKey(pool)&&(A.has(pool)||A.validSlug(pool));
-const validId=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}:[1-6]:[12]$/;
+const validId=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}:[1-6]:[1-3]$/;
+const ROLE_GROUPS=Object.freeze(['coding_exec','arch_review','docs_light']);
+const QUALITY_SIGNAL_SOURCES=Object.freeze(['p2_review','p3_acceptance','explicit_quality']);
+const QUALITY_SIGNAL_SET=new Set(QUALITY_SIGNAL_SOURCES);
+const DRIFT_WINDOW_SIZE=8;
+const DRIFT_RESIDUAL_THRESHOLD=-0.18;
+const DRIFT_COOLDOWN_MS=24*60*60*1000;
+const ALL_EFFORTS_V2=Object.freeze(['off','minimal','low','medium','high','xhigh','max','ultra']);
+const round4=n=>Math.round(n*10000)/10000;
+function roleToGroup(role){
+ if(['architecture','review','proposal','acceptance'].includes(role))return 'arch_review';
+ if(role==='docs')return 'docs_light';
+ return 'coding_exec';
+}
+function normalizeFamilyId(modelOrFamily){
+ if(typeof modelOrFamily!=='string')return null;
+ const raw=modelOrFamily.trim();
+ if(!raw||A.isForbiddenKey(raw))return null;
+ const isOrch=/orchestrator/i.test(raw);
+ const stripped=!isOrch?raw.replace(/-(?:low|medium|high|xhigh)$/i,''):raw;
+ return SAFE_META_VAL(stripped)?stripped:null;
+}
+function trimmedMedian7(values){
+ const nums=(Array.isArray(values)?values:[]).filter(v=>typeof v==='number'&&Number.isFinite(v)&&v>=0).slice(-7);
+ if(!nums.length)return null;
+ const sorted=nums.slice().sort((a,b)=>a-b);
+ const core=sorted.length>=3?sorted.slice(1,-1):sorted;
+ const mid=Math.floor(core.length/2);
+ const med=core.length%2===1?core[mid]:(core[mid-1]+core[mid])/2;
+ return round4(med);
+}
+function buildAbilityResiduals(qualityEvents){
+ const buckets=new Map();
+ for(const ev of qualityEvents){
+  if(!QUALITY_SIGNAL_SET.has(ev.signalSource))continue;
+  if(A.isForbiddenKey(ev.familyId)||!ROLE_GROUPS.includes(ev.roleGroup))continue;
+  const key=ev.familyId+'|'+ev.roleGroup;
+  let list=buckets.get(key);
+  if(!list)buckets.set(key,list=[]);
+  list.push(ev);
+ }
+ const abilityResidualsMap=new Map();
+ const detailsMap=new Map();
+ for(const [key,all] of buckets){
+  const list=all.slice(-20);
+  const n=list.length;
+  let resSum=0,passCount=0;
+  for(const ev of list){
+   const actual=ev.passed?1:0;
+   passCount+=actual;
+   resSum+=(actual-ev.priorPassProb);
+  }
+  const meanResidual=resSum/n;
+  const weight=Math.min(0.40,n/(n+6));
+  const shrunkResidual=round4(Math.max(-0.25,Math.min(0.15,weight*meanResidual)));
+  abilityResidualsMap.set(key,shrunkResidual);
+  detailsMap.set(key,{
+   samples:n,
+   meanResidual:round4(meanResidual),
+   weight:round4(weight),
+   shrunkResidual,
+   passRate:round4(passCount/n),
+   lastAt:list[n-1].at
+  });
+ }
+ return {
+  abilityResiduals:Object.fromEntries(abilityResidualsMap),
+  abilityResidualDetails:Object.fromEntries(detailsMap)
+ };
+}
+function buildDriftBreaker(qualityEvents,now){
+ const buckets=new Map();
+ for(const ev of qualityEvents){
+  if(!QUALITY_SIGNAL_SET.has(ev.signalSource))continue;
+  if(A.isForbiddenKey(ev.familyId))continue;
+  let list=buckets.get(ev.familyId);
+  if(!list)buckets.set(ev.familyId,list=[]);
+  list.push(ev);
+ }
+ const degradedFamilies=[];
+ const breakerMap=new Map();
+ for(const [familyId,all] of buckets){
+  const window=all.slice(-DRIFT_WINDOW_SIZE);
+  const n=window.length;
+  let resSum=0;
+  for(const ev of window)resSum+=((ev.passed?1:0)-ev.priorPassProb);
+  const meanRes=n?resSum/n:0;
+  const triggered=n>=DRIFT_WINDOW_SIZE&&meanRes<DRIFT_RESIDUAL_THRESHOLD;
+  const triggeredAt=triggered?window[n-1].at:null;
+  const untilMs=triggered?triggeredAt+DRIFT_COOLDOWN_MS:null;
+  const degraded=Boolean(triggered&&now<untilMs);
+  if(degraded)degradedFamilies.push(familyId);
+  breakerMap.set(familyId,{
+   degraded,
+   samples:n,
+   recent8MeanResidual:round4(meanRes),
+   triggeredAt:triggeredAt?new Date(triggeredAt).toISOString():null,
+   until:untilMs?new Date(untilMs).toISOString():null
+  });
+ }
+ return {degradedFamilies,driftBreaker:Object.fromEntries(breakerMap)};
+}
+function buildQuotaBurnMedians(quotaSamples){
+ const buckets=new Map();
+ for(const sp of quotaSamples){
+  if(sp.isolatedCalls!==1||sp.crossedReset!==false)continue;
+  if(A.isForbiddenKey(sp.pool)||A.isForbiddenKey(sp.familyId))continue;
+  const key=sp.pool+'|'+sp.familyId;
+  let b=buckets.get(key);
+  if(!b)buckets.set(key,b={s5:[],s7:[]});
+  if(typeof sp.pct5hPer10k==='number'&&Number.isFinite(sp.pct5hPer10k)&&sp.pct5hPer10k>=0)b.s5.push(sp.pct5hPer10k);
+  if(typeof sp.pct7dPer10k==='number'&&Number.isFinite(sp.pct7dPer10k)&&sp.pct7dPer10k>=0)b.s7.push(sp.pct7dPer10k);
+ }
+ const outMap=new Map();
+ for(const [key,b] of buckets){
+  const pct5hPer10k=trimmedMedian7(b.s5);
+  const pct7dPer10k=trimmedMedian7(b.s7);
+  if(pct5hPer10k===null&&pct7dPer10k===null)continue;
+  outMap.set(key,{
+   pct5hPer10k,
+   pct7dPer10k,
+   samples:Math.max(b.s5.slice(-7).length,b.s7.slice(-7).length)
+  });
+ }
+ return Object.fromEntries(outMap);
+}
 const GROUP_KEYS=['maxCalls','maxTokens'];
 function validateGroupLimits(cfg){
  if(!keys(cfg,GROUP_KEYS))throw Error('无效预算组配额。');
@@ -354,6 +479,28 @@ function apply(s,e){
   }
   recordHold(s,id,d);
   s.records.set(id,{id,...d,estimate:d.estimate??d.tokens,state:'reserved',at});
+ }else if(type==='quality_feedback'){
+  if(!allowedKeys(d,['familyId','roleGroup','passed','priorPassProb','signalSource'],['pool','model','difficulty','effort','blockerCount'])||
+    !SAFE_META_VAL(d.familyId)||!ROLE_GROUPS.includes(d.roleGroup)||typeof d.passed!=='boolean'||
+    typeof d.priorPassProb!=='number'||!Number.isFinite(d.priorPassProb)||d.priorPassProb<0.01||d.priorPassProb>0.99||
+    !QUALITY_SIGNAL_SET.has(d.signalSource))corrupt();
+  if(d.pool!==undefined&&!validPool(d.pool))corrupt();
+  if(d.model!==undefined&&!SAFE_META_VAL(d.model))corrupt();
+  if(d.difficulty!==undefined&&!LEVELS.includes(d.difficulty)&&!DIFF_5D.includes(d.difficulty))corrupt();
+  if(d.effort!==undefined&&!ALL_EFFORTS_V2.includes(d.effort))corrupt();
+  if(d.blockerCount!==undefined&&!integer(d.blockerCount))corrupt();
+  s.qualityEvents.push({id,at,...d});
+ }else if(type==='quota_sample'){
+  if(!allowedKeys(d,['pool','familyId','tokens','isolatedCalls','crossedReset'],['pct5hPer10k','pct7dPer10k','delta5h','delta7d'])||
+    !validPool(d.pool)||!SAFE_META_VAL(d.familyId)||!integer(d.tokens)||d.tokens<=0||
+    d.isolatedCalls!==1||d.crossedReset!==false)corrupt();
+  const validBurn=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1000;
+  if(d.pct5hPer10k!==undefined&&!validBurn(d.pct5hPer10k))corrupt();
+  if(d.pct7dPer10k!==undefined&&!validBurn(d.pct7dPer10k))corrupt();
+  if(d.delta5h!==undefined&&!validBurn(d.delta5h))corrupt();
+  if(d.delta7d!==undefined&&!validBurn(d.delta7d))corrupt();
+  if(d.pct5hPer10k===undefined&&d.pct7dPer10k===undefined)corrupt();
+  s.quotaSamples.push({id,at,...d});
  }else{
   if(!r||terminal(r))corrupt();
   if(type==='confirmed'&&at>=s.until){s.from=at;s.until=at+PERIOD}
@@ -406,6 +553,9 @@ function summary(s,limits,now,{resets={},poolIsolated,totals,env,poolGroupMap=ne
  cap.apiCents=active?Math.min(limits.apiCents,s.limits.apiCents):limits.apiCents;
  const memory=buildMemory(s.records);
  const memory5d=buildMemory5D(s.records);
+ const {abilityResiduals,abilityResidualDetails}=buildAbilityResiduals(s.qualityEvents);
+ const {degradedFamilies,driftBreaker}=buildDriftBreaker(s.qualityEvents,now);
+ const quotaBurnMedians=buildQuotaBurnMedians(s.quotaSamples);
  // Per-pool independent windows aligned to official 5h resets when provided.
  const poolStateMap=new Map();
  const poolGroupResolved=new Map();
@@ -544,7 +694,9 @@ function summary(s,limits,now,{resets={},poolIsolated,totals,env,poolGroupMap=ne
  const global={limits:totalLimits,until,
   remaining:Object.fromEntries(totalUnits.map(k=>[k,totalLimits[k]==null?null:remaining[k]]))};
  return {revision:s.seq,limits:cap,spent,held,remaining,byPool,heldByPool,pools,poolIsolated,global,
-  budgetGroups,poolGroups,blockedGroups:[...blockedGroups],memory,memory5d,floors,until,
+  budgetGroups,poolGroups,blockedGroups:[...blockedGroups],memory,memory5d,
+  abilityResiduals,abilityResidualDetails,degradedFamilies,driftBreaker,quotaBurnMedians,
+  floors,until,
   pending,blocked:[...blocked],inFlight:[...inFlight],overrun:units.filter(k=>(k==='apiCents'||totalLimits[k]!=null)&&held[k]+spent[k]>cap[k])};
 }
 // Unforgeable within the normal adapter API. This is not OS isolation from a
@@ -599,7 +751,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
  let highest=0;
  const name=i=>String(i).padStart(9,'0');
  function read(){
-  const s={seq:0,at:0,prev:'start',records:new Map(),poolWindows:new Map(),groupWindows:new Map(),owners:new Map(),flows:new Map(),until:0};
+  const s={seq:0,at:0,prev:'start',records:new Map(),poolWindows:new Map(),groupWindows:new Map(),owners:new Map(),flows:new Map(),qualityEvents:[],quotaSamples:[],until:0};
   const root=ensure(dir,false);
   if(root){
    const list=fs.readdirSync(root);
@@ -845,6 +997,65 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   }
   return changed;
  }
- return {reserve,reserveCall,reserveWave,closeInterrupted,submit,settle,settleCall,view,recover,poolIsolated:isolated};
+ function recordQualityFeedback({id,familyId,model,pool,role,roleGroup,difficulty,effort,passed,priorPassProb,signalSource,blockerCount=0}={}){
+  if(typeof id!=='string'||A.isForbiddenKey(id)||!validId.test(id))
+   throw codedError('无效质量反馈编号。',A.isForbiddenKey(id)?'FORBIDDEN_KEY':'INVALID_CALL_ID');
+  if(!QUALITY_SIGNAL_SET.has(signalSource))
+   throw codedError('仅接收明确的 P2/P3 或显式质量信号。','INVALID_QUALITY_SIGNAL');
+  if(typeof passed!=='boolean')throw codedError('passed 必须为布尔值。','INVALID_QUALITY_OUTCOME');
+  if(typeof priorPassProb!=='number'||!Number.isFinite(priorPassProb)||priorPassProb<0.01||priorPassProb>0.99)
+   throw codedError('无效先验通过率。','INVALID_QUALITY_OUTCOME');
+  if(!integer(blockerCount))throw codedError('blockerCount 必须为安全非负整数。','INVALID_SAFE_INTEGER');
+  const normFamily=normalizeFamilyId(familyId??model);
+  if(!normFamily)throw codedError('无效模型族编号。',A.isForbiddenKey(familyId??model)?'FORBIDDEN_KEY':'INVALID_FAMILY_ID');
+  const resolvedGroup=roleGroup!==undefined?roleGroup:roleToGroup(role);
+  if(!ROLE_GROUPS.includes(resolvedGroup))throw codedError('无效统计族。','INVALID_ROLE_GROUP');
+  if(pool!==undefined&&(typeof pool!=='string'||A.isForbiddenKey(pool)||!validPool(pool)))
+   throw codedError('无效逻辑池编号。',A.isForbiddenKey(pool)?'FORBIDDEN_KEY':'INVALID_POOL');
+  if(model!==undefined&&!SAFE_META_VAL(model))
+   throw codedError('无效模型编号。',A.isForbiddenKey(model)?'FORBIDDEN_KEY':'INVALID_MODEL');
+  if(difficulty!==undefined&&!LEVELS.includes(difficulty)&&!DIFF_5D.includes(difficulty))
+   throw codedError('无效难度等级。','INVALID_DIFFICULTY');
+  if(effort!==undefined&&!ALL_EFFORTS_V2.includes(effort))
+   throw codedError('无效推理档位。','INVALID_EFFORT');
+  const data={familyId:normFamily,roleGroup:resolvedGroup,passed,priorPassProb:round4(priorPassProb),signalSource,
+   ...(pool!==undefined?{pool}:{}),
+   ...(model!==undefined?{model}:{}),
+   ...(difficulty!==undefined?{difficulty}:{}),
+   ...(effort!==undefined?{effort}:{}),
+   ...(blockerCount>0?{blockerCount}:{})
+  };
+  return change(()=>({
+   event:{id,type:'quality_feedback',data},
+   result:{ok:true,id,familyId:normFamily,roleGroup:resolvedGroup,residual:round4((passed?1:0)-data.priorPassProb)}
+  }));
+ }
+ function recordQuotaSample({id,pool,familyId,model,tokens,delta5h=null,delta7d=null,isolatedCalls=1,crossedReset=false}={}){
+  if(typeof id!=='string'||A.isForbiddenKey(id)||!validId.test(id))
+   throw codedError('无效配额样本编号。',A.isForbiddenKey(id)?'FORBIDDEN_KEY':'INVALID_CALL_ID');
+  if(typeof pool!=='string'||A.isForbiddenKey(pool)||!validPool(pool))
+   throw codedError('无效逻辑池编号。',A.isForbiddenKey(pool)?'FORBIDDEN_KEY':'INVALID_POOL');
+  const normFamily=normalizeFamilyId(familyId??model);
+  if(!normFamily)throw codedError('无效模型族编号。',A.isForbiddenKey(familyId??model)?'FORBIDDEN_KEY':'INVALID_FAMILY_ID');
+  if(!integer(tokens)||tokens<=0)throw codedError('tokens 必须为安全正整数。','INVALID_SAFE_INTEGER');
+  if(isolatedCalls!==1)return {ok:false,recorded:false,reason:'not_isolated'};
+  if(crossedReset===true||(delta5h!==null&&(!Number.isFinite(delta5h)||delta5h<0))||(delta7d!==null&&(!Number.isFinite(delta7d)||delta7d<0)))
+   return {ok:false,recorded:false,reason:'crossed_reset'};
+  const pct5hPer10k=delta5h!==null?Math.min(1000,round4((delta5h/tokens)*10000)):null;
+  const pct7dPer10k=delta7d!==null?Math.min(1000,round4((delta7d/tokens)*10000)):null;
+  if(pct5hPer10k===null&&pct7dPer10k===null)return {ok:false,recorded:false,reason:'no_window_delta'};
+  const data={pool,familyId:normFamily,tokens,isolatedCalls:1,crossedReset:false,
+   ...(pct5hPer10k!==null?{pct5hPer10k}:{}),
+   ...(pct7dPer10k!==null?{pct7dPer10k}:{}),
+   ...(delta5h!==null?{delta5h:Math.min(1000,round4(delta5h))}:{}),
+   ...(delta7d!==null?{delta7d:Math.min(1000,round4(delta7d))}:{})
+  };
+  return change(()=>({
+   event:{id,type:'quota_sample',data},
+   result:{ok:true,recorded:true,pool,familyId:normFamily,pct5hPer10k,pct7dPer10k}
+  }));
+ }
+ return {reserve,reserveCall,reserveWave,closeInterrupted,submit,settle,settleCall,recordQualityFeedback,recordQuotaSample,view,recover,poolIsolated:isolated};
 }
-module.exports={openLedger,checkWorkflow,consume,home,ensure,PERIOD,estimateBand,taskBand,outputPrior,poolCap,validateGroupLimits,USAGE_SOURCES,LEARNABLE_SOURCES};
+module.exports={openLedger,checkWorkflow,consume,home,ensure,PERIOD,estimateBand,taskBand,outputPrior,poolCap,validateGroupLimits,USAGE_SOURCES,LEARNABLE_SOURCES,
+ ROLE_GROUPS,QUALITY_SIGNAL_SOURCES,DRIFT_WINDOW_SIZE,DRIFT_RESIDUAL_THRESHOLD,DRIFT_COOLDOWN_MS,trimmedMedian7,roleToGroup,normalizeFamilyId};

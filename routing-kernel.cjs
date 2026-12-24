@@ -781,6 +781,31 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
     action='escalate_and_lock';
    }
   }
+  if(ledger&&typeof ledger.recordQualityFeedback==='function'&&
+     typeof outcome.signalSource==='string'&&!Array.isArray(outcome.signalSource)){
+   const targetModel=outcome.model??reg.model;
+   const targetFamily=outcome.familyId??targetModel;
+   if(targetFamily){
+    const payload={
+     id:callId,
+     familyId:outcome.familyId,
+     model:targetModel,
+     pool:outcome.pool??reg.poolId,
+     role,
+     ...(outcome.roleGroup!==undefined?{roleGroup:outcome.roleGroup}:{}),
+     difficulty:outcome.difficulty??reg.difficulty,
+     effort:outcome.reasoningEffort??reg.reasoningEffort,
+     passed,
+     priorPassProb:Number.isFinite(outcome.priorPassProb)?outcome.priorPassProb:0.85,
+     signalSource:outcome.signalSource,
+     blockerCount
+    };
+    if(outcome.strictSignal===true)ledger.recordQualityFeedback(payload);
+    else{
+     try{ledger.recordQualityFeedback(payload)}catch{}
+    }
+   }
+  }
   const entry={
    recorded:true,callId,runId,role,passed,failureType,blockerCount,
    action,escalate,adjustOutputCeiling,lockedEffort,nextMaxOutputTokens,at:clock()

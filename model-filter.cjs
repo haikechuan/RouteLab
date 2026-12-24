@@ -511,7 +511,14 @@ function buildRoutingSnapshot({
   const verifiedMs = Date.parse(reg.verifiedAt);
   const staleDays = Number.isFinite(reg.staleAfterDays) ? reg.staleAfterDays : 14;
   const registryStale = !Number.isFinite(verifiedMs) || (nowMs - verifiedMs) > staleDays * 86400000;
-  const degraded = degradedFamilies instanceof Set ? degradedFamilies : new Set(degradedFamilies || []);
+  const degraded = degradedFamilies instanceof Set ? new Set(degradedFamilies) : new Set(degradedFamilies || []);
+  if (Array.isArray(ledgerView?.degradedFamilies)) {
+    for (const fid of ledgerView.degradedFamilies) {
+      if (typeof fid === 'string' && !isForbiddenKey(fid)) degraded.add(fid);
+    }
+  }
+  const resolvedResiduals = abilityResiduals ?? ledgerView?.abilityResiduals ?? {};
+  const resolvedBurnMedians = quotaBurnMedians ?? ledgerView?.quotaBurnMedians ?? {};
   const allowPartner = enabledPools
     ? (enabledPools instanceof Set ? enabledPools.has('agyPartner') : Array.isArray(enabledPools) ? enabledPools.includes('agyPartner') : Boolean(enabledPools.agyPartner))
     : process.env.ROUTELAB_AGY_PARTNER === '1';
@@ -626,12 +633,153 @@ function buildRoutingSnapshot({
     workflowBudget: ledgerView?.workflow?.remaining
       ? { calls: ledgerView.workflow.remaining.calls ?? null, tokens: ledgerView.workflow.remaining.tokens ?? null }
       : { calls: null, tokens: null },
-    abilityResiduals: abilityResiduals ? JSON.parse(JSON.stringify(abilityResiduals)) : {},
-    quotaBurnMedians: quotaBurnMedians ? JSON.parse(JSON.stringify(quotaBurnMedians)) : {},
+    abilityResiduals: resolvedResiduals ? JSON.parse(JSON.stringify(resolvedResiduals)) : {},
+    quotaBurnMedians: resolvedBurnMedians ? JSON.parse(JSON.stringify(resolvedBurnMedians)) : {},
     pendingEvaluation: {
       models: allPendingModels,
       clis: Array.isArray(telemetry?.pendingEvaluation?.clis) ? [...telemetry.pendingEvaluation.clis] : []
     }
+  };
+}
+
+const crypto = require('node:crypto');
+const FACTUAL_FAMILY_FIELDS = Object.freeze([
+  'vendor', 'pool', 'adapterId', 'slugEncodedEffort', 'slot', 'status',
+  'supersededBy', 'releaseDate', 'contextWindow', 'contextWindowWarningAt',
+  'maxOutput', 'thinkingMode', 'efforts', 'defaultEffort', 'costPer1M',
+  'peakSchedule', 'quotaWeight', 'outputVerbosity', 'specialties',
+  'rawBenchmarks', 'evidenceConfidence', 'sources', 'belowBar'
+]);
+
+function buildFactRequests({ telemetry = null, registry = loadModelRegistry(), nowMs = Date.now() } = {}) {
+  const reg = registry || {
+    schemaVersion: 2,
+    verifiedAt: new Date(nowMs).toISOString().slice(0, 10),
+    staleAfterDays: 14,
+    retired: [],
+    nonAtomicPatterns: ['orchestrator'],
+    families: {}
+  };
+  const staleAfterDays = Number.isFinite(reg.staleAfterDays) ? reg.staleAfterDays : 14;
+  const verifiedMs = Date.parse(reg.verifiedAt);
+  const ageDays = Number.isFinite(verifiedMs) ? Math.floor((nowMs - verifiedMs) / 86400000) : null;
+  const registryStale = !Number.isFinite(verifiedMs) || (nowMs - verifiedMs) > staleAfterDays * 86400000;
+
+  const pendingModels = [];
+  const seenModel = new Set();
+  for (const pm of Array.isArray(telemetry?.pendingEvaluation?.models) ? telemetry.pendingEvaluation.models : []) {
+    if (!pm || typeof pm !== 'object' || isForbiddenKey(pm.familyId) || isForbiddenKey(pm.poolId)) continue;
+    const key = String(pm.poolId || '') + ':' + String(pm.familyId || pm.modelId || '');
+    if (seenModel.has(key)) continue;
+    seenModel.add(key);
+    pendingModels.push({
+      poolId: pm.poolId,
+      modelId: pm.modelId,
+      familyId: pm.familyId
+    });
+  }
+  const pendingClis = [];
+  const seenCli = new Set();
+  for (const pc of Array.isArray(telemetry?.pendingEvaluation?.clis) ? telemetry.pendingEvaluation.clis : []) {
+    if (!pc || typeof pc !== 'object' || typeof pc.name !== 'string' || isForbiddenKey(pc.name)) continue;
+    if (seenCli.has(pc.name)) continue;
+    seenCli.add(pc.name);
+    pendingClis.push({
+      name: pc.name,
+      source: pc.source || 'local',
+      disposition: 'pending_evaluation'
+    });
+  }
+
+  const requests = [];
+  if (registryStale) {
+    requests.push({
+      kind: 'leaderboard_refresh_request',
+      readOnly: true,
+      reason: 'registry_stale',
+      registryVerifiedAt: reg.verifiedAt,
+      staleAfterDays,
+      ageDays,
+      forbiddenFields: ['roleScores'],
+      humanApplyCommand: 'node cli.cjs --apply-fact-proposal <proposal.json> --confirm-diff <diffDigest>'
+    });
+  }
+  if (pendingModels.length > 0 || pendingClis.length > 0) {
+    requests.push({
+      kind: 'unknown_discovery_request',
+      readOnly: true,
+      pendingModels,
+      pendingClis,
+      requiredProtocolChecks: ['headless', 'disableToolsVerified', 'officialUsageReceipt'],
+      forbiddenFields: ['roleScores'],
+      humanApplyCommand: 'node cli.cjs --apply-fact-proposal <proposal.json> --confirm-diff <diffDigest>'
+    });
+  }
+  return {
+    registryVerifiedAt: reg.verifiedAt,
+    staleAfterDays,
+    registryStale,
+    requests
+  };
+}
+
+function planFactProposalApply(proposal, currentRegistry = loadModelRegistry()) {
+  const baseReg = currentRegistry || {
+    schemaVersion: 2,
+    verifiedAt: '1970-01-01',
+    staleAfterDays: 14,
+    retired: [],
+    nonAtomicPatterns: ['orchestrator'],
+    families: {}
+  };
+  const res = validateFactProposal(proposal, baseReg);
+  if (!res.ok || !res.protocolOk) {
+    return {
+      ok: false,
+      errors: res.errors.length ? res.errors : ['protocol_check_failed'],
+      protocolOk: Boolean(res.protocolOk),
+      diff: res.diff,
+      diffDigest: null,
+      nextRegistry: null
+    };
+  }
+  const nextRegistry = JSON.parse(JSON.stringify(baseReg));
+  const retiredSet = new Set(nextRegistry.retired || []);
+  const familyMap = new Map(Object.entries(nextRegistry.families || {}));
+  for (const m of proposal.models) {
+    const fid = m.familyId;
+    const prev = familyMap.get(fid);
+    const merged = prev ? JSON.parse(JSON.stringify(prev)) : {};
+    for (const field of FACTUAL_FAMILY_FIELDS) {
+      if (Object.hasOwn(m, field) && m[field] !== undefined) {
+        merged[field] = JSON.parse(JSON.stringify(m[field]));
+      }
+    }
+    if (!merged.vendor && typeof proposal.brand === 'string') merged.vendor = proposal.brand;
+    if (!merged.adapterId && typeof proposal.cli === 'string') merged.adapterId = proposal.cli;
+    if (!merged.pool && typeof proposal.cli === 'string') merged.pool = proposal.cli;
+    familyMap.set(fid, merged);
+    if (merged.status === 'retired') retiredSet.add(fid);
+  }
+  nextRegistry.families = Object.fromEntries(familyMap);
+  nextRegistry.retired = [...retiredSet];
+  if (Date.parse(proposal.verifiedAt) > Date.parse(nextRegistry.verifiedAt)) {
+    nextRegistry.verifiedAt = proposal.verifiedAt;
+  }
+  validateRegistry(nextRegistry);
+  const diffDigest = crypto.createHash('sha256').update(JSON.stringify({
+    baseVerifiedAt: baseReg.verifiedAt,
+    proposalVerifiedAt: proposal.verifiedAt,
+    diff: res.diff,
+    nextRegistry
+  })).digest('hex');
+  return {
+    ok: true,
+    errors: [],
+    protocolOk: true,
+    diff: res.diff,
+    diffDigest,
+    nextRegistry
   };
 }
 
@@ -646,6 +794,8 @@ module.exports = {
   loadModelRegistry,
   parseAgyModelId,
   validateFactProposal,
+  buildFactRequests,
+  planFactProposalApply,
   filterPoolModels,
   buildRoutingSnapshot
 };

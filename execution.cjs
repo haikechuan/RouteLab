@@ -112,7 +112,7 @@ function readings(t){
  const ledger=Object.fromEntries(A.all().filter(a=>a.quotaMode==='ledger'&&t[a.id]).map(a=>[a.id,{state:t[a.id].state,version:t[a.id].version??null}]));
  return {at:t.at,codex:window('codex'),agy:window('agy'),...(partnerWins.length?{agyPartner:partnerWins}:{}),dsCents:t.ds?.state==='ok'?t.ds.cents:null,...(Object.keys(ledger).length?{ledger}:{})};
 }
-function recommendRouteV2(s,pool,row,telemetry,{escalate=0,previousRoute=null,mode=s.mode,nowMs=Date.now(),taskMeta={}}={}){
+function recommendRouteV2(s,pool,row,telemetry,{escalate=0,previousRoute=null,mode=s.mode,nowMs=Date.now(),taskMeta={},ledgerView=null,failureSummary=null}={}){
  const fallback=()=>R.recommend(s,row,{automatic:true,escalate});
  const p=s?.pools?.[pool];
  if(!p||!telemetry)return fallback();
@@ -127,7 +127,7 @@ function recommendRouteV2(s,pool,row,telemetry,{escalate=0,previousRoute=null,mo
  const agent=p.adapterId||(pool==='agyPartner'?'agy':pool);
  const enabledPools=new Set([pool]);
  const snap=MF.buildRoutingSnapshot({
-  telemetry,registry:reg,nowMs,enabledPools
+  telemetry,ledgerView,registry:reg,nowMs,enabledPools
  });
  const poolSnap=snap.pools?.[pool];
  if(!poolSnap||!Array.isArray(poolSnap.activeFamilies)||!poolSnap.activeFamilies.length){
@@ -139,21 +139,44 @@ function recommendRouteV2(s,pool,row,telemetry,{escalate=0,previousRoute=null,mo
   poolSnap.activeFamilies=poolSnap.activeFamilies.filter(f=>f.rawIds.some(id=>allowedModels.has(id)));
   if(!poolSnap.activeFamilies.length)return fallback();
  }
- const minPassProbOverride=(escalate>0&&Number.isFinite(previousRoute?.v2?.passProb))
-  ?Math.min(0.96,previousRoute.v2.passProb+0.08):undefined;
- const res=R.solveWaveV2([{
-  text:taskMeta.text??row.text??'',
+ const taskObj={
+  text:taskMeta.riskText??taskMeta.text??row.text??'',
   role:taskMeta.role??row.role??'coding',
-  level:escalate>0&&row.level==='easy'?'normal':(escalate>1?'hard':row.level),
+  level:row.level,
   highRisk:Boolean(taskMeta.highRisk),
   blocking:Boolean(taskMeta.blocking),
   attachments:taskMeta.attachments,
   contextTokens:taskMeta.contextTokens,
-  preferredPool:pool,
-  previousRoute:previousRoute?{model:previousRoute.model,effort:previousRoute.effort}:null,
-  minPassProbOverride
- }],snap,{mode});
- const pick=res.assignments?.[0];
+  preferredPool:pool
+ };
+ let pick=null;
+ let cascadeMeta={};
+ if(escalate>0&&previousRoute?.v2&&typeof R.escalateCandidateV2==='function'){
+  const prevStep=Number.isInteger(previousRoute.v2.cascadeStep)?previousRoute.v2.cascadeStep:Math.max(0,escalate-1);
+  const esc=R.escalateCandidateV2(taskObj,{
+   ...previousRoute.v2,
+   modelId:previousRoute.model,
+   effort:previousRoute.effort,
+   cascadeStep:prevStep,
+   failure:failureSummary??{failureType:'invalid_output',failedModel:previousRoute.model,failedEffort:previousRoute.effort}
+  },snap,{mode});
+  if(!esc.ok){
+   return {
+    pool,tier,executor:agent,model:previousRoute.model,effort:previousRoute.effort,
+    notes:['级联升级已止步: '+esc.reason],
+    v2:{...previousRoute.v2,cascadeBlocked:esc.reason,compactError:esc.compactError}
+   };
+  }
+  pick=esc.assignment;
+  cascadeMeta={cascadeStep:esc.cascadeStep,passProbJump:esc.passProbJump,compactError:esc.compactError};
+ }else{
+  const res=R.solveWaveV2([{
+   ...taskObj,
+   level:escalate>0&&row.level==='easy'?'normal':(escalate>1?'hard':row.level),
+   previousRoute:previousRoute?{model:previousRoute.model,effort:previousRoute.effort}:null
+  }],snap,{mode});
+  pick=res.assignments?.[0];
+ }
  if(!pick||!R.slug(pick.modelId))return fallback();
  let effort=pick.effort;
  if(agent==='agy'){
@@ -170,7 +193,7 @@ function recommendRouteV2(s,pool,row,telemetry,{escalate=0,previousRoute=null,mo
  if(poolSnap.pendingEvaluation?.length)notes.push('发现未收录新模型待评估（pending_evaluation）');
  return {
   pool,tier,executor:agent,model:pick.modelId,effort,notes,
-  v2:{familyId:pick.familyId,slot:pick.slot,passProb:pick.passProb,ecp:pick.ecp,shadowLambda:pick.shadowLambda,risk:pick.risk}
+  v2:{familyId:pick.familyId,slot:pick.slot,passProb:pick.passProb,ecp:pick.ecp,shadowLambda:pick.shadowLambda,risk:pick.risk,...cascadeMeta}
  };
 }
 function files(parts){
@@ -506,7 +529,7 @@ function makePreparer(ledger,p,profile){
 // compute a quote only. They never create a ledger grant or cross the adapter.
 function waveOptions({profile,ledger,limits,telemetry,branches,shared}){
  const prepare=makePreparer(ledger,limits,profile);
- return branches.map(({text,role,level,format,materials,highRisk=false,blocking=false},index)=>{
+ return branches.map(({text,role,level,format,materials,highRisk=false,blocking=false,riskText},index)=>{
   const {s}=B.resources({profile,telemetry,strict:true});
   const roleIndex=(s.roleIds||R.defaultRoles).indexOf(role);
   if(roleIndex<0)return [];
@@ -536,7 +559,7 @@ function waveOptions({profile,ledger,limits,telemetry,branches,shared}){
     }
     const row=result.rows[0];
     if(row.id!==pool)break;
-    const route=recommendRouteV2(isolated,pool,row,telemetry,{mode:s.mode,taskMeta:{text,role,highRisk,blocking}});
+    const route=recommendRouteV2(isolated,pool,row,telemetry,{mode:s.mode,ledgerView:prep.shared,taskMeta:{text,riskText:riskText??text,role,highRisk,blocking}});
     if(!R.slug(route.model))break;
     const q=result.quotes[0][pool],p=s.pools[pool];
     const task=prep.requests[0];
@@ -751,11 +774,14 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
    const row=result.rows[k],i=original[k],id=row.id,part=parts[i];
    if(part.privacy==='local_only')return stop('privacy_stop');
    const previous=attempts[i],escalate=previous?.attempt||0;
-   const route=recommendRouteV2(s,id,row,t,{escalate,previousRoute:previous,mode:s.mode,taskMeta:{text:part.text,role:part.role,highRisk:Boolean(part.highRisk),blocking:Boolean(part.blocking)}});
+   const route=recommendRouteV2(s,id,row,t,{escalate,previousRoute:previous,mode:s.mode,ledgerView:shared,
+    failureSummary:previous?.v2?.compactError?.summaryText??null,
+    taskMeta:{text:part.text,riskText:part.riskText??part.text,role:part.role,highRisk:Boolean(part.highRisk),blocking:Boolean(part.blocking)}});
    // A rescan may remove the model that made escalation possible.
    if(previous?.pool===id&&sameSettings(previous,route)){avoid.add(id);continue}
    if(!R.slug(route.model))return stop('unsupported');
    const task=requests[k],target=task.target;
+   if(previous?.v2?.compactError?.summaryText)task.failureSummary=previous.v2.compactError.summaryText;
    const ident=A.identityOf(id,shared.poolGroups);
    const rec={task:i+1,target,...route,adapterId:ident.adapterId,poolId:id,budgetGroupId:shared.poolGroups?.[id]??ident.budgetGroupId,
     estimatedTokens:row.estimateBand?.expected??row.n,...(row.estimateBand?{estimateBand:row.estimateBand}:{}),
@@ -816,19 +842,44 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
    job.stage='scan';
    t=await measure(rec,'scanMs',refresh);rec.after=readings(t);
    rec.resetBoundaries=boundaries(rec.before,rec.after);
+   if(rec.usageStatus==='confirmed'&&rec.usage?.total>0&&rec.resetBoundaries.length===0&&
+      shared.inFlight.length===0&&typeof ledger.recordQuotaSample==='function'){
+    const beforeWins=rec.before?.[id],afterWins=rec.after?.[id];
+    if(Array.isArray(beforeWins)&&Array.isArray(afterWins)){
+     const deltaFor=mins=>{
+      const bw=beforeWins.find(w=>w.minutes===mins);
+      const aw=afterWins.find(w=>w.minutes===mins);
+      return bw&&aw&&Number.isFinite(bw.remaining)&&Number.isFinite(aw.remaining)
+       ?Math.round((bw.remaining-aw.remaining)*10000)/10000:null;
+     };
+     const delta5h=deltaFor(300),delta7d=deltaFor(10080);
+     if((delta5h!==null||delta7d!==null)&&(delta5h===null||delta5h>=0)&&(delta7d===null||delta7d>=0)&&
+        (rec.usage.total>=500||(delta5h??0)>0||(delta7d??0)>0)){
+      try{
+       ledger.recordQuotaSample({
+        id:key,pool:id,familyId:rec.v2?.familyId,model:rec.model,
+        tokens:rec.usage.total,delta5h,delta7d,isolatedCalls:1,crossedReset:false
+       });
+      }catch{}
+     }
+    }
+   }
    if(signal.aborted){rec.state='cancelled';return stop('cancelled')}
    if(id==='ds'&&rec.usage)ctx.cost+=Math.max(rec.estimatedCents,rec.after.dsCents===null?0:rec.before.dsCents-rec.after.dsCents);
    const entries=response.error?null:outputs(task,response.content);
    if(!entries){
     rec.state=response.error||'invalid_output';
-    if(rec.attempt>=2||!['invalid_output','provider_limit','quota_exhausted','missing','launch'].includes(rec.state))return stop(rec.state==='quota_exhausted'?'exhausted':rec.state);
+    const maxAttempts=rec.v2?3:2;
+    if(rec.attempt>=maxAttempts||!['invalid_output','provider_limit','quota_exhausted','missing','launch'].includes(rec.state))return stop(rec.state==='quota_exhausted'?'exhausted':rec.state);
     if(rec.state==='invalid_output'&&rec.usageStatus!=='confirmed')return stop('missing_usage');
     if(job.receipts.length>=p.maxCalls||job.shared.global.remaining.calls===0){
      rec.retryBlockedBy='call_limit';return stop(rec.state==='quota_exhausted'?'exhausted':rec.state);
     }
     attempts[i]=rec;
     if(rec.state==='invalid_output'){
-     const upgraded=recommendRouteV2(s,id,row,t,{escalate:rec.attempt,previousRoute:rec,mode:s.mode,taskMeta:{text:part.text,role:part.role,highRisk:Boolean(part.highRisk),blocking:Boolean(part.blocking)}});
+     const upgraded=recommendRouteV2(s,id,row,t,{escalate:rec.attempt,previousRoute:rec,mode:s.mode,ledgerView:shared,
+      failureSummary:{failureType:rec.state,failedModel:rec.model,failedEffort:rec.effort},
+      taskMeta:{text:part.text,riskText:part.riskText??part.text,role:part.role,highRisk:Boolean(part.highRisk),blocking:Boolean(part.blocking)}});
      if(!R.slug(upgraded.model)||sameSettings(rec,upgraded))avoid.add(id);
     }else avoid.add(id);
     continue;

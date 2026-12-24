@@ -4,6 +4,7 @@ const readline=require('node:readline');
 const {randomUUID}=require('node:crypto');
 const R=require('./router.js');
 const B=require('./bridge.cjs');
+const MF=require('./model-filter.cjs');
 const {version}=require('./package.json');
 const versions=['2025-11-25','2025-06-18','2025-03-26','2024-11-05'];
 const object=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false});
@@ -78,6 +79,15 @@ function session(opts={}){
  }]:[...tools];
  if(opts.runner)advertised.push(...actions);
  if(opts.workflow)advertised.push(workflowTool());
+ if(opts.factProposals){
+  advertised.push({
+   name:'routelab_propose_facts',
+   description:'只读校验模型事实提案并生成 Diff 与摘要，不写磁盘、不接受主观 roleScores。需人工通过 CLI --apply-fact-proposal --confirm-diff <diffDigest> 原子落盘并生成回滚快照。'+noFallback,
+   inputSchema:{type:'object',properties:{proposal:{type:'object'}},required:['proposal'],additionalProperties:false},
+   annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false},
+   _meta:{'alma/outputSafetyMode':'exact'}
+  });
+ }
  let initialized=false;
  function call(name,args,telemetry){
   if(name==='routelab_workflow')return opts.workflow(args,(x,secretOnly)=>secretOnly?restricted[0].test(x):unsafe(x)).then(typed);
@@ -95,10 +105,32 @@ function session(opts={}){
    return typed(opts.runner.status(id));
   }
   const current={...opts,telemetry};
+  if(name==='routelab_propose_facts'){
+   if(!fields(args,['proposal'])||!record(args.proposal))throw Error('只接受 proposal 对象。');
+   const planned=MF.planFactProposalApply(args.proposal);
+   return typed({
+    ok:planned.ok,
+    errors:planned.errors,
+    protocolOk:planned.protocolOk,
+    diff:planned.diff,
+    diffDigest:planned.diffDigest,
+    humanConfirmationRequired:true,
+    readOnly:true,
+    applyCommand:planned.diffDigest?'node cli.cjs --apply-fact-proposal <proposal.json> --confirm-diff '+planned.diffDigest:null
+   });
+  }
   if(name==='routelab_status'){
    if(!fields(args??{},['refresh'])||(args?.refresh!==undefined&&typeof args.refresh!=='boolean'))throw Error('只能设置 refresh 布尔值。');
    const {s}=B.resources(current);
-   return typed({...telemetry,notes:s.resourceNotes,shared:opts.runner?opts.runner.budget(telemetry):E.budgetOf(telemetry)});
+   let factInfo={registryVerifiedAt:null,staleAfterDays:14,registryStale:false,requests:[]};
+   try{factInfo=MF.buildFactRequests({telemetry})}catch{}
+   return typed({
+    ...telemetry,
+    notes:s.resourceNotes,
+    shared:opts.runner?opts.runner.budget(telemetry):E.budgetOf(telemetry),
+    registry:{verifiedAt:factInfo.registryVerifiedAt,staleAfterDays:factInfo.staleAfterDays,stale:factInfo.registryStale},
+    factRequests:factInfo.requests
+   });
   }
   const loaded=B.resources(current),labels=R.roleNames(loaded.s);
   const roleIds=loaded.s.roleIds||R.defaultRoles;
@@ -198,10 +230,11 @@ function main(args){
   if(!dir||process.env.ROUTELAB_IN_WORKER)throw Error('须在宿主指定独立输出根目录。');
   options.live=true;options.strict=true;
  }
- while(['--board','--alma','--live','--verified-only'].includes(args[0])){
+ while(['--board','--alma','--live','--verified-only','--fact-proposals'].includes(args[0])){
    const key=args.shift();
    if(key==='--board')options.preview=require('./preview.cjs');
    else if(key==='--alma'){options.includeAlma=true;options.live=true}
+   else if(key==='--fact-proposals')options.factProposals=true;
    else if(key==='--live')options.live=true;
    else {options.live=true;options.strict=true}
  }

@@ -7,6 +7,8 @@
 // - wave reverse-priority reservation
 // - integration: codex modelCatalog, agy orchestrator stripping, readings() agyPartner, kernel role-based ability
 const assert = require('node:assert/strict');
+const { createHash, randomUUID } = require('node:crypto');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -15,7 +17,10 @@ const R = require('../router.js');
 const T = require('../telemetry.cjs');
 const E = require('../execution.cjs');
 const MF = require('../model-filter.cjs');
-const { openLedger } = require('../ledger.cjs');
+const { session } = require('../mcp.cjs');
+const { openLedger, DRIFT_COOLDOWN_MS } = require('../ledger.cjs');
+const { createWave, transition } = require('../workflow.cjs');
+const { openWorkflowStore } = require('../workflow-store.cjs');
 const { createRoutingKernel, loadModelRegistry } = require('../routing-kernel.cjs');
 
 const OFF_PEAK_MS = Date.UTC(2026, 11, 25, 12, 0, 0); // Fri 2026-12-25 12:00 UTC (DeepSeek off-peak)
@@ -389,15 +394,348 @@ function testIntegrationTelemetryWaveAndKernel(base) {
   assert.equal(adv.selection.model, 'gemini-4-carbon-high');
 }
 
-const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'rl-p2-v2-'));
-try {
-  testRegistryAndFactProposal();
-  testFourGateFilter();
-  testRiskGuardAndShadowPrice();
-  testScenariosAndDynamicFlip();
-  testWaveReversePriorityReservation();
-  testIntegrationTelemetryWaveAndKernel(base);
-  console.log('v0.9.2 · Routing Kernel v2.0（事实注册表、四重准入筛选、ECP×影子价格、波次逆序预留与端到端接线）全部通过。');
-} finally {
-  fs.rmSync(base, { recursive: true, force: true, maxRetries: 3 });
+async function testBugFix1A_PlanReviewRiskTemplate(base) {
+  const prevPartner = process.env.ROUTELAB_AGY_PARTNER;
+  process.env.ROUTELAB_AGY_PARTNER = '1';
+  try {
+    const tel = fullTelemetry({}, Date.now());
+    // Isolate agy + agyPartner as the two available pools for the paired plan_review wave
+    tel.codex = { state: 'missing', models: [], windows: [] };
+    tel.dsh = { state: 'missing', models: [], quotaMode: 'ledger', capabilities: {} };
+    const ledger = openLedger({ dir: path.join(base, 'ledger-1a'), env: {}, limits: { calls: 12, tokens: 400000, apiCents: 0 } });
+    const reqHash = value => createHash('sha256').update(value).digest('hex');
+
+    const runPreview = async (request, highRisk = false) => {
+      const wfId = randomUUID();
+      const store = openWorkflowStore({ base: path.join(base, 'wf-' + wfId.slice(0, 8)), workflowId: wfId });
+      const requestSaved = store.save(request).sha256;
+      store.append(0, { type: 'create', workflowId: wfId, workflowLimits: { calls: 10, tokens: 300000 }, requestHash: requestSaved, level: 'normal', privacy: 'any', highRisk, zeroDependencies: true });
+      const s1 = store.append(1, { type: 'begin', planId: randomUUID(), phase: 'proposals', inputHash: reqHash('p1') });
+      const a1 = store.save('proposal one');
+      const a2 = store.save('proposal two');
+      const s2 = store.append(s1.revision, { type: 'finish', planId: s1.plans.at(-1), artifacts: [{ slot: 1, pool: 'agy', ...a1 }, { slot: 2, pool: 'agyPartner', ...a2 }] });
+      store.material(s2.revision, 'draft', { plan: 'Simple helper module design', repository: 'No external deps', packages: [] });
+      const wave = createWave({ store, ledger, scan: async () => tel, work: async () => ({}), limits: E.policy({ maxCalls: 8, stopAfterTokens: 300000 }) });
+      return wave.preview(request, { format: 'js' });
+    };
+
+    // Ordinary request in plan_review: quality.instruction("鉴权/密钥/红队...") MUST NOT inflate risk to hard!
+    const normalPlan = await runPreview('编写一个数组去重纯函数并返回测试样例', false);
+    assert(normalPlan.assignments && normalPlan.assignments.length === 2, 'Expected 2 plan_review assignments');
+    const agyAssign = normalPlan.assignments.find(a => a.pool === 'agy');
+    const partnerAssign = normalPlan.assignments.find(a => a.pool === 'agyPartner');
+    assert(agyAssign && agyAssign.model.startsWith('gemini-helium-'), 'Ordinary plan_review should pick helium, got ' + agyAssign?.model);
+    assert(partnerAssign && partnerAssign.model.startsWith('claude-sonnet-5-5-'), 'Ordinary plan_review should pick sonnet, got ' + partnerAssign?.model);
+
+    // Real high-risk request mentioning 鉴权 MUST still escalate to frontier models
+    const riskyPlan = await runPreview('重构用户鉴权与支付回调逻辑', true);
+    const agyRisky = riskyPlan.assignments.find(a => a.pool === 'agy');
+    const partnerRisky = riskyPlan.assignments.find(a => a.pool === 'agyPartner');
+    assert(agyRisky && agyRisky.model.startsWith('gemini-4-carbon-'), 'High-risk plan_review should pick carbon, got ' + agyRisky?.model);
+    assert(partnerRisky && partnerRisky.model.startsWith('claude-opus-5-5-'), 'High-risk plan_review should pick opus, got ' + partnerRisky?.model);
+  } finally {
+    if (prevPartner === undefined) delete process.env.ROUTELAB_AGY_PARTNER; else process.env.ROUTELAB_AGY_PARTNER = prevPartner;
+  }
 }
+
+function testBugFix1B_DeepSeekHarnessAlias(base) {
+  const agentRoot = path.join(base, 'fake-agents');
+  fs.mkdirSync(path.join(agentRoot, 'deepseek-harness'), { recursive: true });
+  fs.mkdirSync(path.join(agentRoot, 'ego-lite'), { recursive: true });
+  const res = T.detectPendingEvaluation({ codex: { models: [] }, agy: { models: [] }, dsh: { models: [] }, agentRoot, scanAgentRoot: true });
+  assert(!res.clis.some(c => c.name === 'deepseek-harness'), 'deepseek-harness must be treated as known dsh alias');
+  assert(res.clis.some(c => c.name === 'ego-lite' && c.disposition === 'pending_evaluation'), 'ego-lite must remain pending_evaluation');
+}
+
+function testAntiSimpsonsResidualAndHashChain(base) {
+  const dir = path.join(base, 'ledger-simpson');
+  let now = OFF_PEAK_MS;
+  const ledger = openLedger({ dir, env: {}, limits: { calls: 50, tokens: 500000, apiCents: 0 }, clock: () => now });
+
+  // Write legacy v1-v7 reserve/submit/confirmed sequence first
+  const legacyId = randomUUID() + ':1:1';
+  assert.equal(ledger.reserve({ id: legacyId, pool: 'agy', tokens: 10000, estimate: 8000, model: 'gemini-4-carbon-high', role: 'review', difficulty: 'high', reasoningEffort: 'high' }), 'reserved');
+  ledger.submit(legacyId, { id: 'agy' });
+  assert.equal(ledger.settleCall(legacyId, { state: 'confirmed', tokens: 9500, inputTokens: 6000, outputTokens: 3500, usageSource: 'official_receipt' }).ok, true);
+
+  // Reject implicit or missing signalSource
+  assert.throws(() => ledger.recordQualityFeedback({
+    id: randomUUID() + ':1:1', familyId: 'gemini-helium', roleGroup: 'arch_review', passed: true, priorPassProb: 0.9, signalSource: 'exit_zero'
+  }), err => err.code === 'INVALID_QUALITY_SIGNAL');
+  assert.throws(() => ledger.recordQualityFeedback({
+    id: randomUUID() + ':1:1', familyId: 'gemini-helium', roleGroup: 'arch_review', passed: true, priorPassProb: 0.9
+  }), err => err.code === 'INVALID_QUALITY_SIGNAL');
+
+  // Simpson's paradox setup:
+  // gemini-4-carbon takes 10 HARD arch_review tasks (prior 0.84), passes 8/10 (80% raw)
+  // gemini-helium takes 10 EASY arch_review tasks (prior 0.95), passes 9/10 (90% raw)
+  for (let i = 0; i < 10; i++) {
+    now += 1000;
+    ledger.recordQualityFeedback({
+      id: randomUUID() + ':1:1', pool: 'agy', model: 'gemini-4-carbon-high', role: 'review',
+      difficulty: 'high', effort: 'high', passed: i < 8, priorPassProb: 0.84, signalSource: 'p2_review'
+    });
+    now += 1000;
+    ledger.recordQualityFeedback({
+      id: randomUUID() + ':1:1', pool: 'agy', model: 'gemini-helium-low', role: 'review',
+      difficulty: 'low', effort: 'low', passed: i < 9, priorPassProb: 0.95, signalSource: 'p3_acceptance'
+    });
+  }
+
+  // Reopen ledger from disk to verify persistence and v1-v7 + v8 hash-chain replay
+  const reopened = openLedger({ dir, env: {}, limits: { calls: 50, tokens: 500000, apiCents: 0 }, clock: () => now });
+  const v = reopened.view();
+  const carbDetail = v.abilityResidualDetails['gemini-4-carbon|arch_review'];
+  const helDetail = v.abilityResidualDetails['gemini-helium|arch_review'];
+  assert.equal(carbDetail.samples, 10);
+  assert.equal(helDetail.samples, 10);
+  assert.equal(carbDetail.weight, 0.4); // min(0.40, 10 / 16)
+  assert.equal(helDetail.weight, 0.4);
+  assert(carbDetail.meanResidual > helDetail.meanResidual, 'Hard-task carbon residual should beat easy-task helium residual despite lower raw rate');
+
+  const reg = MF.loadModelRegistry();
+  const carbProb = R.priorPassRate(reg.families['gemini-4-carbon'], 'hard', 'high', { role: 'review' }, null, v.abilityResiduals['gemini-4-carbon|arch_review']);
+  const helProb = R.priorPassRate(reg.families['gemini-helium'], 'hard', 'high', { role: 'review' }, null, v.abilityResiduals['gemini-helium|arch_review']);
+  assert(carbProb > helProb, `Expected carbon (${carbProb}) > helium (${helProb}) on hard arch_review`);
+
+  // Verify kernel forwarding into ledger
+  const kernel = createRoutingKernel({ ledger: reopened });
+  const kCall = randomUUID() + ':1:1';
+  kernel.recordQualityFeedback(kCall, { passed: true, role: 'general', roleGroup: 'docs_light', model: 'deepseek-flash', pool: 'dsh', priorPassProb: 0.85, signalSource: 'explicit_quality' });
+  assert.equal(reopened.view().abilityResidualDetails['deepseek-flash|docs_light'].samples, 1);
+
+  // Tamper check on an appended v8 event file must throw corruption error
+  const files = fs.readdirSync(dir).filter(f => /^\d{9}\.json$/.test(f)).sort();
+  const lastFile = path.join(dir, files.at(-1));
+  const orig = fs.readFileSync(lastFile, 'utf8');
+  fs.writeFileSync(lastFile, orig.replace('"passed":true', '"passed":false'));
+  assert.throws(() => openLedger({ dir, env: {}, clock: () => now }).view());
+  fs.writeFileSync(lastFile, orig);
+}
+
+function testQuotaBurnMedianNoiseResistance(base) {
+  const dir = path.join(base, 'ledger-burn');
+  let now = OFF_PEAK_MS;
+  const ledger = openLedger({ dir, env: {}, clock: () => now });
+
+  // Non-isolated, crossedReset, and negative-delta samples MUST be ignored
+  assert.equal(ledger.recordQuotaSample({ id: randomUUID() + ':1:1', pool: 'agy', model: 'gemini-helium-low', tokens: 10000, delta5h: 9.9, isolatedCalls: 2, crossedReset: false }).recorded, false);
+  assert.equal(ledger.recordQuotaSample({ id: randomUUID() + ':1:1', pool: 'agy', model: 'gemini-helium-low', tokens: 10000, delta5h: 9.9, isolatedCalls: 1, crossedReset: true }).recorded, false);
+  assert.equal(ledger.recordQuotaSample({ id: randomUUID() + ':1:1', pool: 'agy', model: 'gemini-helium-low', tokens: 10000, delta5h: -2.0, isolatedCalls: 1, crossedReset: false }).recorded, false);
+
+  // 7 isolated samples: 5 normal (~1.0%/10k) + 2 extreme 5x external interference spikes (5.0%/10k)
+  const deltas = [1.0, 5.0, 0.9, 1.0, 5.0, 1.1, 1.0];
+  for (const d5 of deltas) {
+    now += 1000;
+    const res = ledger.recordQuotaSample({
+      id: randomUUID() + ':1:1', pool: 'agy', model: 'gemini-helium-low',
+      tokens: 10000, delta5h: d5, delta7d: d5 * 0.25, isolatedCalls: 1, crossedReset: false
+    });
+    assert.equal(res.recorded, true);
+  }
+  const reopened = openLedger({ dir, env: {}, clock: () => now });
+  const med = reopened.view().quotaBurnMedians['agy|gemini-helium'];
+  assert.equal(med.samples, 7);
+  // Sorted: [0.9, 1.0, 1.0, 1.0, 1.1, 5.0, 5.0] -> trimmed: [1.0, 1.0, 1.0, 1.1, 5.0] -> median = 1.0
+  assert.equal(med.pct5hPer10k, 1.0);
+  assert.equal(med.pct7dPer10k, 0.25);
+}
+
+function testDriftBreakerAndAutoRecovery(base) {
+  const dir = path.join(base, 'ledger-drift');
+  let now = OFF_PEAK_MS;
+  const ledger = openLedger({ dir, env: {}, clock: () => now });
+
+  // 8 consecutive p3_acceptance failures for gemini-helium -> recent 8 mean residual = -0.85 < -0.18
+  for (let i = 0; i < 8; i++) {
+    now += 1000;
+    ledger.recordQualityFeedback({
+      id: randomUUID() + ':1:1', pool: 'agy', model: 'gemini-helium-low', role: 'coding',
+      difficulty: 'medium', effort: 'low', passed: false, priorPassProb: 0.85, signalSource: 'p3_acceptance'
+    });
+  }
+  const vDegraded = ledger.view();
+  assert(vDegraded.degradedFamilies.includes('gemini-helium'), 'gemini-helium must be marked degraded');
+  assert.equal(vDegraded.driftBreaker['gemini-helium'].degraded, true);
+
+  const reg = MF.loadModelRegistry();
+  const tel = fullTelemetry({}, now);
+  const snapDeg = MF.buildRoutingSnapshot({ telemetry: tel, ledgerView: vDegraded, registry: reg, nowMs: now, enabledPools: ['agy'] });
+  const promoted = snapDeg.pools.agy.activeFamilies.find(f => f.familyId === 'gemini-4-hydrogen');
+  assert(promoted && promoted.activatedFromStandby === true, 'gemini-4-hydrogen must auto-promote from standby');
+  const pickDeg = R.solveWaveV2([{ text: '实现简单辅助函数', role: 'coding', level: 'easy', preferredPool: 'agy' }], snapDeg).assignments[0];
+  assert.equal(pickDeg.familyId, 'gemini-4-hydrogen', 'Degraded helium must yield to promoted hydrogen');
+
+  // Advance clock beyond 24h cooldown -> auto-recovery
+  now += DRIFT_COOLDOWN_MS + 1000;
+  const vRecovered = ledger.view();
+  assert(!vRecovered.degradedFamilies.includes('gemini-helium'), 'gemini-helium must recover after 24h cooldown');
+  const snapRec = MF.buildRoutingSnapshot({ telemetry: fullTelemetry({}, now), ledgerView: vRecovered, registry: reg, nowMs: now, enabledPools: ['agy'] });
+  assert(snapRec.pools.agy.standbyFamilies.some(f => f.familyId === 'gemini-4-hydrogen' && f.disposition === 'standby_dominated'));
+}
+
+function testMonotonicCascadeEscalation() {
+  const reg = MF.loadModelRegistry();
+  const snap = MF.buildRoutingSnapshot({ telemetry: fullTelemetry(), registry: reg, nowMs: OFF_PEAK_MS, enabledPools: ['agy', 'agyPartner', 'codex'] });
+  const task = { text: '修复复杂解析器边界缺陷', role: 'coding', level: 'hard' };
+  const start = R.solveWaveV2([{ ...task, preferredPool: 'agy' }], snap).assignments[0];
+  const lowBase = { ...start, familyId: 'gemini-helium', modelId: 'gemini-helium-low', effort: 'low', passProb: 0.55, cascadeStep: 0 };
+
+  const bigBody = 'x'.repeat(2000);
+  const esc1 = R.escalateCandidateV2({ ...task, preferredPool: 'agy' }, {
+    ...lowBase,
+    failure: { failureType: 'quality_rejected', error: 'schema mismatch ' + bigBody, failedModel: 'gemini-helium-low', failedEffort: 'low', defects: ['missing field a', 'invalid range b'] }
+  }, snap);
+  assert.equal(esc1.ok, true);
+  assert(esc1.assignment.passProb >= lowBase.passProb + 0.08);
+  assert.equal(esc1.cascadeStep, 1);
+  assert(esc1.compactError.chars <= 480);
+  assert(!esc1.compactError.summaryText.includes(bigBody));
+
+  // Second monotonic jump (step 2)
+  const esc2 = R.escalateCandidateV2({ ...task, preferredPool: 'agy' }, { ...esc1.assignment, passProb: 0.72 }, snap);
+  assert.equal(esc2.ok, true);
+  assert(esc2.assignment.passProb >= 0.80);
+  assert.equal(esc2.cascadeStep, 2);
+
+  // Third escalation MUST stop at max_cascade_reached
+  const esc3 = R.escalateCandidateV2({ ...task, preferredPool: 'agy' }, esc2.assignment, snap);
+  assert.equal(esc3.ok, false);
+  assert.equal(esc3.reason, 'max_cascade_reached');
+
+  // High-risk task forbids cascade
+  const forbidden = R.escalateCandidateV2({ text: '鉴权密钥轮换', role: 'backend', level: 'hard', highRisk: true }, lowBase, snap);
+  assert.equal(forbidden.ok, false);
+  assert.equal(forbidden.reason, 'cascade_forbidden');
+
+  // No candidate satisfies >= +0.08 jump -> honest stop
+  const noJump = R.escalateCandidateV2({ ...task, preferredPool: 'agy' }, { ...lowBase, passProb: 0.96 }, snap);
+  assert.equal(noJump.ok, false);
+  assert.equal(noJump.reason, 'no_monotonic_jump_candidate');
+}
+
+function testFactProposalProtocolAndRollback(base) {
+  const regPath = path.join(base, 'model-registry.json');
+  const snapDir = path.join(base, 'registry-snaps');
+  const cliPath = path.resolve(__dirname, '../cli.cjs');
+  const origRaw = fs.readFileSync(path.resolve(__dirname, '../model-registry.json'), 'utf8');
+  const origSha = createHash('sha256').update(origRaw).digest('hex');
+  fs.writeFileSync(regPath, origRaw, 'utf8');
+
+  // 1) Stale registry + pending evaluation emits both read-only requests
+  const staleReg = JSON.parse(origRaw);
+  staleReg.verifiedAt = '2026-12-01';
+  const fr = MF.buildFactRequests({
+    registry: staleReg,
+    nowMs: OFF_PEAK_MS,
+    telemetry: {
+      pendingEvaluation: {
+        models: [{ poolId: 'agy', modelId: 'gemini-5-nova-high', familyId: 'gemini-5-nova' }],
+        clis: [{ name: 'ego-lite', source: 'D:\\TooL\\agent', disposition: 'pending_evaluation' }]
+      }
+    }
+  });
+  assert.equal(fr.registryStale, true);
+  assert(fr.requests.some(r => r.kind === 'leaderboard_refresh_request' && r.readOnly === true && r.forbiddenFields.includes('roleScores')));
+  assert(fr.requests.some(r => r.kind === 'unknown_discovery_request' && r.readOnly === true && r.pendingModels.length === 1 && r.pendingClis.length === 1));
+
+  // 2) MCP status exposes factRequests without increasing default tool count; opt-in --fact-proposals exposes read-only validator
+  const tel = fullTelemetry({}, OFF_PEAK_MS);
+  tel.pendingEvaluation = { models: [{ poolId: 'dsh', modelId: 'deepseek-v5', familyId: 'deepseek-v5' }], clis: [] };
+  const mcpDefault = session({ live: true, telemetry: tel });
+  mcpDefault({ id: 0, jsonrpc: '2.0', method: 'initialize', params: { protocolVersion: '2025-11-25' } });
+  assert.equal(mcpDefault({ id: 1, jsonrpc: '2.0', method: 'tools/list' }).result.tools.length, 3);
+  const stRes = mcpDefault({ id: 2, jsonrpc: '2.0', method: 'tools/call', params: { name: 'routelab_status', arguments: {} } }).result.structuredContent;
+  assert(Array.isArray(stRes.factRequests) && stRes.factRequests.some(r => r.kind === 'unknown_discovery_request'));
+
+  const proposal = {
+    brand: 'deepseek',
+    cli: 'dsh',
+    verifiedAt: '2026-12-26',
+    protocolCheck: { headless: true, disableToolsVerified: true, officialUsageReceipt: true },
+    models: [{
+      familyId: 'deepseek-v5',
+      vendor: 'deepseek',
+      pool: 'dsh',
+      adapterId: 'dsh',
+      slot: 'frontier',
+      status: 'active',
+      thinkingMode: 'switchable',
+      efforts: ['off', 'low', 'high'],
+      defaultEffort: 'high',
+      costPer1M: { input: 0.5, output: 1.5, cacheRead: 0.02 },
+      quotaWeight: 0.9,
+      sources: ['https://api-docs.deepseek.com/']
+    }]
+  };
+
+  const mcpProp = session({ live: true, factProposals: true, telemetry: tel });
+  mcpProp({ id: 0, jsonrpc: '2.0', method: 'initialize', params: { protocolVersion: '2025-11-25' } });
+  const dry = mcpProp({ id: 1, jsonrpc: '2.0', method: 'tools/call', params: { name: 'routelab_propose_facts', arguments: { proposal } } }).result.structuredContent;
+  assert.equal(dry.ok, true);
+  assert.equal(dry.readOnly, true);
+  assert.equal(dry.humanConfirmationRequired, true);
+  assert(/^[a-f0-9]{64}$/.test(dry.diffDigest));
+
+  // Reject roleScores in MCP dry-run
+  const badProp = JSON.parse(JSON.stringify(proposal));
+  badProp.models[0].roleScores = [99, 99, 99, 99, 99, 99, 99];
+  const badDry = mcpProp({ id: 2, jsonrpc: '2.0', method: 'tools/call', params: { name: 'routelab_propose_facts', arguments: { proposal: badProp } } }).result.structuredContent;
+  assert.equal(badDry.ok, false);
+  assert.equal(badDry.diffDigest, null);
+
+  // 3) CLI human-confirmed apply & rollback snapshot
+  const propFile = path.join(base, 'proposal.json');
+  fs.writeFileSync(propFile, JSON.stringify(proposal), 'utf8');
+
+  // Without --confirm-diff -> confirmationRequired, disk unchanged
+  const previewRun = spawnSync(process.execPath, [cliPath, '--apply-fact-proposal', propFile, '--registry', regPath, '--snapshot-dir', snapDir], { encoding: 'utf8', windowsHide: true });
+  assert.equal(previewRun.status, 0, previewRun.stderr);
+  const previewJson = JSON.parse(previewRun.stdout);
+  assert.equal(previewJson.applied, false);
+  assert.equal(previewJson.confirmationRequired, true);
+  assert.equal(createHash('sha256').update(fs.readFileSync(regPath, 'utf8')).digest('hex'), origSha);
+
+  // With wrong --confirm-diff -> rejected non-zero, disk unchanged
+  const wrongRun = spawnSync(process.execPath, [cliPath, '--apply-fact-proposal', propFile, '--confirm-diff', '0'.repeat(64), '--registry', regPath, '--snapshot-dir', snapDir], { encoding: 'utf8', windowsHide: true });
+  assert.notEqual(wrongRun.status, 0);
+  assert.equal(createHash('sha256').update(fs.readFileSync(regPath, 'utf8')).digest('hex'), origSha);
+
+  // With exact --confirm-diff -> applied atomically with snapshot
+  const applyRun = spawnSync(process.execPath, [cliPath, '--apply-fact-proposal', propFile, '--confirm-diff', previewJson.diffDigest, '--registry', regPath, '--snapshot-dir', snapDir], { encoding: 'utf8', windowsHide: true });
+  assert.equal(applyRun.status, 0, applyRun.stderr);
+  const applyJson = JSON.parse(applyRun.stdout);
+  assert.equal(applyJson.applied, true);
+  assert(applyJson.snapshotFile);
+  assert(Object.hasOwn(MF.loadModelRegistry(regPath).families, 'deepseek-v5'));
+
+  // Rollback restores original registry byte-for-byte
+  const rbRun = spawnSync(process.execPath, [cliPath, '--rollback-registry', '--registry', regPath, '--snapshot-dir', snapDir], { encoding: 'utf8', windowsHide: true });
+  assert.equal(rbRun.status, 0, rbRun.stderr);
+  assert.equal(JSON.parse(rbRun.stdout).rolledBack, true);
+  assert.equal(createHash('sha256').update(fs.readFileSync(regPath, 'utf8')).digest('hex'), origSha);
+  assert(!Object.hasOwn(MF.loadModelRegistry(regPath).families, 'deepseek-v5'));
+}
+
+async function main() {
+  const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'rl-p2-v2-'));
+  try {
+    testRegistryAndFactProposal();
+    testFourGateFilter();
+    testRiskGuardAndShadowPrice();
+    testScenariosAndDynamicFlip();
+    testWaveReversePriorityReservation();
+    testIntegrationTelemetryWaveAndKernel(base);
+    await testBugFix1A_PlanReviewRiskTemplate(base);
+    testBugFix1B_DeepSeekHarnessAlias(base);
+    testAntiSimpsonsResidualAndHashChain(base);
+    testQuotaBurnMedianNoiseResistance(base);
+    testDriftBreakerAndAutoRecovery(base);
+    testMonotonicCascadeEscalation();
+    testFactProposalProtocolAndRollback(base);
+    console.log('v0.9.2 · Routing Kernel v2.0 Phase 1+2（缺陷修复、事实注册表、四重准入筛选、ECP×影子价格、抗噪账本、衰退熔断、单调级联升级、只读事实提案与快照回滚）全部通过。');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+main().catch(err => { console.error(err); process.exitCode = 1; });
