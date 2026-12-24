@@ -68,7 +68,7 @@ function parseAgyModelCatalog(rawOut){
  }
  return {models,modelCatalog};
 }
-function detectPendingEvaluation({codex,agy,dsh}={}){
+function detectPendingEvaluation({codex,agy,dsh,agentRoot='D:\\TooL\\agent',scanAgentRoot=(process.platform==='win32'&&!process.env.ROUTELAB_IN_PROBE)}={}){
  let reg=null;
  try{reg=MF.loadModelRegistry()}catch{}
  const retiredSet=new Set(reg?.retired||[]);
@@ -89,11 +89,10 @@ function detectPendingEvaluation({codex,agy,dsh}={}){
   }
  }
  const pendingClis=[];
- if(process.platform==='win32'&&!process.env.ROUTELAB_IN_PROBE){
+ if(scanAgentRoot){
   try{
-   const agentRoot='D:\\TooL\\agent';
    const knownTokens=new Set(A.all().flatMap(a=>[a.id,a.cli,a.name]).filter(Boolean).map(x=>x.toLowerCase()));
-   for(const extra of ['alma','autoloop','agent-browser','git','minimax-code','mcode','claude','gemini','node','npm','pnpm','uv','python']){
+   for(const extra of ['alma','autoloop','agent-browser','deepseek-harness','git','minimax-code','mcode','claude','gemini','node','npm','pnpm','uv','python']){
     knownTokens.add(extra);
    }
    if(fs.existsSync(agentRoot)){
@@ -620,4 +619,4 @@ function apply(s,t,{strict=false,profile}={}){
  s.telemetry=t;s.verified=verified;s.resourceNotes=notes;s.preset='custom';
  return {s,source:'本机采集 · 仅作规划，消耗与费用为预测'};
 }
-module.exports={inventory,executable,readCodex,readAgy,readDsh,readLedgerCli,resetAt,agyCapabilities,deepseek,parseAgy,parseAgyJson,codexResult,balance,apply,scan,collector,labels};
+module.exports={inventory,executable,readCodex,readAgy,readDsh,readLedgerCli,resetAt,agyCapabilities,deepseek,parseAgy,parseAgyJson,codexResult,balance,apply,scan,collector,detectPendingEvaluation,labels};

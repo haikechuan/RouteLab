@@ -9,7 +9,12 @@ const help='RouteLab '+version+'\n'+
   '  node cli.cjs [--stdin] [--live | --verified-only] [--profile 文件]\n'+
   '  node cli.cjs --scan | --desktop  [--profile 文件] [--verified-only]\n'+
   '  node cli.cjs --config | --codex | --dsh  [--board] [--demo | --live | --verified-only] [--profile 文件]\n'+
-  '  node cli.cjs --config | --codex | --dsh  --gateway  （连接本机实验台）\n  node cli.cjs --config --execute 已有输出目录 [--profile 文件]\n  node cli.cjs --help | --version\n'+
+  '  node cli.cjs --config | --codex | --dsh  --gateway  （连接本机实验台）\n'+
+  '  node cli.cjs --config --execute 已有输出目录 [--profile 文件]\n'+
+  '  node cli.cjs --fact-requests [--registry 文件]\n'+
+  '  node cli.cjs --apply-fact-proposal 提案.json [--confirm-diff 摘要] [--registry 文件] [--snapshot-dir 目录]\n'+
+  '  node cli.cjs --rollback-registry [--snapshot 快照名] [--registry 文件] [--snapshot-dir 目录]\n'+
+  '  node cli.cjs --help | --version\n'+
   '--alma 额外读取本机 Alma 模型与月度用量，默认不访问宿主接口。\n'+
   '默认采集本机资源。单独指定 --profile 时只读取快照。--scan 和 --desktop 总会采集。\n'+
   '--demo 使用模拟资源，不能与 --profile 合用。接入配置只打印，不写入宿主。';
@@ -21,7 +26,9 @@ function options(args){
   parsed=parseArgs({args,strict:true,allowPositionals:false,tokens:true,options:{
    help:{...flag,short:'h'},version:{...flag,short:'v'},demo:flag,live:flag,'verified-only':flag,
    profile:{type:'string'},stdin:flag,scan:flag,desktop:flag,config:flag,codex:flag,dsh:flag,
-   board:flag,alma:flag,gateway:flag,execute:{type:'string'},autoloop:{type:'string'}
+   board:flag,alma:flag,gateway:flag,execute:{type:'string'},autoloop:{type:'string'},
+   'fact-requests':flag,'apply-fact-proposal':{type:'string'},'confirm-diff':{type:'string'},
+   'rollback-registry':flag,snapshot:{type:'string'},registry:{type:'string'},'snapshot-dir':{type:'string'}
   }});
  }catch{
   // Parser diagnostics may contain an accidentally supplied task or credential.
@@ -34,14 +41,26 @@ function options(args){
   if(names.length!==1)throw Error('帮助、版本与宿主模式必须单独使用。');
   return v;
  }
- const modes=['config','codex','dsh','scan','desktop','stdin'].filter(name=>v[name]);
+ const modes=['config','codex','dsh','scan','desktop','stdin','fact-requests','apply-fact-proposal','rollback-registry'].filter(name=>v[name]!==undefined&&v[name]!==false);
  if(modes.length>1)throw Error('请只选一个输出或输入模式。');
  if([v.demo,v.live,v['verified-only']].filter(Boolean).length>1)throw Error('资源来源选项互斥。');
  if(v.profile!==undefined){
   if(!v.profile.trim()||/[\x00-\x1f\x7f]/.test(v.profile))throw Error('请提供有效的配置路径。');
   v.profile=path.resolve(v.profile);
  }
- if(v.demo&&(v.profile||v.scan||v.desktop||v.alma))throw Error('模拟模式与本机采集、配置文件互斥。');
+ if(v['apply-fact-proposal']!==undefined){
+  if(!v['apply-fact-proposal'].trim()||/[\x00-\x1f\x7f]/.test(v['apply-fact-proposal']))throw Error('请提供有效的提案文件路径。');
+  v['apply-fact-proposal']=path.resolve(v['apply-fact-proposal']);
+ }
+ if(v.registry!==undefined){
+  if(!v.registry.trim()||/[\x00-\x1f\x7f]/.test(v.registry))throw Error('请提供有效的注册表路径。');
+  v.registry=path.resolve(v.registry);
+ }
+ if(v['snapshot-dir']!==undefined){
+  if(!v['snapshot-dir'].trim()||/[\x00-\x1f\x7f]/.test(v['snapshot-dir']))throw Error('请提供有效的快照目录。');
+  v['snapshot-dir']=path.resolve(v['snapshot-dir']);
+ }
+ if(v.demo&&(v.profile||v.scan||v.desktop||v.alma||v['fact-requests']||v['apply-fact-proposal']||v['rollback-registry']))throw Error('模拟模式与本机采集、配置文件互斥。');
  if(v.gateway&&(!(v.config||v.codex||v.dsh)||names.length!==2))throw Error('--gateway 仅与一种宿主配置输出选项搭配。');
  if(v.execute!==undefined){
   if(!(v.config||v.codex||v.dsh)||v.demo||!v.execute.trim())throw Error('--execute 仅用于打印本机执行配置。');
@@ -134,6 +153,32 @@ async function main(args){
  const v=options(args);
  if(v.help)return help;
  if(v.version)return version;
+ if(v['fact-requests']){
+  const MF=require('./model-filter.cjs');
+  const reg=v.registry?MF.loadModelRegistry(v.registry):MF.loadModelRegistry();
+  const telemetry=v.registry?null:await require('./telemetry.cjs').scan(undefined,{includeAlma:false});
+  return JSON.stringify(MF.buildFactRequests({telemetry,registry:reg}),null,2);
+ }
+ if(v['apply-fact-proposal']){
+  const ops=require('./registry-ops.cjs');
+  const proposal=JSON.parse(fs.readFileSync(v['apply-fact-proposal'],'utf8'));
+  const res=ops.applyFactProposal({
+   proposal,
+   ...(v.registry?{registryPath:v.registry}:{}),
+   ...(v['snapshot-dir']?{snapshotDir:v['snapshot-dir']}:{}),
+   confirmDiff:v['confirm-diff']||null
+  });
+  return JSON.stringify(res,null,2);
+ }
+ if(v['rollback-registry']){
+  const ops=require('./registry-ops.cjs');
+  const res=ops.rollbackModelRegistry({
+   ...(v.registry?{registryPath:v.registry}:{}),
+   ...(v['snapshot-dir']?{snapshotDir:v['snapshot-dir']}:{}),
+   ...(v.snapshot?{snapshotFile:v.snapshot}:{})
+  });
+  return JSON.stringify(res,null,2);
+ }
  if(v.config||v.codex||v.dsh)return config(v);
  return plan(v);
 }

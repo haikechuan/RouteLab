@@ -187,7 +187,7 @@ function inputs(s,store,request,format){
   acceptance:['在新的独立上下文中检查本轮候选产物，标出依赖变化与缺失的测试证据。']
  };
  const branches=prompts[phase].map((prompt,i)=>({
-  text:prompt+(review?'\n'+quality.instruction(s,i+1):'')+'\n'+request,role:review?'review':code?'coding':'architecture',
+  text:prompt+(review?'\n'+quality.instruction(s,i+1):'')+'\n'+request,riskText:request,role:review?'review':code?'coding':'architecture',
   level:review&&minimum===90?'hard':level,format:code?format:'md',materials,
   highRisk:Boolean(s.highRisk),blocking:phase==='acceptance'||phase==='implementation'
  }));
