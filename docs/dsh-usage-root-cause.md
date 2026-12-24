@@ -4,8 +4,8 @@
 
 During controlled live trials (`v0.9.0` and `v0.9.1`), headless `dsh --profile headless --patch worker.patch.yml --json -` invocations intermittently settled as `missing_usage` / `unknown_frozen` despite exiting with `exitCode === 0` and returning complete response text:
 
-- `v0.9.0` (`D:\App-Data\RouteLab-v09-trial\`): **6 / 14** calls (`43%`) hit `missing_usage`, concentrated on repeated warm-prompt runs.
-- `v0.9.1` (`D:\App-Data\RouteLab-v091-trial\`): **2 / 4** `dsh` calls (`50%`, Run 2 and Run 3) exited with `exitCode === 0`, `outputPresent: true`, and `decoderDiagnostic.reason === 'missing_step_usage'`.
+- `v0.9.0` (local v0.9.0 trial archive): **6 / 14** calls (`43%`) hit `missing_usage`, concentrated on repeated warm-prompt runs.
+- `v0.9.1` (local v0.9.1 trial archive): **2 / 4** `dsh` calls (`50%`, Run 2 and Run 3) exited with `exitCode === 0`, `outputPresent: true`, and `decoderDiagnostic.reason === 'missing_step_usage'`.
 
 ## 2. Source-Verified Root Causes
 

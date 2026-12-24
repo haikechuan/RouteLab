@@ -1,6 +1,6 @@
 # 版本记录与回档
 
-## v0.9.1 开发中
+## v0.9.1
 
 - 抽取编排器无关的 L1 三钩子路由内核（`routing-kernel.cjs`：`advise` / `reserve & settle` / `recordQualityFeedback`），与 L2 参考编排器完全解耦，旧导出函数保留薄兼容门面，维持零外部依赖。补充 L1 标准契约文档（`docs/routing-kernel-contract.md`）与零依赖可运行 L3 参考示例（`examples/l3-orchestrator-example.cjs`）。
 - 加固共享账务与安全隔离：建立三层资源身份（`adapterId`/`poolId`/`budgetGroupId`）、可空双维共享预算组与 `unknown_frozen` 组内同步熔断；引入 `usageSource` 四级分级净化学习样本；强制 `callId` 幂等、安全整数校验与 `Map` 防原型键污染；物理隔离 `hostToken` 与 `operatorApprovalToken`（跨权返回 `403`），区分 `live_human_gated` / `replay_benchmark` 双运行模式，提供独立人工审批 CLI（`approve.cjs`）及候选产物隔离落盘。
@@ -8,7 +8,7 @@
 - 修复审校门禁、诊断与双适配器暖缓存回执解析：切割 P2 方案审校与 P3 实现验收边界并引入三级缺陷分类；收紧 `quality.cjs` 审校提示词以消除“不适用”占位红牌误杀，并在 `parseReview()` 支持单层 `{ content }` 包裹解包（兼容双轮输出结构而不影响既有产物接口）；针对 DeepSeek Harness 与 Antigravity 的暖缓存拆分口径，分别新增 `dshTokens()` 与 `agyTokens()` 双口径归一化（同时提取 `thinking_tokens` 为 `reasoning` 并禁用隐式 `llm-retry`），接线脱敏诊断包原子落盘（`docs/dsh-usage-root-cause.md`）。
 - 验证与已知限制：离线构建校验、既有 31 项回归、12 项新增专项测试、Go/No-Go 自动检查及 L3 参考示例全部通过。确定性离线回放基准（`bench/replay-compare.cjs`，`non_human_verified: true`）显示端到端完成率由 0% 提升至 100%、总消耗 Token 下降 17.7%、烂尾沉没 Token 归零、预估误差 MAPE 由 38.50% 降至 33.69%，黄金真实缺陷集拦截率保持 100%。受控人工审批联调已完成 P1 独立提案、P2 双核审校通过与方案拍板、P3 跨池独立验收打回、预算感知自动改派返工、行数约束收敛及同池全新上下文复核验证，暖缓存双口径修复上线后连续多轮实现零 `unknown_frozen`、零 `invalid_report`；待维护者确认合并与标签发布、可选 P4 终态样本及跨 CLI 周额度重置后补测。
 
-## v0.9.0 开发中
+## v0.9.0 协同工作流基础（并入 v0.9.1）
 
 - 协同工作流沿用跨进程账本和分池窗口。并发前联合预检，回执全部结算后再推进。未知用量停等核对。
 - 方案双审和候选验收分开。采用五项选型证据、结构化打回意见、两轮上限和独立确认。版本、证据或风险变化须重新核对。

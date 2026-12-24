@@ -75,9 +75,10 @@ async function testOutOfPhaseAndGoldenBlockers(base){
  }
  assert.equal(caught,GOLDEN_BLOCKERS.length);
 
- // 3) Also replay actual runD report JSON files if present locally (read-only).
- for(const name of ['p2-report-round1.json','p2-report-round2.json']){
-  const full=path.join('D:/App-Data/RouteLab-v09-trial/runD/logs',name);
+ // 3) Also replay external trial report JSON files when ROUTELAB_TRIAL_LOGS is provided (read-only).
+ const trialDir=process.env.ROUTELAB_TRIAL_LOGS||'';
+ for(const name of (trialDir?['p2-report-round1.json','p2-report-round2.json']:[])){
+  const full=path.join(trialDir,name);
   if(!fs.existsSync(full))continue;
   const raw=JSON.parse(JSON.parse(fs.readFileSync(full,'utf8')).content);
   const classified=(raw.findings||[]).map(f=>{

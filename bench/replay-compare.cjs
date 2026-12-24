@@ -8,7 +8,7 @@ const K=require('../routing-kernel.cjs');
 const Q=require('../quality.cjs');
 const key=()=>randomUUID()+':1:1';
 
-// Exact 6 confirmed receipts from D:/App-Data/RouteLab-v09-trial/runD/logs/transport-*-settled.json
+// Exact 6 confirmed receipts from the v0.9.0 runD empirical baseline (sanitized).
 const RUND_CALLS=Object.freeze([
  {phase:'proposals',slot:1,pool:'dsh',adapterId:'dsh',role:'proposal',effort:'low',baselineEst:18258,input:2562,output:18631,total:21193},
  {phase:'proposals',slot:2,pool:'dsh2',adapterId:'dsh',role:'proposal',effort:'low',baselineEst:18258,input:2560,output:38898,total:41458},
@@ -31,9 +31,9 @@ const EMBEDDED_GOLDEN_DEFECTS=Object.freeze([
 ]);
 
 function loadGoldenDefects(){
- const trialDir='D:/App-Data/RouteLab-v09-trial/runD/logs';
+ const trialDir=process.env.ROUTELAB_TRIAL_LOGS||'';
  const loaded=[];
- for(const name of ['p2-report-round1.json','p2-report-round2.json']){
+ if(trialDir)for(const name of ['p2-report-round1.json','p2-report-round2.json']){
   const full=path.join(trialDir,name);
   if(!fs.existsSync(full))continue;
   try{
