@@ -102,4 +102,6 @@ function workflowView(s,workflow,{busy,stopping,preview,result}){
   ...(result?{last:{state:result.state,planId:result.planId,receipts:result.receipts,tokens:result.tokens,
    unaccountedCalls:result.unaccountedCalls}}:{})};
 }
-module.exports={workflowView,discover,resources,validate,advise,checkRoles,previewWorkflow};
+function createKernel(opts){return require('./routing-kernel.cjs').createRoutingKernel(opts)}
+function adviseTask(kernel,taskProfile,budgetContext){return kernel.advise(taskProfile,budgetContext)}
+module.exports={workflowView,discover,resources,validate,advise,checkRoles,previewWorkflow,createKernel,adviseTask};
