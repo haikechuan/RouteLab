@@ -72,13 +72,21 @@ function advise({parts,question=''},opts,loaded=resources(opts)){
  };
 }
 // Internal, read-only preview. Scopes are supplied by the operator, never MCP arguments.
-function previewWorkflow(ledger,{workflowId,workflowLimits},nodes,resets){
+function previewWorkflow(ledger,{workflowId,workflowLimits},nodes,resets,opts){
  const shared=ledger.view({workflowId,workflowLimits,resets});
  const projection=require('./workflow.cjs').estimate(nodes,shared);
  const {workflow,global}=shared;
  const fits=({calls,expected})=>!workflow.unknown&&calls<=Math.min(workflow.remaining.calls,global.remaining.calls??Infinity)&&
   expected<=Math.min(workflow.remaining.tokens,global.remaining.tokens??Infinity);
- return {workflow,global,...projection,firstFits:fits(projection.first),fullFits:fits(projection.full),executed:false};
+ const out={workflow,global,...projection,firstFits:fits(projection.first),fullFits:fits(projection.full),executed:false};
+ if(opts?.budgetView){
+  const kernel=createKernel({ledger});
+  out.lookahead=kernel.advise(
+   opts.taskProfile??{role:'review',difficulty:'medium',criticality:'normal'},
+   {workflowId,workflowLimits,resets,budgetView:opts.budgetView}
+  );
+ }
+ return out;
 }
 // Host-facing data deliberately excludes the operator challenge and risk
 // grants. Only a local authenticated inspection can obtain those.
