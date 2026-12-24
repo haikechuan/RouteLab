@@ -326,26 +326,92 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
    return record;
   }
 
-  const cand=eligible[0];
+  const primary=eligible[0];
   const lock=roleLocks.get(lockKey(task.runId,task.role))??null;
   const bump=ceilingBumps.get(lockKey(task.runId,task.role))??1;
-  const targetEffort=lock
-   ?resolveSupportedEffort(lock.reasoningEffort,cand.availableEfforts)
-   :resolveSupportedEffort(defaultEffortFor(task.difficulty),cand.availableEfforts);
-  const est=estimateFor(task,cand,targetEffort);
-  const available=resolveAvailable(cand,budgetContext,shared);
-  const reworkCalls=available.calls===null?null:available.calls-1-reserve.calls;
-  const reworkTokens=available.tokens===null?null:available.tokens-est.tokens-reserve.tokens;
-  const callsOk=reworkCalls===null||reworkCalls>=0;
-  const tokensOk=reworkTokens===null||reworkTokens>=0;
-  const completionFeasible=callsOk&&tokensOk;
-  const bottleneck=completionFeasible?null:(!callsOk&&!tokensOk?'both':!callsOk?'calls':'tokens');
+  const requestedEffort=taskProfile.reasoningEffort&&REASONING_EFFORTS.includes(taskProfile.reasoningEffort)
+   ?taskProfile.reasoningEffort:defaultEffortFor(task.difficulty);
+
+  function evaluate(cand,effort){
+   const eff=resolveSupportedEffort(effort,cand.availableEfforts);
+   const est=estimateFor(task,cand,eff);
+   const available=resolveAvailable(cand,budgetContext,shared);
+   const reworkCalls=available.calls===null?null:available.calls-1-reserve.calls;
+   const reworkTokens=available.tokens===null?null:available.tokens-est.tokens-reserve.tokens;
+   const callsOk=reworkCalls===null||reworkCalls>=0;
+   const tokensOk=reworkTokens===null||reworkTokens>=0;
+   const completionFeasible=callsOk&&tokensOk;
+   const bottleneck=completionFeasible?null:(!callsOk&&!tokensOk?'both':!callsOk?'calls':'tokens');
+   return {cand,effort:eff,est,available,reworkCalls,reworkTokens,callsOk,tokensOk,completionFeasible,bottleneck};
+  }
+
+  const targetEffort=lock?lock.reasoningEffort:requestedEffort;
+  const primaryEval=evaluate(primary,targetEffort);
+  let chosen=primaryEval;
+  let decision='ALLOW';
+  let reason='feasible_within_budget';
+  let effortSource=lock?'quality_lock':'default_policy';
+  let lockedReason=lock?.reason??null;
+
+  if(!primaryEval.completionFeasible){
+   let recovered=null;
+   // 1) Token-only bottleneck on a non-blocking, unlocked task: try downgrading effort on same candidate.
+   if(primaryEval.callsOk&&!primaryEval.tokensOk&&task.criticality!=='blocking'&&!lock){
+    const order=['xhigh','high','medium','low','off'];
+    const curIdx=order.indexOf(primaryEval.effort);
+    for(const nextEff of order.slice(curIdx+1)){
+     if(!primary.availableEfforts.includes(nextEff))continue;
+     const ev=evaluate(primary,nextEff);
+     if(ev.completionFeasible){
+      recovered=ev;
+      decision='DEGRADE_OR_REROUTE';
+      reason='downgraded_effort_for_token_headroom';
+      effortSource='token_headroom_downgrade';
+      break;
+     }
+    }
+   }
+   // 2) Try rerouting to another non-frozen eligible candidate (independent budgetGroupId first).
+   if(!recovered&&eligible.length>1){
+    const alternates=eligible.slice(1).sort((a,b)=>{
+     const aIndep=a.budgetGroupId!==primary.budgetGroupId?1:0;
+     const bIndep=b.budgetGroupId!==primary.budgetGroupId?1:0;
+     return bIndep-aIndep||b.ability-a.ability;
+    });
+    for(const alt of alternates){
+     const ev=evaluate(alt,targetEffort);
+     if(ev.completionFeasible){
+      recovered=ev;
+      decision='DEGRADE_OR_REROUTE';
+      reason=alt.budgetGroupId!==primary.budgetGroupId?'rerouted_independent_budget_group':'rerouted_alternate_pool';
+      effortSource=lock?'quality_lock':'reroute_policy';
+      break;
+     }
+    }
+   }
+   if(recovered){
+    chosen=recovered;
+   }else{
+    decision='HOLD_AND_ESCALATE';
+    reason='insufficient_'+primaryEval.bottleneck+'_headroom';
+   }
+  }
+
+  const {cand,effort:chosenEffort,est,available,reworkCalls,reworkTokens,completionFeasible,bottleneck}=chosen;
   const maxOutputTokens=computeOutputCeiling({
-   role:task.role,difficulty:task.difficulty,reasoningEffort:targetEffort,
+   role:task.role,difficulty:task.difficulty,reasoningEffort:chosenEffort,
    estimatedOutputTokens:est.outputTokens,bumpFactor:bump
   });
-  const decision=completionFeasible?'ALLOW':'HOLD_AND_ESCALATE';
-  const reason=completionFeasible?'feasible_within_budget':('insufficient_'+bottleneck+'_headroom');
+  const budgetBreakdown={
+   viewMode:reserve.viewMode,
+   available,
+   currentStepEstimate:{calls:1,tokens:est.tokens,inputTokens:est.inputTokens,outputTokens:est.outputTokens},
+   mandatoryFutureReserve:{calls:reserve.calls,tokens:reserve.tokens},
+   reworkAllowance:{calls:reworkCalls,tokens:reworkTokens},
+   completionFeasible,
+   watermarkRatio:reserve.watermarkRatio,
+   bottleneck
+  };
   const record={
    decision,
    reason,
@@ -354,32 +420,27 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
     poolId:cand.poolId,
     budgetGroupId:cand.budgetGroupId,
     model:cand.model,
-    reasoningEffort:targetEffort,
+    reasoningEffort:chosenEffort,
     maxOutputTokens,
     paramDelivery:cand.paramDetails.mode,
     paramDetails:{reasoningEffort:cand.paramDetails.reasoningEffort,maxOutputTokens:cand.paramDetails.maxOutputTokens},
     outputContract:null,
     collaborationType:shared?.poolGroups?adapters.collaborationKind(eligible.map(x=>x.poolId),shared.poolGroups):'single_pool'
    },
-   budgetBreakdown:{
-    viewMode:reserve.viewMode,
-    available,
-    currentStepEstimate:{calls:1,tokens:est.tokens,inputTokens:est.inputTokens,outputTokens:est.outputTokens},
-    mandatoryFutureReserve:{calls:reserve.calls,tokens:reserve.tokens},
-    reworkAllowance:{calls:reworkCalls,tokens:reworkTokens},
-    completionFeasible,
-    watermarkRatio:reserve.watermarkRatio,
-    bottleneck
-   },
+   budgetBreakdown,
    stopOptions:completionFeasible?[]:[...ESCALATION_OPTIONS],
    routingPolicy:{
-    lockedReason:lock?.reason??null,
+    lockedReason,
     escalated:!!lock,
-    effortSource:lock?'quality_lock':'default_policy'
+    effortSource
    },
    meta:task.meta
   };
-  decisionTrace.push({at:clock(),role:task.role,poolId:cand.poolId,decision:record.decision,reason:record.reason});
+  decisionTrace.push({
+   at:clock(),role:task.role,poolId:cand.poolId,budgetGroupId:cand.budgetGroupId,
+   reasoningEffort:chosenEffort,decision:record.decision,reason:record.reason,
+   budgetBreakdown:structuredClone(budgetBreakdown)
+  });
   return record;
  }
 
