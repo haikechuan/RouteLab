@@ -760,13 +760,37 @@
   function reviewFloor(level,text,highRisk=false){
     return level==='hard'||highRisk||/鉴权|认证|权限|加密|密钥|支付|退款|资金|金额|敏感数据|并发|事务|迁移|authenticat|authoriz|credential|payment|refund|encrypt|concurren|migration/i.test(text)?90:80;
   }
-  function selectWave(options,{authors=[],review=false,acceptance=false,minimum=80,tokens,calls}){
+  function selectWave(options,{authors=[],review=false,acceptance=false,minimum=80,tokens,calls,budgetGroups=null,poolGroups=null}){
     if(![1,2].includes(options.length)||options.length>calls)return null;
     const viable=options.map(list=>list.filter(x=>x.fresh&&(!review||x.ability>=minimum)&&
       (!acceptance||!authors.includes(x.pool)||x.isolatedReview)));
+    const groupOf=x=>{
+      if(typeof x.budgetGroupId==='string'&&x.budgetGroupId)return x.budgetGroupId;
+      if(poolGroups instanceof Map&&poolGroups.has(x.pool))return poolGroups.get(x.pool);
+      if(poolGroups&&typeof poolGroups==='object'&&Object.hasOwn(poolGroups,x.pool))return poolGroups[x.pool];
+      return x.pool;
+    };
+    const groupEntry=gid=>budgetGroups instanceof Map?budgetGroups.get(gid):
+      (budgetGroups&&typeof budgetGroups==='object'&&Object.hasOwn(budgetGroups,gid)?budgetGroups[gid]:null);
     let best=null,rank;
     function consider(rows){
       if(new Set(rows.map(x=>x.pool)).size!==rows.length||rows.reduce((n,x)=>n+x.expectedTokens,0)>tokens)return;
+      if(budgetGroups){
+        const groupUse=new Map();
+        for(const x of rows){
+          const gid=groupOf(x);
+          const cur=groupUse.get(gid)||{calls:0,tokens:0};
+          cur.calls++;cur.tokens+=x.expectedTokens;
+          groupUse.set(gid,cur);
+        }
+        for(const [gid,use] of groupUse){
+          const bg=groupEntry(gid);
+          if(!bg)continue;
+          if(bg.frozen)return;
+          if(bg.remaining?.calls!=null&&use.calls>bg.remaining.calls)return;
+          if(bg.remaining?.tokens!=null&&use.tokens>bg.remaining.tokens)return;
+        }
+      }
       const sum=fn=>rows.reduce((n,x)=>n+fn(x),0);
       const score=[acceptance?-sum(x=>+authors.includes(x.pool)):0,
         -sum(x=>+x.risks.some(r=>r.kind==='near_redline'||r.kind==='low_wallet_balance'||r.kind==='borderline_budget')),

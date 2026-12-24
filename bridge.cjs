@@ -96,8 +96,9 @@ function workflowView(s,workflow,{busy,stopping,preview,result}){
  return {workflowId:s.workflowId,revision:s.revision,phase:s.phase,state,next,version:s.version,
   round:require('./workflow.cjs').roundOf(s),workflow,level:s.level,privacy:s.privacy,zeroDependencies:s.zeroDependencies,
   artifacts:s.artifacts.map(({phase,round,slot,pool,sha256})=>({phase,round,slot,pool,sha256})),reviews:s.reviews,
-  ...(preview?{preview:{state:preview.state,reason:preview.reason,planId:preview.planId,assignments:preview.assignments,
-   prompts:preview.decisions?.map(d=>d.prompt),timeoutSeconds:preview.timeoutSeconds}}:{}),
+  ...(preview?{preview:{state:preview.state,reason:preview.reason,planId:preview.planId,
+   ...(preview.collaborationType?{collaborationType:preview.collaborationType}:{}),
+   assignments:preview.assignments,prompts:preview.decisions?.map(d=>d.prompt),timeoutSeconds:preview.timeoutSeconds}}:{}),
   ...(result?{last:{state:result.state,planId:result.planId,receipts:result.receipts,tokens:result.tokens,
    unaccountedCalls:result.unaccountedCalls}}:{})};
 }

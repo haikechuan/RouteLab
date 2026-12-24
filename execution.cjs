@@ -338,13 +338,17 @@ function makePreparer(ledger,p,profile){
    const r=s.pools[id],wasEnabled=r.enabled,adapter=A.get(id);
    r.models=(r.models||[]).filter(x=>R.slug(x)&&(!t?.[id]?.models?.length?false:t[id].models.includes(x)));
    if(!t||!adapter||avoid.has(id)||!r.models.length)r.enabled=false;
-   const blocked=shared.blocked.includes(id),busy=id!=='ds'&&shared.inFlight.includes(id);
-   if(blocked||busy)r.enabled=false;
+   const gid=shared.poolGroups?.[id]??(adapter?A.identityOf(id).budgetGroupId:null);
+   const bg=gid?shared.budgetGroups?.[gid]:null;
+   const groupBlocked=!!(bg?.frozen||(gid&&shared.blockedGroups?.includes(gid)));
+   const groupExhausted=!!bg?.exhausted;
+   const blocked=shared.blocked.includes(id)||groupBlocked,busy=id!=='ds'&&shared.inFlight.includes(id);
+   if(blocked||busy||groupExhausted)r.enabled=false;
    if(id==='codex'&&t?.codex?.windows?.some(w=>w.minutes===300&&w.remaining<=0))r.enabled=false;
    if(id==='agy'&&(!t?.agy?.capabilities?.model||!t.agy.capabilities.structured||!r.models.every(R.gemini)))r.enabled=false;
    const pWin=shared.pools?.[id];
-   poolCalls[id]=Math.min(pWin?.remaining.calls??0,planRemCalls);
-   poolTokens[id]=Math.min(pWin?.remaining.tokens??0,planRemTokens);
+   poolCalls[id]=Math.min(pWin?.remaining.calls??0,bg?.remaining.calls??Infinity,planRemCalls);
+   poolTokens[id]=Math.min(pWin?.remaining.tokens??0,bg?.remaining.tokens??Infinity,planRemTokens);
    if(adapter?.quotaMode==='ledger'){
     if(t?.[id]?.state!=='ok'||t?.[id]?.capabilities?.structured===false)r.enabled=false;
     const cap=pWin?.limits.tokens??A.quotaCap(id,shared.limits);
@@ -373,7 +377,7 @@ function makePreparer(ledger,p,profile){
        price.miss<=0||price.output<=0)r.enabled=false;
    }
    if(wasEnabled&&!r.enabled&&s.resourceNotes&&!(r.walletVerified&&r.walletCents<=0))
-    s.resourceNotes[id]=(s.resourceNotes[id]||'')+(blocked?' · 上次用量待核对':busy?' · 其他任务正在使用此订阅':' · 本次不可执行');
+    s.resourceNotes[id]=(s.resourceNotes[id]||'')+(groupBlocked?' · 共享预算组已冻结':groupExhausted?' · 共享预算组已耗尽':blocked?' · 上次用量待核对':busy?' · 其他任务正在使用此订阅':' · 本次不可执行');
   }
   // Only the numeric hold enters a preview. Dependency content stays in memory.
   const original=parts.map((_,i)=>i).filter(i=>!done.has(i)&&(!scope||scope.task===i+1)),requests=[];
@@ -457,7 +461,8 @@ function waveOptions({profile,ledger,limits,telemetry,branches,shared}){
     const q=result.quotes[0][pool],p=s.pools[pool];
     const task=prep.requests[0];
     if(!W.fitsPrompt(task))break;
-    list.push({pool,route,task,level:row.level,estimate:row.n,band:row.estimateBand,
+    list.push({pool,adapterId:A.identityOf(pool,prep.shared.poolGroups).adapterId,budgetGroupId:prep.shared.poolGroups?.[pool]??A.identityOf(pool).budgetGroupId,
+     route,task,level:row.level,estimate:row.n,band:row.estimateBand,
      expectedTokens:row.estimateBand.expected,reservedTokens:row.reservedTokens,
      risks:pending,notices:out.notices,fresh:a.freshContext===true,isolatedReview:a.isolatedReview===true,
      localBudget:a.quotaMode==='ledger',ability:q.q,score:q.score,headroom:Math.min(p.left,p.week)});
@@ -483,6 +488,10 @@ async function invokeHeld(ledger,work,args,signal,rec){
 }
 async function executeBranch({ledger,work,limits,signal},candidate,rec){
  const {pool:id,task,route}=candidate;
+ const ident=A.identityOf(id);
+ rec.adapterId??=candidate.adapterId??ident.adapterId;
+ rec.poolId??=id;
+ rec.budgetGroupId??=candidate.budgetGroupId??ident.budgetGroupId;
  const args={id,model:route.model,effort:route.effort,task,timeoutSeconds:limits.timeoutSeconds};
  let response;
  try{
@@ -650,7 +659,9 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
    if(previous?.pool===id&&sameSettings(previous,route)){avoid.add(id);continue}
    if(!R.slug(route.model))return stop('unsupported');
    const task=requests[k],target=task.target;
-   const rec={task:i+1,target,...route,estimatedTokens:row.estimateBand?.expected??row.n,...(row.estimateBand?{estimateBand:row.estimateBand}:{}),
+   const ident=A.identityOf(id,shared.poolGroups);
+   const rec={task:i+1,target,...route,adapterId:ident.adapterId,poolId:id,budgetGroupId:shared.poolGroups?.[id]??ident.budgetGroupId,
+    estimatedTokens:row.estimateBand?.expected??row.n,...(row.estimateBand?{estimateBand:row.estimateBand}:{}),
     durationMs:null,scanMs:null,usage:null,usageStatus:'unknown',attempt:escalate+1,before:readings(t),state:'running'};
    const key=job.planId+':'+rec.task+':'+rec.attempt;
    const hold=id==='ds'?result.quotes[k].ds.hold:0;
