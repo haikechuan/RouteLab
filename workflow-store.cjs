@@ -7,8 +7,37 @@ const {validPlanId}=require('./approve.cjs');
 const {ensure}=require('./ledger.cjs');
 const {transition}=require('./workflow.cjs');
 const quality=require('./quality.cjs');
+const A=require('./adapters.cjs');
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const seq=i=>String(i).padStart(8,'0')+'.json';
+const SAFE_SEGMENT=/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/;
+const SAFE_EXT=/^(?:js|cjs|mjs|ts|json|html|css|txt|md|py|kt|xml)$/;
+function validSegment(value){
+ return typeof value==='string'&&SAFE_SEGMENT.test(value)&&!value.includes('..')&&!A.isForbiddenKey(value);
+}
+function validCandidateFilename(name){
+ if(typeof name!=='string'||!SAFE_SEGMENT.test(name)||name.includes('..')||A.isForbiddenKey(name))return false;
+ const dot=name.lastIndexOf('.');
+ return dot>0&&SAFE_EXT.test(name.slice(dot+1).toLowerCase());
+}
+function writeIsolatedCandidate({base,runId,stepId,filename,content}){
+ check(path.isAbsolute(base)&&validSegment(runId)&&validSegment(stepId)&&validCandidateFilename(filename));
+ check(typeof content==='string'&&content.length>0&&!content.includes('\0')&&Buffer.byteLength(content)<=1048576);
+ const root=ensure(base,true);
+ const targetDir=ensure(path.join(root,'candidates',runId,stepId),true);
+ const sha256=hash(content);
+ try{publish(targetDir,filename,content)}catch(e){
+  if(e.code!=='EEXIST')throw e;
+  const existing=read(path.join(targetDir,filename),1048576);
+  check(hash(existing)===sha256);
+ }
+ return {
+  runId,stepId,filename,
+  relativePath:path.posix.join('candidates',runId,stepId,filename),
+  path:path.join(targetDir,filename),
+  sha256,isolated:true,executed:false
+ };
+}
 function check(ok){
  if(!ok)throw Error('工作流索引、产物或版本异常，已停止。');
 }
@@ -130,6 +159,9 @@ function openWorkflowStore({base,workflowId}){
   check(s?.revision===revision&&s.state==='running');
   return append(revision,{type:'stop',planId:s.plans.at(-1),reason:'interrupted',artifacts:[]});
  }
- return Object.freeze({snapshot,append,save,content,byHash,material,grade,recover});
+ function saveCandidate({runId,stepId,filename,content}){
+  return writeIsolatedCandidate({base:root,runId,stepId,filename,content});
+ }
+ return Object.freeze({snapshot,append,save,saveCandidate,content,byHash,material,grade,recover});
 }
-module.exports={openWorkflowStore,hash};
+module.exports={openWorkflowStore,writeIsolatedCandidate,hash};
