@@ -2,6 +2,7 @@
 // One request per CLI invocation. Prompts travel over stdin, never via a shell.
 // The model returns text, not a path, command or billing instruction.
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const {createHash,randomUUID}=require('node:crypto');
 const {spawn}=require('node:child_process');
 const {inventory}=require('./telemetry.cjs');
 const A=require('./adapters.cjs');
@@ -78,6 +79,7 @@ async function command(id,model,message,signal,effort,submit){
   return await new Promise(resolve=>{
    const child=spawn(exe.file,[...exe.args,...args],{cwd,windowsHide:true,env:envForWorker(),stdio:['pipe','pipe','pipe'],shell:false});
    let size=0,out=[],err='',overflow=false,started=false,settled=false;
+   const startedAt=Date.now();
    const finish=result=>{
     if(settled)return;
     settled=true;
@@ -85,7 +87,13 @@ async function command(id,model,message,signal,effort,submit){
     resolve(result);
    };
    const abort=()=>{
-    finish({error:'interrupted'});
+    const data=out.length?Buffer.concat(out).toString('utf8'):'';
+    const timedOut=signal.reason?.name==='TimeoutError';
+    const diagnostic=buildFailureDiagnostic({
+     adapterId:id,exitCode:null,timedOut,durationMs:Math.max(0,Date.now()-startedAt),
+     error:timedOut?'timeout':'interrupted',stdout:data,stderr:err,usage:null,content:null
+    });
+    finish({error:'interrupted',diagnostic});
     child.kill();child.stdin.destroy();child.stdout.destroy();child.stderr.destroy();
    };
    child.stdin.on('error',()=>{});
@@ -100,8 +108,25 @@ async function command(id,model,message,signal,effort,submit){
     if(overflow)return finish({error:'overflow'});
     const data=Buffer.concat(out).toString('utf8');
     let result;try{result=decode(id,data)}catch{result={error:'protocol'}}
+    const durationMs=Math.max(0,Date.now()-startedAt);
+    const missingUsage=!result.usage;
+    const emptyOut=typeof result.content!=='string'||!result.content.trim();
     if(code||result.error){
-     return finish({error:classifyFailure(err,data,result.error),usage:result.usage});
+     const classified=classifyFailure(err,data,result.error);
+     const diagnostic=buildFailureDiagnostic({
+      adapterId:id,exitCode:code,timedOut:false,durationMs,
+      error:classified,stdout:data,stderr:err,usage:result.usage,content:result.content,
+      decoderDiagnostic:result.diagnostic??null
+     });
+     return finish({error:classified,usage:result.usage,diagnostic});
+    }
+    if(missingUsage||emptyOut){
+     const diagnostic=buildFailureDiagnostic({
+      adapterId:id,exitCode:code,timedOut:false,durationMs,
+      error:missingUsage?'missing_usage':'empty_output',stdout:data,stderr:err,
+      usage:result.usage,content:result.content,decoderDiagnostic:result.diagnostic??null
+     });
+     return finish({...result,diagnostic});
     }
     finish(result);
    });
@@ -228,4 +253,56 @@ function classifyOutputFailure({raw='',content=null,usage=null,maxOutputTokens=n
  if(!qualityPassed)return 'quality_rejected';
  return 'none';
 }
-module.exports={fitsPrompt,classifyFailure,applyOutputGovernance,classifyOutputFailure,work,tokens,normalizeUsage,decode,artifact,invocation,envForWorker};
+const SECRET_MASK_RE=/(?:sk-|gh[pousr]_|github_pat_|glpat-|xox[baprs]-)[a-z0-9_-]{6,}|\b(?:bearer\s+)[a-z0-9._~-]+|\b(?:api[_-]?key|access[_-]?token|token)\s*[:=]\s*["']?[a-z0-9._~-]{6,}/gi;
+const SAFE_DIAG_SEG=/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/;
+function redactSnippet(text,maxChars=300){
+ if(typeof text!=='string'||!text)return '';
+ const clean=text.replaceAll('\0','').replace(SECRET_MASK_RE,'[REDACTED]');
+ return clean.length>maxChars?clean.slice(0,maxChars):clean;
+}
+function buildFailureDiagnostic({runId=null,stepId=null,callId=null,adapterId=null,poolId=null,exitCode=null,timedOut=false,durationMs=0,error='worker_failed',stdout='',stderr='',usage=null,content=null,decoderDiagnostic=null}={}){
+ const rawOut=typeof stdout==='string'?stdout:'';
+ const head=redactSnippet(rawOut.slice(0,300),300);
+ const tail=redactSnippet(rawOut.length>300?rawOut.slice(-300):rawOut,300);
+ return {
+  runId,stepId,callId,adapterId,poolId,
+  at:new Date().toISOString(),
+  exitCode:Number.isInteger(exitCode)?exitCode:null,
+  timedOut:Boolean(timedOut),
+  durationMs:Number.isSafeInteger(durationMs)&&durationMs>=0?durationMs:0,
+  error:typeof error==='string'?error:'worker_failed',
+  usagePresent:Boolean(usage),
+  outputPresent:typeof content==='string'&&content.trim().length>0,
+  stderrSummary:redactSnippet(typeof stderr==='string'?stderr:'',1000),
+  stdoutHead:head,
+  stdoutTail:tail,
+  decoderDiagnostic:decoderDiagnostic??null,
+  ledgerState:'unknown_frozen'
+ };
+}
+function writeDiagnosticBundle({base,runId,stepId,diagnostic}){
+ const {ensure}=require('./ledger.cjs');
+ if(typeof base!=='string'||!path.isAbsolute(base))throw Error('诊断目录必须为绝对路径。');
+ if(typeof runId!=='string'||!SAFE_DIAG_SEG.test(runId)||runId.includes('..')||A.isForbiddenKey(runId))
+  throw Error('无效诊断 runId。');
+ if(typeof stepId!=='string'||!SAFE_DIAG_SEG.test(stepId)||stepId.includes('..')||A.isForbiddenKey(stepId))
+  throw Error('无效诊断 stepId。');
+ if(!diagnostic||typeof diagnostic!=='object'||Array.isArray(diagnostic))throw Error('无效诊断对象。');
+ const root=ensure(base,true);
+ const dir=ensure(path.join(root,'diagnostics',runId),true);
+ const file=stepId+'.json';
+ const body=JSON.stringify(diagnostic,null,2);
+ const sha256=createHash('sha256').update(body).digest('hex');
+ const tmp=path.join(dir,'.pending-'+randomUUID());
+ fs.writeFileSync(tmp,body,{mode:0o600,flag:'wx',flush:true});
+ try{
+  fs.linkSync(tmp,path.join(dir,file));
+ }catch(e){
+  if(e.code==='EEXIST')fs.writeFileSync(path.join(dir,file),body,{mode:0o600,flush:true});
+  else throw e;
+ }finally{
+  fs.unlinkSync(tmp);
+ }
+ return {runId,stepId,relativePath:path.posix.join('diagnostics',runId,file),path:path.join(dir,file),sha256};
+}
+module.exports={fitsPrompt,classifyFailure,applyOutputGovernance,classifyOutputFailure,redactSnippet,buildFailureDiagnostic,writeDiagnosticBundle,work,tokens,normalizeUsage,decode,artifact,invocation,envForWorker};

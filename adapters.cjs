@@ -41,11 +41,11 @@ function parseContent(x){
  if(typeof x==='string')try{x=JSON.parse(x.trim().replace(/^\x60{3}(?:json)?\s*/i,'').replace(/\s*\x60{3}$/,''))}catch{return null}
  return x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===1&&typeof x.content==='string'?x.content:null;
 }
-function finishDecode({content,usage,ok,tool,stream}){
- if(tool)return {error:'worker_tool',usage};
- if(!ok)return {error:'worker_failed',usage};
- if(!content?.trim()||content.includes('\0')||Buffer.byteLength(content)>65536)return {error:'invalid_output',usage};
- return {content,usage,...(stream?{stream}:{})};
+function finishDecode({content,usage,ok,tool,stream,diagnostic}){
+ if(tool)return {error:'worker_tool',usage,...(diagnostic?{diagnostic}:{})};
+ if(!ok)return {error:'worker_failed',usage,...(diagnostic?{diagnostic}:{})};
+ if(!content?.trim()||content.includes('\0')||Buffer.byteLength(content)>65536)return {error:'invalid_output',usage,...(diagnostic?{diagnostic}:{})};
+ return {content,usage,...(stream?{stream}:{}),...(diagnostic?{diagnostic}:{})};
 }
 
 // Sandboxed DeepSeek Harness headless patch:
@@ -214,17 +214,23 @@ register({
   };
  },
  decode(raw){
+  if(typeof raw!=='string'||!raw.trim()){
+   return {error:'empty_output',usage:null,diagnostic:{reason:'empty_stdout',steps:0,results:0}};
+  }
   const events=raw.split(/\r?\n/).filter(Boolean).map(l=>JSON.parse(l));
   const finals=events.filter(e=>e.type==='final');
-  if(finals.length!==1||events.at(-1)!==finals[0])return {error:'worker_failed',usage:null};
+  if(finals.length!==1||events.at(-1)!==finals[0])return {error:'worker_failed',usage:null,diagnostic:{reason:'invalid_final_frame',steps:0,results:finals.length}};
   const final=finals[0];
   const tool=events.some(e=>e.type==='tool_call'||e.type==='tool_result');
   const failed=events.some(e=>e.type==='error');
   const steps=events.filter(e=>e.type==='status'&&e.phase==='step_end');
+  const missingUsageSteps=steps.filter(s=>!tokens(s.usage)).length;
   const usage=sumUsages(steps.map(s=>tokens(s.usage)));
   const ok=!failed&&final.reason?.kind==='completed';
   const stream={steps:steps.length,results:finals.length};
-  return finishDecode({content:parseContent(final.text),usage,ok,tool,stream});
+  const diagnostic=(steps.length>0&&usage===null)?{reason:'missing_step_usage',steps:steps.length,missingUsageSteps,results:finals.length}:
+   (steps.length===0&&usage===null)?{reason:'no_step_end_frames',steps:0,missingUsageSteps:0,results:finals.length}:undefined;
+  return finishDecode({content:parseContent(final.text),usage,ok,tool,stream,diagnostic});
  }
 });
 
