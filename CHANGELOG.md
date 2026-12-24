@@ -1,5 +1,12 @@
 # 版本记录与回档
 
+## v0.9.2（候选 · 待 Codex 重置补测后合入）
+
+- **Routing Kernel v2.0 · Phase 1（纯事实注册表与 Bellman ECP 求解）**：新增 `model-registry.json`（`schemaVersion: 2`，5 大家族纯客观事实，禁止主观 `roleScores`）、四重准入筛选器 `model-filter.cjs`（Gate 1 协议三件套 / Gate 2 退役与 `orchestrator` 非原子拦截 / Gate 3 能力槽位下限 / Gate 4 严格同池同槽位 `standby_dominated` 与降级自动晋升）；在浏览器安全纯函数 `router.js` 中新增需求侧风险防呆 `classifyTaskRisk`、无重复计费单步 Bellman ECP × 易逝配额影子价格 `shadowPriceOf`（含 DeepSeek 峰谷倍率与 `reset: null` 中性兜底）及波次逆序预留 `solveWaveV2`，同步重建单文件 `模型调度台.html` 并完成 `agyPartner` 独立预算组接线。
+- **Routing Kernel v2.0 · Phase 2（抗噪账本、衰退熔断与只读事实提案）**：在 `ledger.cjs` 新增 v1–v8 兼容哈希链事件 `quality_feedback`（仅接收明确 `p2_review` / `p3_acceptance` / `explicit_quality` 信号）与 `quota_sample`（仅接收孤立未跨重置样本），聚合 3 统计族难度标准化残差 `abilityResiduals`（防辛普森悖论，$w = \min(0.40, n/(n+6))$）、7 样本截断中位数 `quotaBurnMedians`（抗外部并发噪声）与衰退熔断器 `driftBreaker`（近 8 次残差 `< -0.18` 标 `degraded` 降权 24h 并自动晋升 `standby_dominated`）；新增单调级联升级 `escalateCandidateV2`（最多 2 次、`passProb >= +0.08` 跃迁、精简错误摘要 ≤ 480 字）及 `validId` `:[1-3]$` 扩展；新增操作端专用 `registry-ops.cjs` 与 MCP/CLI 只读事实提案 Diff 审批、常量时间 `confirmDiff` 校验与字节级回滚快照协议（保持默认 MCP 工具数量 3 / 2 / 6 不变）。
+- **联调缺陷修复与路由调优**：修复 `workflow.cjs` / `execution.cjs` 审校模板文案混入 `classifyTaskRisk` 导致普通 `plan_review` 误升格双旗舰的问题；收窄 `implementation` / `acceptance` 阶段 `blocking` 判定至高风险、`hard` 或 `minimum === 90` 审校场景，避免普通单文件实现误派高耗时旗舰档；在 `telemetry.cjs` 将 `deepseek-harness` 纳入已知 CLI 别名。
+- **验证与已知限制**：`node build.cjs --check`、`node bench/check.cjs` 31/31、全部 `bench/p0/p1/p2-*.cjs` 13/13 与 Go/No-Go 自动检查全绿；4 轮受控人工审批真机联调（`run1`–`run4`，`live_human_gated`）累计完成 21 次真实调用（20/21 `confirmed` / `official_receipt`，1 次 300s 超时正确触发 `unknown_frozen` 预算组熔断），`run4` 达成零返工跨 CLI `P1 → P4 completed` 终态闭环（6/6 `confirmed`、`259,092` Token、隔离自测 `PASS 12/12`）。当前仍待 Codex 周配额重置后补跑 `agy + codex` 跨 CLI 闭环再合入 `main` 并打 `v0.9.2` 标签；Phase 3（`mcode` 接入）待凭证配置后按 SOP 推进。
+
 ## v0.9.1
 
 - 抽取编排器无关的 L1 三钩子路由内核（`routing-kernel.cjs`：`advise` / `reserve & settle` / `recordQualityFeedback`），与 L2 参考编排器完全解耦，旧导出函数保留薄兼容门面，维持零外部依赖。补充 L1 标准契约文档（`docs/routing-kernel-contract.md`）与零依赖可运行 L3 参考示例（`examples/l3-orchestrator-example.cjs`）。
