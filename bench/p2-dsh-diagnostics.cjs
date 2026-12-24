@@ -182,6 +182,46 @@ function testDshCachedUsageAndRetryPatch(){
  assert(patch.includes('- id: llm-retry\n  disabled: true'));
 }
 
+function testAgyWarmCacheUsageSplit(){
+ const A=require('../adapters.cjs');
+ // Exact Run 7 P2 R2 agy 2-turn warm-cache stream where cache_read_tokens > input_tokens
+ const warmRaw=[
+  JSON.stringify({event:'init',conversation_id:'conv-agy-warm'}),
+  JSON.stringify({event:'step_update',step_update:{step_type:'user_input',step_index:0,state:'DONE'}}),
+  JSON.stringify({event:'step_update',step_update:{step_type:'user_input',step_index:1,state:'DONE'}}),
+  JSON.stringify({event:'finish'}),
+  JSON.stringify({event:'result',result:{status:'SUCCESS',num_turns:2,structured_output:{content:'ok'},
+   usage:{input_tokens:10576,output_tokens:6142,thinking_tokens:5617,cache_read_tokens:64851,total_tokens:16718}}})
+ ].join('\n');
+ const decoded=W.decode('agy',warmRaw);
+ assert.equal(decoded.error,undefined);
+ assert.equal(decoded.content,'ok');
+ assert.deepEqual(decoded.usage,{input:75427,output:6142,cached:64851,total:81569,reasoning:5617});
+ assert.deepEqual(decoded.stream,{userSteps:2,results:1,providerTurns:2});
+
+ // Cold/inclusive agy usage preserved without double-counting cache
+ const cold=A.agyTokens({input_tokens:38075,output_tokens:5799,cache_read_tokens:32608,total_tokens:43874});
+ assert.deepEqual(cold,{input:38075,output:5799,cached:32608,total:43874,reasoning:null});
+
+ // Combined-total split (rawTotal === combinedTotal) normalizes cleanly
+ const combined=A.agyTokens({input_tokens:10576,output_tokens:6142,cache_read_tokens:64851,total_tokens:81569});
+ assert.deepEqual(combined,{input:75427,output:6142,cached:64851,total:81569,reasoning:null});
+
+ // Forged/inconsistent total MUST still fail and report worker_failed with usage: null
+ assert.equal(A.agyTokens({input_tokens:10576,output_tokens:6142,cache_read_tokens:64851,total_tokens:9999}),null);
+ const badRaw=[
+  JSON.stringify({event:'init',conversation_id:'conv-agy-bad'}),
+  JSON.stringify({event:'step_update',step_update:{step_type:'user_input',step_index:0,state:'DONE'}}),
+  JSON.stringify({event:'step_update',step_update:{step_type:'user_input',step_index:1,state:'DONE'}}),
+  JSON.stringify({event:'finish'}),
+  JSON.stringify({event:'result',result:{status:'SUCCESS',num_turns:2,structured_output:{content:'bad'},
+   usage:{input_tokens:10576,output_tokens:6142,cache_read_tokens:64851,total_tokens:9999}}})
+ ].join('\n');
+ const bad=W.decode('agy',badRaw);
+ assert.equal(bad.error,'worker_failed');
+ assert.equal(bad.usage,null);
+}
+
 async function main(){
  const base=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'rl-p2-diag-'));
  try{
@@ -190,6 +230,7 @@ async function main(){
   testMainWorkspaceZeroPollution(base);
   await testLiveDiagnosticWiringAnd5DMemory(base);
   testDshCachedUsageAndRetryPatch();
+  testAgyWarmCacheUsageSplit();
   console.log('P2-2.2 · DSH/AGY diagnostics wiring, warm-cache usage split, llm-retry guard, 5D memory and workspace isolation passed.');
  }finally{
   fs.rmSync(base,{recursive:true,force:true,maxRetries:3});
