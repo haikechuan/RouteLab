@@ -62,7 +62,7 @@ function advise({parts,question=''},opts,loaded=resources(opts)){
   ...(evalOut?.rechargeReminder?{rechargeReminder:true}:{}),
   source,simulation:true,executed:false,project:R.levels[p.project],question,
   candidates:R.all(s).filter(k=>s.pools[k].enabled).map(k=>R.name(s,k)),
-  items:p.rows.map(t=>({task:t.index+1,roleId:roleId(s,t),role:R.roleNames(s)[t.role],routing:R.recommend(s,t,{automatic:!!opts?.runner}),level:R.levels[t.level],
+  items:p.rows.map(t=>({task:t.index+1,roleId:roleId(s,t),role:R.roleNames(s)[t.role],routing:(s.telemetry&&t.id!=='stop'?require('./execution.cjs').recommendRouteV2(s,t.id,t,s.telemetry,{mode:s.mode,taskMeta:{text:parts[t.index]?.text||'',role:roleId(s,t)}}):R.recommend(s,t,{automatic:!!opts?.runner})),level:R.levels[t.level],
    after:parts[t.index].after||[],initial:R.name(s,t.position),assigned:R.name(s,t.id),
    tokens:bandFor(t)?.expected??t.n,...(opts?.runner?{reservedTokens:t.reservedTokens,...(bandFor(t)?{estimateBand:bandFor(t)}:{})}:{}),estimated:true,reason:t.reason,review:t.review})),
   ...(opts?.runner?{admission:{...s.executionBudget,shared:prepared.shared,

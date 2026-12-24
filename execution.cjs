@@ -6,6 +6,7 @@ const R=require('./router.js'),B=require('./bridge.cjs'),T=require('./telemetry.
 const A=require('./adapters.cjs');
 const W=require('./workers.cjs');
 const {openLedger,taskBand,outputPrior}=require('./ledger.cjs');
+const MF=require('./model-filter.cjs');
 const REDLINE_DEFAULT=5;
 const LOW_BALANCE_DEFAULT=200;
 function environment(env=process.env){
@@ -48,7 +49,7 @@ function budgetOf(t,ledger=openLedger()){
 }
 function boundaries(before,after){
  const events=[];
- for(const id of ['codex','agy']){
+ for(const id of ['codex','agy','agyPartner']){
   for(const w of before[id]||[]){
    const at=Date.parse(w.reset);
    if(at>Date.parse(before.at)&&at<=Date.parse(after.at))
@@ -107,8 +108,70 @@ function policy(values={}){
 }
 function readings(t){
  const window=id=>t[id]?.windows?.map(({minutes,remaining,reset,group})=>({minutes,remaining,reset,group}));
+ const partnerWins=partnerWindowOf(t).map(({minutes,remaining,reset,group})=>({minutes,remaining,reset,group}));
  const ledger=Object.fromEntries(A.all().filter(a=>a.quotaMode==='ledger'&&t[a.id]).map(a=>[a.id,{state:t[a.id].state,version:t[a.id].version??null}]));
- return {at:t.at,codex:window('codex'),agy:window('agy'),dsCents:t.ds?.state==='ok'?t.ds.cents:null,...(Object.keys(ledger).length?{ledger}:{})};
+ return {at:t.at,codex:window('codex'),agy:window('agy'),...(partnerWins.length?{agyPartner:partnerWins}:{}),dsCents:t.ds?.state==='ok'?t.ds.cents:null,...(Object.keys(ledger).length?{ledger}:{})};
+}
+function recommendRouteV2(s,pool,row,telemetry,{escalate=0,previousRoute=null,mode=s.mode,nowMs=Date.now(),taskMeta={}}={}){
+ const fallback=()=>R.recommend(s,row,{automatic:true,escalate});
+ const p=s?.pools?.[pool];
+ if(!p||!telemetry)return fallback();
+ const tierIdx=Math.min(2,Math.max(0,['easy','normal','hard'].indexOf(row.level)+escalate));
+ const tier=['fast','standard','deep'][tierIdx];
+ // Explicit manual tier override always wins (zero breaking change).
+ const override=p.tiers?.[tier];
+ if(override&&(p.models||[]).includes(override))return fallback();
+ let reg=null;
+ try{reg=MF.loadModelRegistry()}catch{return fallback()}
+ if(!reg)return fallback();
+ const agent=p.adapterId||(pool==='agyPartner'?'agy':pool);
+ const enabledPools=new Set([pool]);
+ const snap=MF.buildRoutingSnapshot({
+  telemetry,registry:reg,nowMs,enabledPools
+ });
+ const poolSnap=snap.pools?.[pool];
+ if(!poolSnap||!Array.isArray(poolSnap.activeFamilies)||!poolSnap.activeFamilies.length){
+  return fallback();
+ }
+ // Use the pool's verified live catalog for this recommendation.
+ const allowedModels=new Set(p.models||[]);
+ if(allowedModels.size){
+  poolSnap.activeFamilies=poolSnap.activeFamilies.filter(f=>f.rawIds.some(id=>allowedModels.has(id)));
+  if(!poolSnap.activeFamilies.length)return fallback();
+ }
+ const minPassProbOverride=(escalate>0&&Number.isFinite(previousRoute?.v2?.passProb))
+  ?Math.min(0.96,previousRoute.v2.passProb+0.08):undefined;
+ const res=R.solveWaveV2([{
+  text:taskMeta.text??row.text??'',
+  role:taskMeta.role??row.role??'coding',
+  level:escalate>0&&row.level==='easy'?'normal':(escalate>1?'hard':row.level),
+  highRisk:Boolean(taskMeta.highRisk),
+  blocking:Boolean(taskMeta.blocking),
+  attachments:taskMeta.attachments,
+  contextTokens:taskMeta.contextTokens,
+  preferredPool:pool,
+  previousRoute:previousRoute?{model:previousRoute.model,effort:previousRoute.effort}:null,
+  minPassProbOverride
+ }],snap,{mode});
+ const pick=res.assignments?.[0];
+ if(!pick||!R.slug(pick.modelId))return fallback();
+ let effort=pick.effort;
+ if(agent==='agy'){
+  if(!telemetry?.agy?.capabilities?.effort)effort=null;
+  else if(/-xhigh$/i.test(pick.modelId))effort=telemetry.agy.capabilities.xhigh?'xhigh':null;
+  else if(!['low','medium','high'].includes(effort))effort='medium';
+ }else if(agent==='codex'){
+  if(effort==='ultra'&&!/^gpt-(?:6\.[1-9]|[7-9])/i.test(pick.modelId))effort='max';
+  if((effort==='xhigh'||effort==='max')&&!/^gpt-6/i.test(pick.modelId))effort='high';
+ }else if(agent==='dsh'){
+  if(!['off','low','high','max'].includes(effort))effort='low';
+ }
+ const notes=[];
+ if(poolSnap.pendingEvaluation?.length)notes.push('发现未收录新模型待评估（pending_evaluation）');
+ return {
+  pool,tier,executor:agent,model:pick.modelId,effort,notes,
+  v2:{familyId:pick.familyId,slot:pick.slot,passProb:pick.passProb,ecp:pick.ecp,shadowLambda:pick.shadowLambda,risk:pick.risk}
+ };
 }
 function files(parts){
  const seen=new Set();
@@ -443,7 +506,7 @@ function makePreparer(ledger,p,profile){
 // compute a quote only. They never create a ledger grant or cross the adapter.
 function waveOptions({profile,ledger,limits,telemetry,branches,shared}){
  const prepare=makePreparer(ledger,limits,profile);
- return branches.map(({text,role,level,format,materials},index)=>{
+ return branches.map(({text,role,level,format,materials,highRisk=false,blocking=false},index)=>{
   const {s}=B.resources({profile,telemetry,strict:true});
   const roleIndex=(s.roleIds||R.defaultRoles).indexOf(role);
   if(roleIndex<0)return [];
@@ -473,7 +536,7 @@ function waveOptions({profile,ledger,limits,telemetry,branches,shared}){
     }
     const row=result.rows[0];
     if(row.id!==pool)break;
-    const route=R.recommend(isolated,row,{automatic:true});
+    const route=recommendRouteV2(isolated,pool,row,telemetry,{mode:s.mode,taskMeta:{text,role,highRisk,blocking}});
     if(!R.slug(route.model))break;
     const q=result.quotes[0][pool],p=s.pools[pool];
     const task=prep.requests[0];
@@ -688,7 +751,7 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
    const row=result.rows[k],i=original[k],id=row.id,part=parts[i];
    if(part.privacy==='local_only')return stop('privacy_stop');
    const previous=attempts[i],escalate=previous?.attempt||0;
-   const route=R.recommend(s,row,{automatic:true,escalate});
+   const route=recommendRouteV2(s,id,row,t,{escalate,previousRoute:previous,mode:s.mode,taskMeta:{text:part.text,role:part.role,highRisk:Boolean(part.highRisk),blocking:Boolean(part.blocking)}});
    // A rescan may remove the model that made escalation possible.
    if(previous?.pool===id&&sameSettings(previous,route)){avoid.add(id);continue}
    if(!R.slug(route.model))return stop('unsupported');
@@ -765,7 +828,7 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
     }
     attempts[i]=rec;
     if(rec.state==='invalid_output'){
-     const upgraded=R.recommend(s,row,{automatic:true,escalate:rec.attempt});
+     const upgraded=recommendRouteV2(s,id,row,t,{escalate:rec.attempt,previousRoute:rec,mode:s.mode,taskMeta:{text:part.text,role:part.role,highRisk:Boolean(part.highRisk),blocking:Boolean(part.blocking)}});
      if(!R.slug(upgraded.model)||sameSettings(rec,upgraded))avoid.add(id);
     }else avoid.add(id);
     continue;
@@ -791,4 +854,4 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
  return {begin,status,cancel,prepare,evaluate,
   budget:t=>budgetOf(t,ledger),limits:{...p},wait:()=>completion,close:()=>{if(current)cancel(current.planId)}};
 }
-module.exports={executor,waveOptions,executeBranch,formats,files,manifest,policy,environment,boundaries,evaluateDecision,resetsOf,budgetOf};
+module.exports={executor,waveOptions,executeBranch,recommendRouteV2,readings,formats,files,manifest,policy,environment,boundaries,evaluateDecision,resetsOf,budgetOf};

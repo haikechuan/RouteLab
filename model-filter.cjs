@@ -1,0 +1,651 @@
+'use strict';
+// Four-gate model eligibility filter, facts-only registry validator,
+// read-only fact proposal diff validator, and JSON-serializable RoutingSnapshot builder.
+// Zero external dependencies. Never writes to disk.
+const fs = require('node:fs');
+const path = require('node:path');
+
+const SLOTS = Object.freeze(['frontier', 'balanced', 'workhorse', 'economy', 'specialist']);
+const STATUSES = Object.freeze(['active', 'legacy', 'retired']);
+const THINKING_MODES = Object.freeze(['forced_on', 'switchable', 'none']);
+const ALLOWED_EFFORTS = Object.freeze(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const DISPOSITIONS = Object.freeze([
+  'active',
+  'standby_dominated',
+  'excluded_protocol',
+  'excluded_retired',
+  'excluded_non_atomic',
+  'excluded_below_bar',
+  'pending_evaluation'
+]);
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const SHELL_INJECT_RE = /(?:[;&|`$<>]|\b(?:rm|del|powershell|pwsh|cmd\.exe|bash|sh|curl|wget|node\s+-e|eval)\b)/i;
+const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,90}$/;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const HTTPS_URL_RE = /^https:\/\/[a-zA-Z0-9.-]+(?:\/[^\s"'<>]*)?$/;
+
+function isForbiddenKey(k) {
+  return typeof k === 'string' && FORBIDDEN_KEYS.has(k.toLowerCase());
+}
+
+function assertNoForbiddenKeys(value) {
+  if (!value || typeof value !== 'object') return;
+  if (Array.isArray(value)) {
+    for (const item of value) assertNoForbiddenKeys(item);
+    return;
+  }
+  for (const k of Object.keys(value)) {
+    if (isForbiddenKey(k)) {
+      const err = new Error('检测到非法键名: ' + k);
+      err.code = 'FORBIDDEN_KEY';
+      throw err;
+    }
+    assertNoForbiddenKeys(value[k]);
+  }
+}
+
+function validHttpsUrl(u) {
+  return typeof u === 'string' && u.length <= 500 && HTTPS_URL_RE.test(u);
+}
+
+function validCost(c) {
+  if (!c || typeof c !== 'object' || Array.isArray(c)) return false;
+  for (const k of ['input', 'output', 'cacheRead']) {
+    const v = c[k];
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 10000) return false;
+  }
+  return true;
+}
+
+function validateFamily(familyId, entry) {
+  if (!SAFE_ID_RE.test(familyId) || isForbiddenKey(familyId)) {
+    throw new Error('无效模型族编号: ' + familyId);
+  }
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    throw new Error('模型族条目必须为对象: ' + familyId);
+  }
+  if (Object.hasOwn(entry, 'roleScores')) {
+    throw new Error('事实注册表禁止主观 roleScores 字段: ' + familyId);
+  }
+  if (!SLOTS.includes(entry.slot)) {
+    throw new Error('无效槽位 ' + entry.slot + ': ' + familyId);
+  }
+  if (!STATUSES.includes(entry.status)) {
+    throw new Error('无效生命周期状态 ' + entry.status + ': ' + familyId);
+  }
+  if (!THINKING_MODES.includes(entry.thinkingMode)) {
+    throw new Error('无效 thinkingMode ' + entry.thinkingMode + ': ' + familyId);
+  }
+  if (!Array.isArray(entry.efforts) || !entry.efforts.length || entry.efforts.some(e => !ALLOWED_EFFORTS.includes(e))) {
+    throw new Error('无效 efforts 列表: ' + familyId);
+  }
+  if (entry.defaultEffort !== undefined && !ALLOWED_EFFORTS.includes(entry.defaultEffort)) {
+    throw new Error('无效 defaultEffort: ' + familyId);
+  }
+  if (!validCost(entry.costPer1M)) {
+    throw new Error('无效 costPer1M 定价: ' + familyId);
+  }
+  if (typeof entry.quotaWeight !== 'number' || !Number.isFinite(entry.quotaWeight) || entry.quotaWeight <= 0 || entry.quotaWeight > 100) {
+    throw new Error('无效 quotaWeight: ' + familyId);
+  }
+  if (entry.outputVerbosity !== undefined && (typeof entry.outputVerbosity !== 'number' || !Number.isFinite(entry.outputVerbosity) || entry.outputVerbosity <= 0 || entry.outputVerbosity > 5)) {
+    throw new Error('无效 outputVerbosity: ' + familyId);
+  }
+  if (!Array.isArray(entry.sources) || !entry.sources.length || entry.sources.some(u => !validHttpsUrl(u))) {
+    throw new Error('模型族缺少权威 https:// sources 出处: ' + familyId);
+  }
+  if (entry.specialties !== undefined && (!Array.isArray(entry.specialties) || entry.specialties.some(s => typeof s !== 'string' || !s.trim()))) {
+    throw new Error('无效 specialties: ' + familyId);
+  }
+  if (entry.peakSchedule !== undefined) {
+    const ps = entry.peakSchedule;
+    if (!ps || typeof ps !== 'object' || Array.isArray(ps) ||
+        typeof ps.multiplier !== 'number' || !Number.isFinite(ps.multiplier) || ps.multiplier < 1 || ps.multiplier > 10 ||
+        !Array.isArray(ps.utcHourRanges) || ps.utcHourRanges.some(r => !Array.isArray(r) || r.length !== 2 || !Number.isInteger(r[0]) || !Number.isInteger(r[1]) || r[0] < 0 || r[1] > 24 || r[0] >= r[1])) {
+      throw new Error('无效 peakSchedule: ' + familyId);
+    }
+  }
+}
+
+function validateRegistry(reg) {
+  if (!reg || typeof reg !== 'object' || Array.isArray(reg)) {
+    throw new Error('模型注册表必须为对象。');
+  }
+  assertNoForbiddenKeys(reg);
+  if (reg.schemaVersion !== 2) {
+    throw new Error('不支持的 model-registry schemaVersion: ' + reg.schemaVersion);
+  }
+  if (typeof reg.verifiedAt !== 'string' || !ISO_DATE_RE.test(reg.verifiedAt) || !Number.isFinite(Date.parse(reg.verifiedAt))) {
+    throw new Error('无效 verifiedAt 日期。');
+  }
+  if (!Array.isArray(reg.retired) || reg.retired.some(id => typeof id !== 'string' || !SAFE_ID_RE.test(id))) {
+    throw new Error('无效 retired 黑名单。');
+  }
+  if (reg.nonAtomicPatterns !== undefined && (!Array.isArray(reg.nonAtomicPatterns) || reg.nonAtomicPatterns.some(p => typeof p !== 'string' || !p.trim()))) {
+    throw new Error('无效 nonAtomicPatterns。');
+  }
+  if (!reg.families || typeof reg.families !== 'object' || Array.isArray(reg.families)) {
+    throw new Error('注册表缺少 families 对象。');
+  }
+  for (const key of Object.keys(reg.families)) {
+    validateFamily(key, reg.families[key]);
+  }
+  return reg;
+}
+
+function loadModelRegistry(filePath = process.env.ROUTELAB_MODEL_REGISTRY || path.join(__dirname, 'model-registry.json')) {
+  if (!filePath || typeof filePath !== 'string' || !fs.existsSync(filePath)) return null;
+  const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  validateRegistry(parsed);
+  return Object.freeze(parsed);
+}
+
+function parseAgyModelId(modelId) {
+  const rawId = typeof modelId === 'string' ? modelId.trim() : '';
+  const isOrchestrator = /orchestrator/i.test(rawId);
+  const effortMatch = !isOrchestrator ? rawId.match(/-(low|medium|high|xhigh)$/i) : null;
+  const embeddedEffort = effortMatch ? effortMatch[1].toLowerCase() : null;
+  const familyId = effortMatch ? rawId.slice(0, effortMatch.index) : rawId;
+  let providerFamily = 'other';
+  if (/^gemini[-. ]/i.test(rawId)) providerFamily = 'google';
+  else if (/^claude[-. ]/i.test(rawId)) providerFamily = 'anthropic';
+  else if (/^gpt[-. ]/i.test(rawId)) providerFamily = 'openai';
+  return {
+    rawId,
+    familyId,
+    embeddedEffort,
+    isOrchestrator,
+    workerEligible: !isOrchestrator && Boolean(rawId),
+    supportsEffort: !isOrchestrator && Boolean(rawId),
+    providerFamily
+  };
+}
+
+function validateFactProposal(proposal, currentRegistry = null) {
+  const errors = [];
+  const diff = { added: [], updated: [], deprecated: [], unchanged: [], blockedByProtocol: [] };
+  try {
+    assertNoForbiddenKeys(proposal);
+  } catch (err) {
+    return { ok: false, errors: [err.message], diff };
+  }
+  if (!proposal || typeof proposal !== 'object' || Array.isArray(proposal)) {
+    return { ok: false, errors: ['提案必须为 JSON 对象。'], diff };
+  }
+  if (typeof proposal.brand !== 'string' || !proposal.brand.trim() || SHELL_INJECT_RE.test(proposal.brand)) {
+    errors.push('无效 brand 字段。');
+  }
+  if (typeof proposal.cli !== 'string' || !/^[a-z0-9_-]{1,32}$/i.test(proposal.cli)) {
+    errors.push('无效 cli 字段。');
+  }
+  if (typeof proposal.verifiedAt !== 'string' || !ISO_DATE_RE.test(proposal.verifiedAt) || !Number.isFinite(Date.parse(proposal.verifiedAt))) {
+    errors.push('无效 verifiedAt 日期。');
+  }
+  if (Object.hasOwn(proposal, 'roleScores')) {
+    errors.push('禁止在事实提案中包含主观 roleScores。');
+  }
+  const pc = proposal.protocolCheck;
+  const protocolOk = Boolean(pc && typeof pc === 'object' &&
+    pc.headless === true && pc.disableToolsVerified === true && pc.officialUsageReceipt === true);
+  if (!Array.isArray(proposal.models) || !proposal.models.length) {
+    errors.push('提案缺少 models 数组。');
+  }
+  const existingMap = new Map(Object.entries(currentRegistry?.families || {}));
+  if (Array.isArray(proposal.models)) {
+    for (const m of proposal.models) {
+      if (!m || typeof m !== 'object' || Array.isArray(m)) {
+        errors.push('models 条目必须为对象。');
+        continue;
+      }
+      const fid = m.familyId;
+      if (typeof fid !== 'string' || !SAFE_ID_RE.test(fid) || isForbiddenKey(fid)) {
+        errors.push('无效 familyId: ' + String(fid));
+        continue;
+      }
+      if (Object.hasOwn(m, 'roleScores')) {
+        errors.push('模型提案禁止主观 roleScores: ' + fid);
+        continue;
+      }
+      if (typeof m.description === 'string' && SHELL_INJECT_RE.test(m.description)) {
+        errors.push('模型描述含可疑命令片段: ' + fid);
+        continue;
+      }
+      try {
+        validateFamily(fid, m);
+      } catch (err) {
+        errors.push(err.message);
+        continue;
+      }
+      if (!protocolOk) {
+        diff.blockedByProtocol.push({ familyId: fid, reason: 'excluded_protocol' });
+        continue;
+      }
+      const prev = existingMap.get(fid);
+      if (!prev) {
+        diff.added.push({ familyId: fid, slot: m.slot, status: m.status });
+      } else if (m.status === 'retired' && prev.status !== 'retired') {
+        diff.deprecated.push({ familyId: fid, from: prev.status, to: m.status });
+      } else if (
+        prev.slot !== m.slot ||
+        prev.status !== m.status ||
+        prev.quotaWeight !== m.quotaWeight ||
+        prev.costPer1M?.input !== m.costPer1M?.input ||
+        prev.costPer1M?.output !== m.costPer1M?.output
+      ) {
+        diff.updated.push({
+          familyId: fid,
+          changes: {
+            ...(prev.slot !== m.slot ? { slot: [prev.slot, m.slot] } : {}),
+            ...(prev.status !== m.status ? { status: [prev.status, m.status] } : {}),
+            ...(prev.quotaWeight !== m.quotaWeight ? { quotaWeight: [prev.quotaWeight, m.quotaWeight] } : {}),
+            ...(prev.costPer1M?.output !== m.costPer1M?.output ? { outputCost: [prev.costPer1M?.output, m.costPer1M?.output] } : {})
+          }
+        });
+      } else {
+        diff.unchanged.push(fid);
+      }
+    }
+  }
+  return { ok: errors.length === 0, errors, protocolOk, diff };
+}
+
+function matchesNonAtomic(modelId, registry) {
+  const patterns = registry?.nonAtomicPatterns || ['orchestrator'];
+  const lower = String(modelId || '').toLowerCase();
+  return patterns.some(p => lower.includes(String(p).toLowerCase()));
+}
+
+function bestBenchmarkScore(family) {
+  const b = family?.rawBenchmarks;
+  if (!b || typeof b !== 'object') return null;
+  const vals = [b.terminalBench, b.valsCodeMigration, b.cweBench, b.aaIntelligence]
+    .filter(v => typeof v === 'number' && Number.isFinite(v));
+  return vals.length ? Math.max(...vals) : null;
+}
+
+function strictlyDominates(better, candidate) {
+  if (better.familyId === candidate.familyId) return false;
+  if (better.slot !== candidate.slot) return false;
+  if (better.status !== 'active') return false;
+  if (candidate.status === 'legacy') {
+    if (!candidate.supersededBy || candidate.supersededBy === better.familyId) return true;
+    return true;
+  }
+  const candSpecs = new Set(candidate.specialties || []);
+  const betterSpecs = new Set(better.specialties || []);
+  for (const s of candSpecs) {
+    if (!betterSpecs.has(s)) return false;
+  }
+  const costOk = better.costPer1M.output <= candidate.costPer1M.output &&
+    better.costPer1M.input <= candidate.costPer1M.input;
+  const quotaOk = better.quotaWeight <= candidate.quotaWeight;
+  const bBetter = bestBenchmarkScore(better);
+  const bCand = bestBenchmarkScore(candidate);
+  const benchOk = (bBetter === null || bCand === null) ? false : bBetter >= bCand;
+  const strictlyBetter = better.costPer1M.output < candidate.costPer1M.output ||
+    better.quotaWeight < candidate.quotaWeight ||
+    (bBetter !== null && bCand !== null && bBetter > bCand);
+  return costOk && quotaOk && benchOk && strictlyBetter;
+}
+
+function filterPoolModels({
+  poolId,
+  adapterId = poolId,
+  rawModels = [],
+  modelCatalog = [],
+  protocolCheck = null,
+  registry = loadModelRegistry(),
+  degradedFamilies = new Set()
+} = {}) {
+  const degraded = degradedFamilies instanceof Set ? degradedFamilies : new Set(degradedFamilies || []);
+  const retiredSet = new Set(registry?.retired || []);
+  const familyMap = new Map(Object.entries(registry?.families || {}));
+  const catalogById = new Map();
+  for (const entry of Array.isArray(modelCatalog) ? modelCatalog : []) {
+    if (entry && typeof entry.id === 'string' && !isForbiddenKey(entry.id)) {
+      catalogById.set(entry.id, entry);
+    }
+  }
+
+  const decisions = [];
+  const excluded = [];
+  const pendingEvaluation = [];
+  const standby = [];
+
+  // Gate 1: protocol & safety redline
+  if (protocolCheck !== null && protocolCheck !== undefined) {
+    const ok = protocolCheck.headless === true &&
+      protocolCheck.disableToolsVerified === true &&
+      protocolCheck.officialUsageReceipt === true;
+    if (!ok) {
+      for (const rawId of rawModels) {
+        if (typeof rawId !== 'string' || !rawId.trim()) continue;
+        const item = { id: rawId, disposition: 'excluded_protocol', reason: 'protocol_check_failed' };
+        excluded.push(item);
+        decisions.push(item);
+      }
+      return { poolId, active: [], standby, excluded, pendingEvaluation, decisions };
+    }
+  }
+
+  // Group live CLI models by family
+  const grouped = new Map(); // familyId -> { rawIds: [], embeddedEfforts: Set, slugByEffort: Map, catalogEntry }
+  const isAgyAdapter = adapterId === 'agy';
+
+  for (const rawId of rawModels) {
+    if (typeof rawId !== 'string' || !rawId.trim() || isForbiddenKey(rawId)) continue;
+    const cat = catalogById.get(rawId) || null;
+    const parsed = isAgyAdapter ? parseAgyModelId(rawId) : {
+      rawId,
+      familyId: rawId,
+      embeddedEffort: null,
+      isOrchestrator: matchesNonAtomic(rawId, registry),
+      workerEligible: cat?.workerEligible !== false && !matchesNonAtomic(rawId, registry),
+      supportsEffort: cat?.supportsEffort !== false && !matchesNonAtomic(rawId, registry)
+    };
+
+    // Gate 2a: retired / hidden
+    if (retiredSet.has(rawId) || retiredSet.has(parsed.familyId) || cat?.hidden === true) {
+      const item = { id: rawId, familyId: parsed.familyId, disposition: 'excluded_retired', reason: cat?.hidden ? 'hidden' : 'retired' };
+      excluded.push(item);
+      decisions.push(item);
+      continue;
+    }
+
+    // Gate 2b: non-atomic mode (e.g. orchestrator)
+    if (parsed.isOrchestrator || matchesNonAtomic(rawId, registry) || cat?.workerEligible === false) {
+      const item = { id: rawId, familyId: parsed.familyId, disposition: 'excluded_non_atomic', reason: 'non_atomic' };
+      excluded.push(item);
+      decisions.push(item);
+      continue;
+    }
+
+    const fam = familyMap.get(parsed.familyId);
+    if (fam && fam.status === 'retired') {
+      const item = { id: rawId, familyId: parsed.familyId, disposition: 'excluded_retired', reason: 'family_retired' };
+      excluded.push(item);
+      decisions.push(item);
+      continue;
+    }
+
+    if (!fam) {
+      const pending = {
+        id: rawId,
+        familyId: parsed.familyId,
+        poolId,
+        disposition: 'pending_evaluation',
+        reason: 'unregistered_model',
+        catalog: cat
+      };
+      pendingEvaluation.push(pending);
+      decisions.push(pending);
+      continue;
+    }
+
+    // Filter cross-bucket families on agy / agyPartner
+    if (fam.pool && fam.pool !== poolId) continue;
+
+    // Gate 3: minimum bar
+    if (!SLOTS.includes(fam.slot) || fam.belowBar === true) {
+      const item = { id: rawId, familyId: parsed.familyId, disposition: 'excluded_below_bar', reason: 'below_bar' };
+      excluded.push(item);
+      decisions.push(item);
+      continue;
+    }
+
+    let grp = grouped.get(parsed.familyId);
+    if (!grp) {
+      grp = { rawIds: [], embeddedEfforts: new Set(), slugByEffort: new Map(), catalogEntry: cat, fam };
+      grouped.set(parsed.familyId, grp);
+    }
+    grp.rawIds.push(rawId);
+    if (parsed.embeddedEffort) {
+      grp.embeddedEfforts.add(parsed.embeddedEffort);
+      grp.slugByEffort.set(parsed.embeddedEffort, rawId);
+    }
+    if (!grp.catalogEntry && cat) grp.catalogEntry = cat;
+  }
+
+  // Materialize normalized families with CLI metadata authority override
+  const candidates = [];
+  for (const [familyId, grp] of grouped) {
+    const fam = grp.fam;
+    let efforts = [...fam.efforts];
+    if (fam.slugEncodedEffort && grp.embeddedEfforts.size > 0) {
+      const liveEfforts = efforts.filter(e => grp.embeddedEfforts.has(e));
+      if (liveEfforts.length) efforts = liveEfforts;
+    } else if (Array.isArray(grp.catalogEntry?.supportedEfforts) && grp.catalogEntry.supportedEfforts.length > 0) {
+      const cliSet = new Set(grp.catalogEntry.supportedEfforts);
+      const intersected = efforts.filter(e => cliSet.has(e));
+      if (intersected.length) efforts = intersected;
+    }
+    const defaultEffort = efforts.includes(fam.defaultEffort) ? fam.defaultEffort : (efforts[0] || 'medium');
+    const slugByEffort = fam.slugEncodedEffort
+      ? Object.fromEntries(grp.slugByEffort)
+      : Object.fromEntries(efforts.map(e => [e, grp.rawIds[0]]));
+    candidates.push({
+      familyId,
+      poolId,
+      adapterId: fam.adapterId || adapterId,
+      vendor: fam.vendor,
+      slot: fam.slot,
+      status: fam.status,
+      supersededBy: fam.supersededBy || null,
+      slugEncodedEffort: Boolean(fam.slugEncodedEffort),
+      thinkingMode: fam.thinkingMode,
+      contextWindow: fam.contextWindow || 400000,
+      contextWindowWarningAt: fam.contextWindowWarningAt || null,
+      maxOutput: fam.maxOutput || 65536,
+      costPer1M: { ...fam.costPer1M },
+      peakSchedule: fam.peakSchedule ? { ...fam.peakSchedule } : null,
+      quotaWeight: fam.quotaWeight,
+      outputVerbosity: fam.outputVerbosity ?? 1.0,
+      specialties: [...(fam.specialties || [])],
+      rawBenchmarks: { ...(fam.rawBenchmarks || {}) },
+      evidenceConfidence: fam.evidenceConfidence || 'medium',
+      efforts,
+      defaultEffort,
+      slugByEffort,
+      defaultSlug: slugByEffort[defaultEffort] || grp.rawIds[0],
+      rawIds: [...grp.rawIds],
+      degraded: degraded.has(familyId)
+    });
+  }
+
+  // Gate 4: strictly same-pool, same-slot dominance
+  const active = [];
+  const activeNonDegraded = candidates.filter(c => c.status === 'active' && !c.degraded);
+  for (const cand of candidates) {
+    const dominator = activeNonDegraded.find(other => strictlyDominates(other, cand));
+    if (dominator) {
+      const sb = {
+        ...cand,
+        disposition: 'standby_dominated',
+        dominatedBy: dominator.familyId
+      };
+      standby.push(sb);
+      decisions.push({ id: cand.familyId, familyId: cand.familyId, poolId, disposition: 'standby_dominated', dominatedBy: dominator.familyId });
+    } else {
+      const activatedFromStandby = cand.status === 'legacy';
+      const act = {
+        ...cand,
+        disposition: 'active',
+        ...(activatedFromStandby ? { activatedFromStandby: true } : {})
+      };
+      active.push(act);
+      decisions.push({
+        id: cand.familyId,
+        familyId: cand.familyId,
+        poolId,
+        disposition: 'active',
+        ...(activatedFromStandby ? { activatedFromStandby: true } : {})
+      });
+    }
+  }
+
+  return { poolId, active, standby, excluded, pendingEvaluation, decisions };
+}
+
+function partnerWindowsOf(telemetry) {
+  const partnerRe = /claude|gpt|partner/i;
+  const groups = (telemetry?.agy?.groups || []).filter(g =>
+    (partnerRe.test(g) || (process.env.ROUTELAB_AGY_PARTNER_GROUP && g === process.env.ROUTELAB_AGY_PARTNER_GROUP)) &&
+    g !== telemetry?.agy?.selectedGroup
+  );
+  if (groups.length !== 1) return [];
+  return (telemetry?.agy?.groupWindows || []).filter(w => w.group === groups[0]);
+}
+
+function buildRoutingSnapshot({
+  telemetry = null,
+  ledgerView = null,
+  registry = loadModelRegistry(),
+  nowMs = Date.now(),
+  anchorPolicy = 'prefer_subscription',
+  degradedFamilies = new Set(),
+  abilityResiduals = null,
+  quotaBurnMedians = null,
+  enabledPools = null
+} = {}) {
+  const reg = registry || { schemaVersion: 2, verifiedAt: new Date(nowMs).toISOString().slice(0, 10), staleAfterDays: 14, retired: [], nonAtomicPatterns: ['orchestrator'], families: {} };
+  const verifiedMs = Date.parse(reg.verifiedAt);
+  const staleDays = Number.isFinite(reg.staleAfterDays) ? reg.staleAfterDays : 14;
+  const registryStale = !Number.isFinite(verifiedMs) || (nowMs - verifiedMs) > staleDays * 86400000;
+  const degraded = degradedFamilies instanceof Set ? degradedFamilies : new Set(degradedFamilies || []);
+  const allowPartner = enabledPools
+    ? (enabledPools instanceof Set ? enabledPools.has('agyPartner') : Array.isArray(enabledPools) ? enabledPools.includes('agyPartner') : Boolean(enabledPools.agyPartner))
+    : process.env.ROUTELAB_AGY_PARTNER === '1';
+
+  const poolSpecs = [
+    { poolId: 'agy', adapterId: 'agy', budgetGroupId: 'agy', kind: 'subscription', quotaMode: 'live', tel: telemetry?.agy },
+    ...(allowPartner ? [{ poolId: 'agyPartner', adapterId: 'agy', budgetGroupId: 'agy_partner', kind: 'subscription', quotaMode: 'live', tel: telemetry?.agy }] : []),
+    { poolId: 'codex', adapterId: 'codex', budgetGroupId: 'codex', kind: 'subscription', quotaMode: 'live', tel: telemetry?.codex },
+    { poolId: 'dsh', adapterId: 'dsh', budgetGroupId: 'dsh', kind: 'subscription', quotaMode: 'ledger', tel: telemetry?.dsh }
+  ];
+
+  const pools = {};
+  const allPendingModels = [];
+  for (const spec of poolSpecs) {
+    const tel = spec.tel;
+    const isPartner = spec.poolId === 'agyPartner';
+    const rawModels = Array.isArray(tel?.models) ? tel.models : [];
+    const modelCatalog = Array.isArray(tel?.modelCatalog) ? tel.modelCatalog : [];
+    const windows = isPartner ? partnerWindowsOf(telemetry) : (Array.isArray(tel?.windows) ? tel.windows : []);
+
+    let protocolCheck = null;
+    if (spec.adapterId === 'agy') {
+      const caps = tel?.capabilities || {};
+      protocolCheck = {
+        headless: Boolean(caps.structured),
+        disableToolsVerified: Boolean(caps.structured),
+        officialUsageReceipt: Boolean(caps.structured && caps.model)
+      };
+    } else if (spec.adapterId === 'codex') {
+      const ok = tel?.state === 'ok';
+      protocolCheck = {
+        headless: ok,
+        disableToolsVerified: ok,
+        officialUsageReceipt: ok
+      };
+    } else if (spec.adapterId === 'dsh') {
+      const caps = tel?.capabilities || {};
+      protocolCheck = tel?.protocolCheck || {
+        headless: Boolean(caps.headless ?? caps.structured),
+        disableToolsVerified: Boolean(caps.patch ?? caps.structured),
+        officialUsageReceipt: Boolean(caps.json ?? caps.structured)
+      };
+    }
+
+    const filtered = filterPoolModels({
+      poolId: spec.poolId,
+      adapterId: spec.adapterId,
+      rawModels,
+      modelCatalog,
+      protocolCheck: tel ? protocolCheck : null,
+      registry: reg,
+      degradedFamilies: degraded
+    });
+
+    const bgId = ledgerView?.poolGroups?.[spec.poolId] || spec.budgetGroupId;
+    const bg = ledgerView?.budgetGroups?.[bgId] || null;
+    const pw = ledgerView?.pools?.[spec.poolId] || null;
+    const frozen = Boolean(
+      bg?.frozen ||
+      ledgerView?.blockedGroups?.includes(bgId) ||
+      ledgerView?.blocked?.includes(spec.poolId)
+    );
+    const remaining = {
+      calls: pw?.remaining?.calls ?? bg?.remaining?.calls ?? null,
+      tokens: pw?.remaining?.tokens ?? bg?.remaining?.tokens ?? null
+    };
+    if (bg?.remaining?.calls != null && remaining.calls != null) remaining.calls = Math.min(remaining.calls, bg.remaining.calls);
+    if (bg?.remaining?.tokens != null && remaining.tokens != null) remaining.tokens = Math.min(remaining.tokens, bg.remaining.tokens);
+
+    const poolWindowOk = spec.quotaMode === 'ledger'
+      ? tel?.state === 'ok'
+      : (tel?.state === 'ok' && windows.length > 0 && !windows.some(w => w.minutes === 300 && w.remaining <= 0));
+    const userEnabled = enabledPools
+      ? (enabledPools instanceof Set ? enabledPools.has(spec.poolId) : Array.isArray(enabledPools) ? enabledPools.includes(spec.poolId) : enabledPools[spec.poolId] !== false)
+      : true;
+    const enabled = Boolean(userEnabled && !frozen && poolWindowOk && filtered.active.length > 0);
+
+    for (const pm of filtered.pendingEvaluation) {
+      allPendingModels.push(pm);
+    }
+
+    pools[spec.poolId] = {
+      poolId: spec.poolId,
+      adapterId: spec.adapterId,
+      budgetGroupId: bgId,
+      kind: spec.kind,
+      quotaMode: spec.quotaMode,
+      enabled,
+      frozen,
+      windows: windows.map(w => ({
+        minutes: w.minutes,
+        remaining: w.remaining,
+        reset: w.reset ?? null,
+        ...(w.group ? { group: w.group } : {})
+      })),
+      remaining,
+      activeFamilies: filtered.active,
+      standbyFamilies: filtered.standby,
+      excluded: filtered.excluded,
+      pendingEvaluation: filtered.pendingEvaluation
+    };
+  }
+
+  return {
+    schemaVersion: 2,
+    nowMs,
+    anchorPolicy,
+    registryVerifiedAt: reg.verifiedAt,
+    registryStale,
+    pools,
+    budgetGroups: ledgerView?.budgetGroups ? JSON.parse(JSON.stringify(ledgerView.budgetGroups)) : {},
+    workflowBudget: ledgerView?.workflow?.remaining
+      ? { calls: ledgerView.workflow.remaining.calls ?? null, tokens: ledgerView.workflow.remaining.tokens ?? null }
+      : { calls: null, tokens: null },
+    abilityResiduals: abilityResiduals ? JSON.parse(JSON.stringify(abilityResiduals)) : {},
+    quotaBurnMedians: quotaBurnMedians ? JSON.parse(JSON.stringify(quotaBurnMedians)) : {},
+    pendingEvaluation: {
+      models: allPendingModels,
+      clis: Array.isArray(telemetry?.pendingEvaluation?.clis) ? [...telemetry.pendingEvaluation.clis] : []
+    }
+  };
+}
+
+module.exports = {
+  SLOTS,
+  STATUSES,
+  THINKING_MODES,
+  ALLOWED_EFFORTS,
+  DISPOSITIONS,
+  isForbiddenKey,
+  validateRegistry,
+  loadModelRegistry,
+  parseAgyModelId,
+  validateFactProposal,
+  filterPoolModels,
+  buildRoutingSnapshot
+};

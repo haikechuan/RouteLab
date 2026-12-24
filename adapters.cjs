@@ -178,10 +178,15 @@ function register(spec){
 
 register({
  id:'codex',name:'Codex',freshContext:true,isolatedReview:true,startupTokens:13200,cli:'codex',kind:'subscription',quotaMode:'live',abilities:roleScores('codex'),
- efforts:['low','medium','high'],
+ efforts:['low','medium','high','xhigh'],
  paramCapabilities:{reasoningEffort:'native_param',maxOutputTokens:'prompt_guard'},
  invocation(model,message,effort='low'){
-  if(effort!==null&&!['low','medium','high'].includes(effort))throw Error('invalid effort');
+  if(effort!==null){
+   const okBasic=['low','medium','high'].includes(effort);
+   const okXhigh=(effort==='xhigh'||effort==='max')&&/^gpt-6/i.test(String(model||''));
+   const okUltra=effort==='ultra'&&/^gpt-(?:6\.[1-9]|[7-9])/i.test(String(model||''));
+   if(!okBasic&&!okXhigh&&!okUltra)throw Error('invalid effort');
+  }
   return {
    args:['exec','--ephemeral','--ignore-user-config','--skip-git-repo-check','--sandbox','read-only',
     '--disable','shell_tool','--disable','apps','--disable','plugins','-c','web_search="disabled"',
@@ -210,6 +215,7 @@ register({
  efforts:['low','medium','high'],
  paramCapabilities:{reasoningEffort:'native_param',maxOutputTokens:'prompt_guard'},
  invocation(model,message,effort=null){
+  if(/orchestrator/i.test(String(model||'')))throw Error('invalid non-atomic model');
   if(effort!==null&&!['low','medium','high'].includes(effort)&&!(effort==='xhigh'&&/-xhigh$/i.test(model)))throw Error('invalid effort');
   const settings={permissions:{deny:['command(*)','read_file(*)','write_file(*)','mcp(*)','read_url(*)','execute_url(*)']},toolPermission:'request-review'};
   return {
