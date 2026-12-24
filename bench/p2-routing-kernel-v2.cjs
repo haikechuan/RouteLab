@@ -433,6 +433,40 @@ async function testBugFix1A_PlanReviewRiskTemplate(base) {
     const partnerRisky = riskyPlan.assignments.find(a => a.pool === 'agyPartner');
     assert(agyRisky && agyRisky.model.startsWith('gemini-4-carbon-'), 'High-risk plan_review should pick carbon, got ' + agyRisky?.model);
     assert(partnerRisky && partnerRisky.model.startsWith('claude-opus-5-5-'), 'High-risk plan_review should pick opus, got ' + partnerRisky?.model);
+
+    // Implementation phase: normal/non-high-risk picks gemini-helium-*, high-risk/hard keeps gemini-4-carbon-*
+    const runImplPreview = async (request, highRisk = false, level = 'normal') => {
+      const wfId = randomUUID();
+      const store = openWorkflowStore({ base: path.join(base, 'wf-impl-' + wfId.slice(0, 8)), workflowId: wfId });
+      const requestSaved = store.save(request).sha256;
+      store.append(0, { type: 'create', workflowId: wfId, workflowLimits: { calls: 10, tokens: 300000 }, requestHash: requestSaved, level, privacy: 'any', highRisk, zeroDependencies: true });
+      const s1 = store.append(1, { type: 'begin', planId: randomUUID(), phase: 'proposals', inputHash: reqHash('p1') });
+      const s2 = store.append(s1.revision, { type: 'finish', planId: s1.plans.at(-1), artifacts: [{ slot: 1, pool: 'agy', ...store.save('p1') }, { slot: 2, pool: 'agyPartner', ...store.save('p2') }] });
+      const s3 = store.material(s2.revision, 'draft', { plan: 'Simple helper module design', repository: 'No external deps', packages: [] });
+      const s4 = store.append(s3.revision, { type: 'begin', planId: randomUUID(), phase: 'plan_review', inputHash: reqHash('p2') });
+      const Q = require('../quality.cjs');
+      const fillSpec = slot => {
+        const sp = Q.reviewSpec(s4, slot);
+        const checks = Object.fromEntries(Object.keys(sp.checks).map(k => [k, 'verified ok detail ' + k]));
+        return JSON.stringify({ ...sp, checks, externals: [], findings: [] });
+      };
+      const s5 = store.append(s4.revision, { type: 'finish', planId: s4.plans.at(-1), artifacts: [{ slot: 1, pool: 'agy', ...store.save(fillSpec(1)) }, { slot: 2, pool: 'agyPartner', ...store.save(fillSpec(2)) }] });
+      const s6 = store.grade(s5.revision);
+      assert.equal(s6.state, 'awaiting_approval');
+      store.append(s6.revision, { type: 'approve', version: s6.version, planHash: s6.planHash });
+      const telAgyOnly = { ...tel, codex: { state: 'missing', models: [], windows: [] }, dsh: { state: 'missing', models: [], quotaMode: 'ledger', capabilities: {} } };
+      process.env.ROUTELAB_AGY_PARTNER = '0';
+      try {
+        const wave = createWave({ store, ledger, scan: async () => telAgyOnly, work: async () => ({}), limits: E.policy({ maxCalls: 8, stopAfterTokens: 300000 }) });
+        return await wave.preview(request, { format: 'js' });
+      } finally {
+        process.env.ROUTELAB_AGY_PARTNER = '1';
+      }
+    };
+    const normalImpl = await runImplPreview('编写一个数组去重纯函数并返回测试样例', false, 'normal');
+    assert(normalImpl.assignments[0].model.startsWith('gemini-helium-'), 'Normal implementation should pick helium, got ' + normalImpl.assignments[0]?.model);
+    const riskyImpl = await runImplPreview('重构用户鉴权与支付回调逻辑', true, 'normal');
+    assert(riskyImpl.assignments[0].model.startsWith('gemini-4-carbon-'), 'High-risk implementation should pick carbon, got ' + riskyImpl.assignments[0]?.model);
   } finally {
     if (prevPartner === undefined) delete process.env.ROUTELAB_AGY_PARTNER; else process.env.ROUTELAB_AGY_PARTNER = prevPartner;
   }
