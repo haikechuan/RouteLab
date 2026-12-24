@@ -199,6 +199,8 @@ function renderFlows(){
   box.append(row(el('b','协同 · '+phaseNames[x.phase]+' · 第 '+x.round+' 轮'),el('span',progressNames[x.state]||states[x.state]||x.state,'pill')),
    el('small',id+' · 方案 v'+x.version),el('p','本工作流余量 '+w.remaining.calls+' 次 · '+num(w.remaining.tokens)+' Token'));
   if(x.preview?.reason||x.preview?.state&&!x.preview.assignments)box.append(el('p','预检暂停 · '+(x.preview.reason||x.preview.state)));
+  const hints=[x.preview?.collaborationType,x.preview?.routingReason,x.preview?.timeoutHint].filter(Boolean);
+  if(hints.length)box.append(el('small',hints.join(' · ')));
   if(x.last)box.append(el('p','上一批 · '+x.last.state+' · 已用 '+num(x.last.tokens)+' Token'));
   if(x.next==='wait_for_operator')box.append(btn('查看材料并核对',()=>inspectFlow(ref),'primary'));
   if(!['stop','host_handoff'].includes(x.next))box.append(btn('停止协同',async()=>{await api('workflow_cancel',ref);await refresh()}));
