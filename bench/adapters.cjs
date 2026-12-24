@@ -68,6 +68,80 @@ async function testCodecs(){
   JSON.stringify({type:'step_finish',part:{tokens:{input:10,output:5}}})
  ].join('\n'));
  assert.equal(ocTool.error,'worker_tool');
+
+ // MiniMax Code (mcode) sandboxed invocation, stream-json / json decoding, split-cache usage & probes
+ const mReq=W.invocation('mcode','MiniMax-M4','PRIVATE PROMPT','medium',dir);
+ assert.deepEqual(mReq.args,['exec','--input','-','--mode','lightweight','--no-ptc','--max-steps','1',
+  '--output-format','stream-json','--output-schema','answer.json','--model','minimax_api/MiniMax-M4','--effort','medium','--cwd',dir]);
+ assert.equal(mReq.stdin,'PRIVATE PROMPT');
+ assert(mReq.files['answer.json'].includes('"content"'));
+ const prevMcodeProvider=process.env.ROUTELAB_MCODE_PROVIDER;
+ try{
+  process.env.ROUTELAB_MCODE_PROVIDER='custom_mm';
+  const mCustom=W.invocation('mcode','MiniMax-M3.1-Flash','msg','low',dir);
+  assert(mCustom.args.includes('custom_mm/MiniMax-M3.1-Flash'));
+  const mQual=W.invocation('mcode','minimax_oauth/MiniMax-M4','msg','high',dir);
+  assert(mQual.args.includes('minimax_oauth/MiniMax-M4'));
+ }finally{
+  if(prevMcodeProvider===undefined)delete process.env.ROUTELAB_MCODE_PROVIDER;
+  else process.env.ROUTELAB_MCODE_PROVIDER=prevMcodeProvider;
+ }
+ assert.throws(()=>W.invocation('mcode','MiniMax-M4','msg','off',dir));
+ assert.throws(()=>W.invocation('mcode','MiniMax-M3','msg','low',dir));
+ assert.throws(()=>W.invocation('mcode','MiniMax-M4#xhigh','msg','low',dir));
+
+ const mStream=(...events)=>W.decode('mcode',events.map(e=>JSON.stringify(e)).join('\n'));
+ const mOk=mStream(
+  {schemaVersion:1,sequence:1,type:'exec.started'},
+  {schemaVersion:1,sequence:2,type:'item.completed',item:{id:'m1:message',type:'agent_message',content:'{"content":"mcode ok"}'}},
+  {schemaVersion:1,sequence:3,type:'turn.completed',usage:{inputTokens:40,outputTokens:60,cacheReadTokens:120,cacheWriteTokens:10,reasoningTokens:25,totalTokens:230}},
+  {schemaVersion:1,sequence:4,type:'exec.completed',result:{schemaVersion:1,type:'exec.result',runId:'r1',sessionId:'s1',turnId:'t1',status:'succeeded',output:{content:'mcode ok'},usage:{inputTokens:40,outputTokens:60,cacheReadTokens:120,cacheWriteTokens:10,reasoningTokens:25,totalTokens:230},usageSource:'completed_responses',usageIncomplete:false,usageTotalIncludesCacheRead:true,durationMs:100}}
+ );
+ assert.equal(mOk.content,'mcode ok');
+ assert.deepEqual(mOk.usage,{input:170,output:60,cached:120,total:230,reasoning:25});
+ assert.equal(mOk.stream.usageSource,'completed_responses');
+
+ const mBare=W.decode('mcode',JSON.stringify({
+  schemaVersion:1,type:'exec.result',runId:'r2',sessionId:'s2',turnId:'t2',status:'succeeded',
+  output:JSON.stringify({content:'bare ok'}),
+  usage:{inputTokens:20,outputTokens:10,totalTokens:30},usageSource:'completed_responses',usageIncomplete:false,durationMs:50
+ }));
+ assert.equal(mBare.content,'bare ok');
+ assert.deepEqual(mBare.usage,{input:20,output:10,cached:null,total:30,reasoning:null});
+
+ const mTool=mStream(
+  {type:'item.started',item:{id:'t1',type:'tool_call',toolCall:{name:'bash'}}},
+  {type:'exec.completed',result:{schemaVersion:1,type:'exec.result',status:'succeeded',output:{content:'x'},usage:{inputTokens:10,output:5,totalTokens:15},usageSource:'completed_responses',usageIncomplete:false}}
+ );
+ assert.equal(mTool.error,'worker_tool');
+
+ const mIncomplete=mStream(
+  {type:'exec.completed',result:{schemaVersion:1,type:'exec.result',status:'succeeded',output:{content:'x'},usage:{inputTokens:10,output:5,totalTokens:15},usageSource:'completed_responses',usageIncomplete:true}}
+ );
+ assert.equal(mIncomplete.usage,null);
+ assert.equal(mIncomplete.diagnostic.reason,'usage_incomplete');
+
+ const mUnavailable=mStream(
+  {type:'exec.completed',result:{schemaVersion:1,type:'exec.result',status:'succeeded',output:{content:'x'},usageSource:'unavailable',usageIncomplete:true}}
+ );
+ assert.equal(mUnavailable.usage,null);
+
+ const mFailLine=JSON.stringify({type:'exec.completed',result:{schemaVersion:1,type:'exec.result',status:'failed',error:{category:'runtime',code:'account_on_hold',message:'Your account is on hold'}}});
+ assert.equal(mStream(JSON.parse(mFailLine)).error,'worker_failed');
+ assert.equal(W.classifyFailure('',mFailLine,'worker_failed'),'quota_exhausted');
+
+ const mProbeRun=async(_,args)=>args[0]==='--version'?{ok:true,out:'0.9.2'}:{ok:true,out:'--input --output-format --mode --no-ptc --max-steps --output-schema --effort --model'};
+ const mUnconfirmed=await T.readMcode('mcode',mProbeRun,{});
+ assert.equal(mUnconfirmed.cliReady,true);
+ assert.equal(mUnconfirmed.state,'login');
+ assert.equal(mUnconfirmed.loginState,'unverified');
+ const mConfirmed=await T.readMcode('mcode',mProbeRun,{ROUTELAB_MCODE_LOGIN_CONFIRMED:'1'});
+ assert.equal(mConfirmed.state,'ok');
+ assert.equal(mConfirmed.version,'0.9.2');
+ assert.deepEqual(mConfirmed.models,['MiniMax-M3.1-Flash','MiniMax-M4']);
+ assert.deepEqual(mConfirmed.protocolCheck,{headless:true,disableToolsVerified:true,officialUsageReceipt:true});
+ const mUnsupported=await T.readMcode('mcode',async()=>({ok:true,out:'basic help only'}),{ROUTELAB_MCODE_LOGIN_CONFIRMED:'1'});
+ assert.equal(mUnsupported.state,'unsupported');
 }
 
 async function testMultiAgentRouting(){

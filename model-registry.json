@@ -587,6 +587,7 @@
       "supersededBy": "MiniMax-M4",
       "releaseDate": "2026-08-01",
       "contextWindow": 512000,
+      "contextWindowWarningAt": 1000000,
       "maxOutput": 128000,
       "thinkingMode": "switchable",
       "efforts": ["low", "medium", "high", "xhigh", "max"],

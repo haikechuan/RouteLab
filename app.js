@@ -176,7 +176,7 @@ function toast(text){
  clearTimeout(timer);timer=setTimeout(()=>$('toast').classList.remove('show'),3200);
 }
 const duration=n=>(n>=60?Math.floor(n/60)+' 小时 ':'')+(n%60?n%60+' 分钟':'');
-const desc={codex:'GPT · 订阅',agy:'Gemini · 订阅',ds:'按量 API',dsh:'DeepSeek Harness · Agent CLI',qoder:'Qoder CLI · Agent',opencode:'OpenCode · Agent'};
+const desc={codex:'GPT · 订阅',agy:'Gemini · 订阅',ds:'按量 API',dsh:'DeepSeek Harness · Agent CLI',mcode:'MiniMax Code · Agent CLI',qoder:'Qoder CLI · Agent',opencode:'OpenCode · Agent'};
 function build(){
  for(const key of ['reset','help','undo','run']){
    $(key).insertAdjacentHTML('afterbegin',icon(key==='run'?'play':key));

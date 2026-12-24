@@ -84,6 +84,28 @@ function agyTokens(u){
  }
  return null;
 }
+function mcodeTokens(u){
+ if(!u||typeof u!=='object')return null;
+ const rawInput=count(u.inputTokens??u.input_tokens??u.input);
+ const rawOutput=count(u.outputTokens??u.output_tokens??u.output);
+ const cacheRead=count(u.cacheReadTokens??u.cache_read_input_tokens??u.cache_read_tokens);
+ const cacheWrite=count(u.cacheWriteTokens??u.cache_creation_input_tokens);
+ const rawTotal=count(u.totalTokens??u.total_tokens??u.total);
+ const reasoning=u.reasoningTokens??u.reasoning_tokens??u.reasoning;
+ if(rawInput!==null&&rawOutput!==null&&((cacheRead??0)>0||(cacheWrite??0)>0)){
+  const splitTotal=rawInput+rawOutput+(cacheRead??0)+(cacheWrite??0);
+  if(rawTotal===splitTotal||rawTotal===null){
+   return normalizeUsage({
+    input:rawInput+(cacheRead??0)+(cacheWrite??0),
+    output:rawOutput,
+    cached:cacheRead,
+    total:splitTotal,
+    reasoning
+   });
+  }
+ }
+ return tokens(u);
+}
 function sumUsages(list){
  if(!list.length||list.some(u=>!u))return null;
  const add=(k)=>list.every(u=>u[k]!==null)?list.reduce((a,u)=>a+u[k],0):null;
@@ -323,6 +345,71 @@ register({
 });
 
 register({
+ id:'mcode',name:'MiniMax Code',freshContext:true,isolatedReview:true,startupTokens:2400,cli:'mcode',kind:'subscription',quotaMode:'ledger',abilities:roleScores('mcode'),
+ models:['MiniMax-M3.1-Flash','MiniMax-M4'],
+ efforts:['low','medium','high','xhigh'],
+ paramCapabilities:{reasoningEffort:'native_param',maxOutputTokens:'prompt_guard'},
+ invocation(model,message,effort=null,cwd){
+  const rawModel=String(model||'').trim();
+  if(!rawModel||rawModel.includes('#')||rawModel.includes('..')||!/^[a-z0-9][a-z0-9_.:/-]{0,120}$/i.test(rawModel))
+   throw Error('invalid mcode model');
+  const provider=String(process.env.ROUTELAB_MCODE_PROVIDER||'minimax_api').trim();
+  if(!/^[a-z0-9][a-z0-9_.:-]{0,60}$/i.test(provider))throw Error('invalid mcode provider');
+  const qualified=rawModel.includes('/')?rawModel:(provider+'/'+rawModel);
+  const modelLeaf=rawModel.includes('/')?rawModel.slice(rawModel.lastIndexOf('/')+1):rawModel;
+  if(effort!==null){
+   if(!['low','medium','high','xhigh','max'].includes(effort))throw Error('invalid effort');
+   if(/^MiniMax-M(?:3|2\.7(?:-highspeed)?)$/i.test(modelLeaf))throw Error('effort not supported for model');
+  }
+  return {
+   args:['exec','--input','-','--mode','lightweight','--no-ptc','--max-steps','1',
+    '--output-format','stream-json','--output-schema','answer.json','--model',qualified,
+    ...(effort?['--effort',effort]:[]),...(cwd?['--cwd',cwd]:[])],
+   stdin:message,
+   files:{'answer.json':JSON.stringify(schema)}
+  };
+ },
+ decode(raw){
+  if(typeof raw!=='string'||!raw.trim()){
+   return {error:'empty_output',usage:null,diagnostic:{reason:'empty_stdout',results:0}};
+  }
+  const events=raw.split(/\r?\n/).filter(Boolean).map(l=>JSON.parse(l));
+  let finalsCount=0,finalResult=null,tool=false;
+  if(events.length===1&&events[0]?.type==='exec.result'){
+   finalsCount=1;
+   finalResult=events[0];
+  }else{
+   const finals=events.filter(e=>e?.type==='exec.completed'&&e?.result?.type==='exec.result');
+   finalsCount=finals.length;
+   if(finals.length!==1||events.at(-1)!==finals[0]){
+    return {error:'worker_failed',usage:null,diagnostic:{reason:'invalid_exec_completed_frame',results:finals.length,eventCount:events.length,lastType:events.at(-1)?.type??null}};
+   }
+   finalResult=finals[0].result;
+   tool=events.some(e=>['item.started','item.updated','item.completed'].includes(e?.type)&&e?.item?.type==='tool_call');
+  }
+  const incomplete=finalResult.usageIncomplete===true||finalResult.usageSource==='unavailable';
+  const usage=incomplete?null:mcodeTokens(finalResult.usage);
+  const ok=finalResult.status==='succeeded'&&!finalResult.error;
+  const content=parseContent(finalResult.output);
+  const stream={
+   results:finalsCount,
+   usageSource:finalResult.usageSource??null,
+   ...(finalResult.modelReplacement?{modelReplaced:true}:{})
+  };
+  const diagnostic=(!ok||!usage)?{
+   reason:!ok?('status_'+String(finalResult.status??'missing')):(incomplete?'usage_incomplete':'missing_usage'),
+   status:finalResult.status??null,
+   usageSource:finalResult.usageSource??null,
+   usageIncomplete:Boolean(finalResult.usageIncomplete),
+   results:finalsCount,
+   hasUsage:Boolean(usage),
+   hasOutput:Boolean(content?.trim())
+  }:undefined;
+  return finishDecode({content,usage,ok,tool,stream,diagnostic});
+ }
+});
+
+register({
  id:'qoder',name:'Qoder CLI',cli:'qoder',kind:'subscription',quotaMode:'ledger',abilities:roleScores('qoder'),
  models:['qoder-default'],
  paramCapabilities:{reasoningEffort:'prompt_guard',maxOutputTokens:'prompt_guard'},
@@ -429,5 +516,5 @@ const isEnabled=entry=>!entry?.optInEnv||process.env[entry.optInEnv]==='1';
 module.exports={
  register,all,ids,get,has,cliIds,ledgerIds,liveIds,names,identityOf,collaborationKind,paramCapabilitiesOf,isEnabled,
  FORBIDDEN_KEYS,isForbiddenKey,validGroupId,validPoolId,PARAM_DELIVERY_MODES,
- normalizeUsage,tokens,dshTokens,agyTokens,sumUsages,parseContent,dshPatch,quotaCap,validSlug,schema
+ normalizeUsage,tokens,dshTokens,agyTokens,mcodeTokens,sumUsages,parseContent,dshPatch,quotaCap,validSlug,schema
 };

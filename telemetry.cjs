@@ -68,7 +68,7 @@ function parseAgyModelCatalog(rawOut){
  }
  return {models,modelCatalog};
 }
-function detectPendingEvaluation({codex,agy,dsh,agentRoot='D:\\TooL\\agent',scanAgentRoot=(process.platform==='win32'&&!process.env.ROUTELAB_IN_PROBE)}={}){
+function detectPendingEvaluation({codex,agy,dsh,mcode,agentRoot='D:\\TooL\\agent',scanAgentRoot=(process.platform==='win32'&&!process.env.ROUTELAB_IN_PROBE)}={}){
  let reg=null;
  try{reg=MF.loadModelRegistry()}catch{}
  const retiredSet=new Set(reg?.retired||[]);
@@ -77,7 +77,7 @@ function detectPendingEvaluation({codex,agy,dsh,agentRoot='D:\\TooL\\agent',scan
  const isNonAtomic=id=>nonAtomic.some(p=>String(id||'').toLowerCase().includes(String(p).toLowerCase()));
  const pendingModels=[];
  const seenModel=new Set();
- for(const [poolId,src,isAgy] of [['codex',codex,false],['agy',agy,true],['dsh',dsh,false]]){
+ for(const [poolId,src,isAgy] of [['codex',codex,false],['agy',agy,true],['dsh',dsh,false],['mcode',mcode,false]]){
   for(const rawId of Array.isArray(src?.models)?src.models:[]){
    if(typeof rawId!=='string'||!rawId.trim()||MF.isForbiddenKey(rawId))continue;
    const famId=isAgy?MF.parseAgyModelId(rawId).familyId:rawId;
@@ -445,6 +445,45 @@ async function readDsh(file,runCli=run,env=process.env){
  const identity=dshIdentity(env);
  return {...info,...identity,cliReady:true,state:identity.loginState==='operator_confirmed'?'ok':'login'};
 }
+// Operator attests to MiniMax login/API key separately. Never inspect ~/.minimax credential files.
+function mcodeIdentity(env){
+ return {loginState:env.ROUTELAB_MCODE_LOGIN_CONFIRMED==='1'?'operator_confirmed':'unverified'};
+}
+async function readMcode(file,runCli=run,env=process.env){
+ const adapter=A.get('mcode');
+ const info={state:'missing',models:[],quotaMode:'ledger',capabilities:{},source:'mcode CLI',
+  cliReady:false,loginState:'unverified'};
+ if(!file||env.ROUTELAB_IN_PROBE)return {...info,state:file?'unknown':'missing'};
+ const [ver,execHelp]=await Promise.all([
+  runCli(file,['--version'],4000),
+  runCli(file,['exec','--help'],6000)
+ ]);
+ info.version=ver.out.match(/\d+\.\d+\.\d+(?:-[\w.]+)?/)?.[0]||'未知';
+ const hText=(execHelp.help||execHelp.out||'');
+ const caps=info.capabilities={
+  headless:/--input\b/.test(hText)&&/--output-format\b/.test(hText),
+  lightweight:/--mode\b/.test(hText),
+  noPtc:/--no-ptc\b/.test(hText),
+  maxSteps:/--max-steps\b/.test(hText),
+  schema:/--output-schema\b/.test(hText),
+  effort:/--effort\b/.test(hText),
+  model:/--model\b/.test(hText)
+ };
+ caps.structured=Boolean(caps.headless&&caps.lightweight&&caps.noPtc&&caps.schema&&caps.model);
+ const probeError=[ver,execHelp].find(r=>r.auth||r.error==='login');
+ if(probeError)return {...info,cliReady:caps.structured,loginState:'login_required',state:'login'};
+ if(!caps.structured||!execHelp.ok)return {...info,state:execHelp.error||'unsupported'};
+ let retired=new Set();
+ try{retired=new Set(MF.loadModelRegistry()?.retired||[])}catch{}
+ info.models=[...adapter.models].filter(m=>!retired.has(m));
+ info.protocolCheck={
+  headless:Boolean(caps.headless),
+  disableToolsVerified:Boolean(caps.lightweight&&caps.noPtc),
+  officialUsageReceipt:Boolean(caps.headless&&caps.schema)
+ };
+ const identity=mcodeIdentity(env);
+ return {...info,...identity,cliReady:true,state:identity.loginState==='operator_confirmed'?'ok':'login'};
+}
 async function readLedgerCli(adapter,file,runCli=run){
  const info={state:'missing',models:[],quotaMode:'ledger',capabilities:{},source:adapter.cli+' CLI'};
  if(!file||process.env.ROUTELAB_IN_PROBE)return {...info,state:file?'unknown':'missing'};
@@ -475,7 +514,7 @@ async function scan(signal,{includeAlma=false}={}){
   includeAlma?safe('Alma',alma(signal),{online:false,models:[],usage:[]}):null,
   json('http://127.0.0.1:11434/api/tags',{},850,undefined,x=>Array.isArray(x?.models),signal),
   json('http://127.0.0.1:1234/v1/models',{},850,undefined,x=>Array.isArray(x?.data),signal),
-  ...ledgerAdapters.map(a=>safe(a.name,a.id==='dsh'?readDsh(paths[a.cli],runner):readLedgerCli(a,paths[a.cli],runner),
+  ...ledgerAdapters.map(a=>safe(a.name,a.id==='dsh'?readDsh(paths[a.cli],runner):a.id==='mcode'?readMcode(paths[a.cli],runner):readLedgerCli(a,paths[a.cli],runner),
    {models:[],quotaMode:'ledger',capabilities:{},source:a.cli+' CLI'}))
  ]);
  signal?.throwIfAborted();
@@ -483,7 +522,7 @@ async function scan(signal,{includeAlma=false}={}){
  const local=unique([...localModels.ollama,...localModels.lms]);
  if(host?.online)agents.push('Alma');
  const ledgerPools=Object.fromEntries(ledgerAdapters.map((a,i)=>[a.id,ledgerResults[i]]));
- const pendingEvaluation=detectPendingEvaluation({codex,agy,dsh:ledgerPools.dsh});
+ const pendingEvaluation=detectPendingEvaluation({codex,agy,dsh:ledgerPools.dsh,mcode:ledgerPools.mcode});
  return {at:now(),elapsedMs:Date.now()-start,agents,codex,agy,ds,...ledgerPools,...(host?{alma:host}:{}),local,localModels,ollama:{models:localModels.ollama},lmstudio:{models:localModels.lms},pendingEvaluation};
 }
 function collector(read=scan,clock=Date.now){
@@ -582,7 +621,7 @@ function apply(s,t,{strict=false,profile}={}){
   if(!lr)continue;
   handled.add(a.id);
   const ready=valid&&lr.state==='ok'&&lr.capabilities?.structured!==false&&
-   (a.id!=='dsh'||lr.cliReady===true&&lr.loginState==='operator_confirmed');
+   (!['dsh','mcode'].includes(a.id)||lr.cliReady===true&&lr.loginState==='operator_confirmed');
   verified[a.id]=ready;
   const bound=ready&&a.id==='dsh'&&lr.walletBinding==='operator_confirmed';
   const walletOk=bound&&t.ds?.state==='ok'&&count(t.ds.cents)!==null;
@@ -619,4 +658,4 @@ function apply(s,t,{strict=false,profile}={}){
  s.telemetry=t;s.verified=verified;s.resourceNotes=notes;s.preset='custom';
  return {s,source:'本机采集 · 仅作规划，消耗与费用为预测'};
 }
-module.exports={inventory,executable,readCodex,readAgy,readDsh,readLedgerCli,resetAt,agyCapabilities,deepseek,parseAgy,parseAgyJson,codexResult,balance,apply,scan,collector,detectPendingEvaluation,labels};
+module.exports={inventory,executable,readCodex,readAgy,readDsh,readMcode,readLedgerCli,resetAt,agyCapabilities,deepseek,parseAgy,parseAgyJson,codexResult,balance,apply,scan,collector,detectPendingEvaluation,labels};

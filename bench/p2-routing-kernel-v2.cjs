@@ -910,6 +910,79 @@ async function testLocalServerPreservesPartnerOfficialReset(base) {
   }
 }
 
+async function testMcodePhase3RoutingAnd1MGuard(base) {
+  const { executor } = require('../execution.cjs');
+  const { approve } = require('../approve.cjs');
+  const { consume } = require('../ledger.cjs');
+  const nowMs = Date.now();
+  const tel = {
+    at: new Date(nowMs).toISOString(),
+    codex: { state: 'missing', models: [], windows: [] },
+    agy: { state: 'missing', models: [], windows: [] },
+    dsh: { state: 'missing', models: [], quotaMode: 'ledger', capabilities: {} },
+    mcode: {
+      state: 'ok',
+      version: '0.9.2',
+      cliReady: true,
+      loginState: 'operator_confirmed',
+      models: ['MiniMax-M3.1-Flash', 'MiniMax-M4', 'MiniMax-M3'],
+      quotaMode: 'ledger',
+      capabilities: { headless: true, lightweight: true, noPtc: true, maxSteps: true, schema: true, effort: true, model: true, structured: true },
+      protocolCheck: { headless: true, disableToolsVerified: true, officialUsageReceipt: true }
+    },
+    ds: { state: 'noKey', models: [] }
+  };
+  const snap = MF.buildRoutingSnapshot({ telemetry: tel, nowMs });
+  assert(snap.pools.mcode && snap.pools.mcode.enabled === true, 'mcode pool should be enabled in snapshot');
+  const activeIds = snap.pools.mcode.activeFamilies.map(f => f.familyId);
+  assert(activeIds.includes('MiniMax-M4') && activeIds.includes('MiniMax-M3.1-Flash'), 'Active mcode families mismatch: ' + activeIds);
+  // Gate 4 is strictly same-pool same-slot: MiniMax-M3 (legacy, slot=balanced) has no active balanced peer, so it is promoted as standby fallback.
+  const m3Entry = snap.pools.mcode.activeFamilies.find(f => f.familyId === 'MiniMax-M3');
+  assert(m3Entry && m3Entry.activatedFromStandby === true, 'Legacy MiniMax-M3 should be promoted when balanced slot has no active peer');
+
+  // Normal/easy coding picks MiniMax-M3.1-Flash; hard/high-risk picks MiniMax-M4
+  const easyPick = R.solveWaveV2([{ text: '编写字符串去空格辅助函数', role: 'coding', level: 'easy', preferredPool: 'mcode' }], snap).assignments[0];
+  assert.equal(easyPick.modelId, 'MiniMax-M3.1-Flash');
+  const hardPick = R.solveWaveV2([{ text: '重构并发事务与鉴权边界', role: 'architecture', level: 'hard', highRisk: true, preferredPool: 'mcode' }], snap).assignments[0];
+  assert.equal(hardPick.modelId, 'MiniMax-M4');
+
+  // 1M context warning guard: 450K blocks MiniMax-M4 (400K) but allows MiniMax-M3.1-Flash (512K); 600K blocks both unless allow1MContext=true
+  const at450k = R.solveWaveV2([{ text: '分析大型模块', role: 'coding', level: 'normal', contextTokens: 450000, preferredPool: 'mcode' }], snap);
+  assert.equal(at450k.assignments[0].modelId, 'MiniMax-M3.1-Flash');
+  const at600k = R.solveWaveV2([{ text: '分析超大仓库', role: 'coding', level: 'normal', contextTokens: 600000, preferredPool: 'mcode' }], snap);
+  assert.equal(at600k.assignments[0], null);
+  assert.equal(at600k.unassignable.length, 1);
+  const at600kAllowed = R.solveWaveV2([{ text: '分析超大仓库', role: 'coding', level: 'normal', contextTokens: 600000, allow1MContext: true, preferredPool: 'mcode' }], snap);
+  assert(at600kAllowed.assignments[0], 'allow1MContext=true should allow 600K context on mcode');
+
+  // End-to-end synthetic executor run on mcode confirms route, receipt decoding & ledger settlement
+  const mBase = path.join(base, 'mcode-e2e');
+  fs.mkdirSync(mBase, { recursive: true });
+  const ledger = openLedger({ dir: path.join(mBase, 'ledger'), env: { ROUTELAB_POOL_CALLS: '4', ROUTELAB_POOL_TOKENS: '200000' } });
+  const runner = executor({
+    dir: mBase,
+    ledger,
+    scan: async () => tel,
+    work: async args => {
+      assert(consume(args.grant, args));
+      args.onSubmission(true);
+      assert.equal(args.id, 'mcode');
+      assert.equal(args.model, 'MiniMax-M3.1-Flash');
+      assert(['low', 'medium', 'high', 'xhigh', 'max'].includes(args.effort));
+      return { content: 'module.exports = x => x.trim();', usage: { input: 200, output: 30, cached: 100, total: 230, reasoning: 10 } };
+    }
+  });
+  const planId = randomUUID();
+  approve(mBase, planId);
+  runner.begin(planId, { parts: [{ text: '实现 trim 工具函数', role: 2, level: 'easy', after: [], format: 'js' }] });
+  await runner.wait();
+  const job = runner.status(planId);
+  assert.equal(job.state, 'completed');
+  assert.equal(job.receipts[0].pool, 'mcode');
+  assert.equal(job.receipts[0].usageStatus, 'confirmed');
+  assert.equal(ledger.view().byPool.mcode.tokens, 230);
+}
+
 async function main() {
   const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'rl-p2-v2-'));
   try {
@@ -929,7 +1002,8 @@ async function main() {
     await testWeeklyExhaustionDisablesPoolSnapshot();
     await testWorkflowAcceptanceRecordsQualityFeedback(base);
     await testLocalServerPreservesPartnerOfficialReset(base);
-    console.log('v0.9.2 · Routing Kernel v2.0 Phase 1+2（缺陷修复、事实注册表、四重准入筛选、ECP×影子价格、抗噪账本、衰退熔断、单调级联升级、只读事实提案与快照回滚、P3 质量反馈接线、周配额守卫与 agyPartner 重置对齐）全部通过。');
+    await testMcodePhase3RoutingAnd1MGuard(base);
+    console.log('v0.9.2 · Routing Kernel v2.0 Phase 1+2+3（含 MiniMax Code mcode 适配与 1M 上下文守卫）全部通过。');
   } finally {
     fs.rmSync(base, { recursive: true, force: true, maxRetries: 3 });
   }

@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id);
 const key=location.hash.slice(1)||sessionStorage.getItem('access');
 if(location.hash){sessionStorage.setItem('access',key);history.replaceState(null,'','/')}
-const defaultNames={codex:'Codex',agy:'Antigravity',dsh:'DeepSeek Harness',qoder:'Qoder CLI',opencode:'OpenCode',ds:'DeepSeek',stop:'暂停'};
+const defaultNames={codex:'Codex',agy:'Antigravity',dsh:'DeepSeek Harness',mcode:'MiniMax Code',qoder:'Qoder CLI',opencode:'OpenCode',ds:'DeepSeek',stop:'暂停'};
 const nameOf=id=>(state?.names?.[id]||defaultNames[id]||id);
 const states={completed:'文件已生成',cancelled:'已取消',running:'执行中',timeout:'执行超时',paused:'暂停',
  confirmation_required:'待使用者决定',exhausted:'额度/余额已耗尽',

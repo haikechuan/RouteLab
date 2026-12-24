@@ -527,7 +527,8 @@ function buildRoutingSnapshot({
     { poolId: 'agy', adapterId: 'agy', budgetGroupId: 'agy', kind: 'subscription', quotaMode: 'live', tel: telemetry?.agy },
     ...(allowPartner ? [{ poolId: 'agyPartner', adapterId: 'agy', budgetGroupId: 'agy_partner', kind: 'subscription', quotaMode: 'live', tel: telemetry?.agy }] : []),
     { poolId: 'codex', adapterId: 'codex', budgetGroupId: 'codex', kind: 'subscription', quotaMode: 'live', tel: telemetry?.codex },
-    { poolId: 'dsh', adapterId: 'dsh', budgetGroupId: 'dsh', kind: 'subscription', quotaMode: 'ledger', tel: telemetry?.dsh }
+    { poolId: 'dsh', adapterId: 'dsh', budgetGroupId: 'dsh', kind: 'subscription', quotaMode: 'ledger', tel: telemetry?.dsh },
+    { poolId: 'mcode', adapterId: 'mcode', budgetGroupId: 'mcode', kind: 'subscription', quotaMode: 'ledger', tel: telemetry?.mcode }
   ];
 
   const pools = {};
@@ -560,6 +561,13 @@ function buildRoutingSnapshot({
         headless: Boolean(caps.headless ?? caps.structured),
         disableToolsVerified: Boolean(caps.patch ?? caps.structured),
         officialUsageReceipt: Boolean(caps.json ?? caps.structured)
+      };
+    } else if (spec.adapterId === 'mcode') {
+      const caps = tel?.capabilities || {};
+      protocolCheck = tel?.protocolCheck || {
+        headless: Boolean(caps.headless ?? caps.structured),
+        disableToolsVerified: Boolean((caps.lightweight && caps.noPtc) || caps.structured),
+        officialUsageReceipt: Boolean((caps.headless && caps.schema) || caps.structured)
       };
     }
 

@@ -2,8 +2,8 @@
 (function (root) {
   'use strict';
   const ids = ['codex', 'agy', 'ds'];
-  const knownAgents = ['codex', 'agy', 'ds', 'dsh', 'qoder', 'opencode'];
-  const names = {codex:'Codex', agy:'Antigravity', ds:'DeepSeek', dsh:'DeepSeek Harness', qoder:'Qoder CLI', opencode:'OpenCode', stop:'暂停',ollama:'Ollama',lmstudio:'LM Studio',agyPartner:'Antigravity · Partner'};
+  const knownAgents = ['codex', 'agy', 'ds', 'dsh', 'mcode', 'qoder', 'opencode'];
+  const names = {codex:'Codex', agy:'Antigravity', ds:'DeepSeek', dsh:'DeepSeek Harness', mcode:'MiniMax Code', qoder:'Qoder CLI', opencode:'OpenCode', stop:'暂停',ollama:'Ollama',lmstudio:'LM Studio',agyPartner:'Antigravity · Partner'};
   // Stable indices are used by v1 profiles, saved preferences and the numeric CLI.
   const roleSpecs = [
     ['frontend','前端与交互',10000,2000,18000,'agy','Web、组件、移动端界面与视觉交互'],
@@ -19,7 +19,7 @@
   const roleGuide=labels=>labels.map((label,i)=>label+(roleSpecs[i]?'（'+roleSpecs[i][6]+'）':'')).join('、');
   const scores={
     codex:[89,97,96,97,96,94,87],agy:[96,91,92,93,94,95,91],agyPartner:[94,93,94,94,93,93,91],ds:[83,87,91,84,85,88,94],
-    dsh:[84,88,92,86,87,89,94],qoder:[87,89,90,86,88,90,86],opencode:[85,87,89,85,87,89,85]
+    dsh:[84,88,92,86,87,89,94],mcode:[86,89,91,87,88,90,88],qoder:[87,89,90,86,88,90,86],opencode:[85,87,89,85,87,89,85]
   };
   let tierPatternConfig={
     codex:[/\b(luna|mini|nano|spark)\b/,/\b(sol|terra)\b/,/\b(astra|pro|max)\b/],
@@ -349,6 +349,7 @@
     codex:{name:'Codex',cli:'codex'},
     agy:{name:'Antigravity',cli:'agy'},
     dsh:{name:'DeepSeek Harness',cli:'dsh'},
+    mcode:{name:'MiniMax Code',cli:'mcode'},
     qoder:{name:'Qoder CLI',cli:'qoder'},
     opencode:{name:'OpenCode',cli:'opencode'}
   };
