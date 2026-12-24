@@ -52,6 +52,36 @@ function dshTokens(u){
  }
  return tokens(u);
 }
+function agyTokens(u){
+ if(!u||typeof u!=='object')return null;
+ const base=tokens(u);
+ if(base){
+  if(base.reasoning===null&&count(u.thinking_tokens)!==null)return {...base,reasoning:count(u.thinking_tokens)};
+  return base;
+ }
+ const rawInput=count(u.input_tokens??u.prompt_tokens??u.inputTokens??u.input);
+ const rawOutput=count(u.output_tokens??u.completion_tokens??u.outputTokens??u.output);
+ const cacheRead=count(u.cached_input_tokens??u.cache_read_tokens??u.cache_read_input_tokens??u.cacheReadTokens??u.cache?.read);
+ const cacheWrite=count(u.cache_write_tokens??u.cache_creation_input_tokens??u.cacheWriteTokens);
+ const rawTotal=count(u.total_tokens??u.totalTokens??u.total);
+ const reasoning=u.reasoning_output_tokens??u.output_tokens_details?.reasoning_tokens??
+  u.completion_tokens_details?.reasoning_tokens??u.reasoning_tokens??u.thinking_tokens??u.reasoningTokens??u.reasoning;
+ if(rawInput!==null&&rawOutput!==null&&((cacheRead??0)>0||(cacheWrite??0)>0)){
+  const uncachedTotal=rawInput+rawOutput;
+  const combinedInput=rawInput+(cacheRead??0)+(cacheWrite??0);
+  const combinedTotal=combinedInput+rawOutput;
+  if(rawTotal===uncachedTotal||rawTotal===combinedTotal||rawTotal===null){
+   return normalizeUsage({
+    input:combinedInput,
+    output:rawOutput,
+    cached:cacheRead,
+    total:combinedTotal,
+    reasoning
+   });
+  }
+ }
+ return null;
+}
 function sumUsages(list){
  if(!list.length||list.some(u=>!u))return null;
  const add=(k)=>list.every(u=>u[k]!==null)?list.reduce((a,u)=>a+u[k],0):null;
@@ -194,7 +224,7 @@ register({
   if(finals.length!==1||events.at(-1)!==finals[0])return {error:'worker_failed',usage:null,diagnostic:{reason:'invalid_result_frame',results:finals.length,eventCount:events.length,lastEvent:events.at(-1)?.event??null}};
   const result=finals[0].result;
   const tool=events.some(e=>e.step_update?.step_type==='tool');
-  const usage=tokens(result?.usage);
+  const usage=agyTokens(result?.usage);
   // invocation() sends exactly one JSON line and closes stdin. With a schema
   // agy can emit a second user_input before finish for the same result.
   const inputs=events.map(e=>e.step_update).filter(s=>s?.step_type==='user_input');
@@ -372,5 +402,5 @@ const names=()=>Object.fromEntries(all().map(a=>[a.id,a.name]));
 module.exports={
  register,all,ids,get,has,cliIds,ledgerIds,liveIds,names,identityOf,collaborationKind,paramCapabilitiesOf,
  FORBIDDEN_KEYS,isForbiddenKey,validGroupId,PARAM_DELIVERY_MODES,
- normalizeUsage,tokens,dshTokens,sumUsages,parseContent,dshPatch,quotaCap,validSlug,schema
+ normalizeUsage,tokens,dshTokens,agyTokens,sumUsages,parseContent,dshPatch,quotaCap,validSlug,schema
 };
