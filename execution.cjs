@@ -158,14 +158,17 @@ async function dispatch(work,args,signal,rec){
  }finally{active=false;clearTimeout(timer)}
 }
 function account(rec,response){
- const usage=W.normalizeUsage(response.usage??{});
+ const usage=W.normalizeUsage(response?.usage??{});
  // A metered request needs an input/output split to price the receipt.
+ // CLI exitCode === 0 alone never confirms billing when usage is missing.
  if(usage&&(rec.pool!=='ds'||usage.input!==null&&usage.output!==null)){
-  rec.usage=usage;rec.usageStatus='confirmed';
+  rec.usage=usage;rec.usageStatus='confirmed';rec.usageSource='official_receipt';
  }else{
-  const preflight=response.submitted===false||response.submitted==null&&
-   ['missing','launch','context_limit','no_key'].includes(response.error);
-  rec.usageStatus=preflight&&response.error&&response.usage==null?'not_submitted':'unknown';
+  const preflight=response?.submitted===false||response?.submitted==null&&
+   ['missing','launch','context_limit','no_key'].includes(response?.error);
+  const notSent=preflight&&response?.error&&response?.usage==null;
+  rec.usageStatus=notSent?'not_submitted':'unknown';
+  rec.usageSource=notSent?null:'unknown';
  }
 }
 const money=cents=>'¥'+(cents/100).toFixed(2);
@@ -506,7 +509,7 @@ async function executeBranch({ledger,work,limits,signal},candidate,rec){
   if(!args.grant)throw Error('提交状态待核对。');
   rec.usageStatus='unknown';
  }
- ledger.settle(rec.callId,rec.usageStatus,rec.usage?.total??0);
+ ledger.settle(rec.callId,rec.usageStatus,rec.usage?.total??0,0,false,{usageSource:rec.usageSource});
  if(signal.aborted)rec.state='cancelled';
  if(rec.state!=='returned'||rec.usageStatus!=='confirmed')return null;
  if(!outputs(task,response.content)){rec.state='invalid_output';return null}
@@ -691,7 +694,7 @@ function executor({dir,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(
     }
    }
    job.stage='ledger';
-   ledger.settle(key,rec.usageStatus,rec.usage?.total??0,rec.estimatedCents??0);
+   ledger.settle(key,rec.usageStatus,rec.usage?.total??0,rec.estimatedCents??0,false,{usageSource:rec.usageSource});
    job.shared=safeSummary(ledger.view({resets}));
    // An uncertain charge is a terminal stop, even with a second ready pool.
    if(rec.usageStatus==='unknown'){

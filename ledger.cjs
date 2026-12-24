@@ -8,6 +8,12 @@ const A=require('./adapters.cjs');
 const PERIOD=300*60000, units=['calls','tokens','apiCents'];
 const LEVELS=['easy','normal','hard'];
 const OVERRIDES=['borderline','exhaustion'];
+const USAGE_SOURCES=Object.freeze(['official_receipt','verified_bill','manual_estimate','unknown']);
+const LEARNABLE_SOURCES=new Set(['official_receipt','verified_bill']);
+const CONFIRMED_SOURCES=new Set(['official_receipt','verified_bill','manual_estimate']);
+function codedError(message,code){
+ const err=Error(message);err.code=code;return err;
+}
 const validPool=pool=>!A.isForbiddenKey(pool)&&(A.has(pool)||A.validSlug(pool));
 const validId=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}:[1-6]:[12]$/;
 const GROUP_KEYS=['maxCalls','maxTokens'];
@@ -81,6 +87,7 @@ function totalCaps(a,b){
  return {calls:tighterLimit(a?.calls,b.calls),tokens:tighterLimit(a?.tokens,b.tokens)};
 }
 function poolCap(id,baseLimits,env=process.env){
+ if(typeof id!=='string'||A.isForbiddenKey(id))throw codedError('无效逻辑池编号。','FORBIDDEN_KEY');
  const slug=id.toUpperCase().replace(/[^A-Z0-9]/g,'_');
  const rawCalls=env['ROUTELAB_'+slug+'_CALLS']??env.ROUTELAB_POOL_CALLS;
  const parsedCalls=rawCalls!==undefined?Number(rawCalls):baseLimits.calls;
@@ -109,15 +116,16 @@ function quantile(sorted,q){
 }
 function buildMemory(records){
  const buckets=new Map();
- const settled=[...records.values()].filter(r=>r.state==='confirmed'&&r.tokens>0)
+ const settled=[...records.values()].filter(r=>r.state==='confirmed'&&r.tokens>0&&LEARNABLE_SOURCES.has(r.usageSource))
   .sort((a,b)=>(a.settledAt??a.at)-(b.settledAt??b.at));
  for(const r of settled){
+  if(A.isForbiddenKey(r.pool))continue;
   const key=r.pool+':'+inferLevel(r);
   let list=buckets.get(key);
   if(!list)buckets.set(key,list=[]);
   list.push(r.tokens);
  }
- const out={};
+ const outMap=new Map();
  for(const [key,allVals] of buckets){
   const vals=allVals.slice(-20),n=vals.length;
   let wSum=0,meanSum=0;
@@ -133,17 +141,19 @@ function buildMemory(records){
   }
   const weightedStd=Math.round(Math.sqrt(varSum/wSum));
   const sorted=vals.slice().sort((a,b)=>a-b);
-  out[key]={
+  outMap.set(key,{
    samples:n,last:vals[n-1],min:sorted[0],max:sorted[n-1],
    weightedMean,weightedStd,
    p25:quantile(sorted,0.25),p50:quantile(sorted,0.5),p85:quantile(sorted,0.85)
-  };
+  });
  }
- return out;
+ return Object.fromEntries(outMap);
 }
 function estimateBand(memory,pool,level,staticPrior,floor=0){
+ if(typeof pool!=='string'||A.isForbiddenKey(pool))throw codedError('无效逻辑池编号。','FORBIDDEN_KEY');
  const prior=Math.max(500,Math.round(staticPrior||500));
- const stat=memory?.[pool+':'+level];
+ const key=pool+':'+level;
+ const stat=memory instanceof Map?memory.get(key):(memory&&typeof memory==='object'&&Object.hasOwn(memory,key)?memory[key]:undefined);
  if(!stat||!stat.samples){
   const base=Math.max(prior,floor);
   return {
@@ -302,13 +312,26 @@ function apply(s,e){
    }
   }
   if(type==='submit'&&r.state==='reserved'&&d===null)r.state='submitted';
-  else if(type==='unknown'&&r.state==='submitted'&&d===null){recordSettlement(s,r,type,d);r.state='unknown'}
-  else if(['confirmed','not_submitted'].includes(type)&&keys(d,['tokens','apiCents','manual'])&&
+  else if(type==='unknown'&&r.state==='submitted'&&(d===null||(keys(d,['usageSource'])&&d.usageSource==='unknown'))){
+   recordSettlement(s,r,type,d);r.state='unknown';r.usageSource='unknown';
+  }else if(['confirmed','not_submitted'].includes(type)&&allowedKeys(d,['tokens','apiCents','manual'],['usageSource'])&&
     integer(d.tokens)&&integer(d.apiCents)&&(!d.apiCents||r.pool==='ds')&&
     (type==='confirmed'?d.tokens>0&&r.state!=='reserved':!d.tokens&&!d.apiCents)&&
     d.manual===(r.state==='unknown')){
+   let usageSource;
+   if(type==='confirmed'){
+    if(Object.hasOwn(d,'usageSource')){
+     if(!CONFIRMED_SOURCES.has(d.usageSource)||(d.manual&&d.usageSource==='official_receipt'))corrupt();
+     usageSource=d.usageSource;
+    }else{
+     usageSource=d.manual?'manual_estimate':'official_receipt';
+    }
+   }else{
+    if(Object.hasOwn(d,'usageSource')&&d.usageSource!==null&&d.usageSource!=='not_submitted')corrupt();
+    usageSource=null;
+   }
    recordSettlement(s,r,type,d);
-   Object.assign(r,d,{state:type,settledAt:at});
+   Object.assign(r,d,{state:type,usageSource,settledAt:at});
   }else corrupt();
  }
  s.seq=e.seq;s.at=e.at;s.prev=hash(JSON.stringify(e));
@@ -412,7 +435,7 @@ function summary(s,limits,now,{resets={},poolIsolated,totals,env,poolGroupMap=ne
   if(ps&&ps.active&&r.settledAt>=ps.from){
    ps.spent.calls++;ps.spent.tokens+=r.tokens;ps.spent.apiCents+=r.apiCents;
    const bucket=floorsMap.get(r.pool);
-   if(bucket&&r.tokens>r.estimate)bucket.set(String(r.estimate),Math.max(bucket.get(String(r.estimate))||0,r.tokens));
+   if(bucket&&LEARNABLE_SOURCES.has(r.usageSource)&&r.tokens>r.estimate)bucket.set(String(r.estimate),Math.max(bucket.get(String(r.estimate))||0,r.tokens));
   }
   if(gs){
    const inGroupWindow=gs.hasGroupWindow?(gs.active&&r.settledAt>=gs.from):!!(ps&&ps.active&&r.settledAt>=ps.from);
@@ -570,9 +593,19 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   return v;
  }
  function reserve({id,pool,tokens,estimate=tokens,apiCents=0,revision,level,override,windowUntil,resets,dependencyTokens,workflowId,workflowLimits}){
+  const safeResets=new Map();
+  if(resets&&typeof resets==='object'&&!Array.isArray(resets)){
+   for(const [k,val] of entriesOf(resets)){
+    if(A.isForbiddenKey(k))return 'denied';
+    safeResets.set(k,val);
+   }
+  }
+  const resolvedResets=safeResets.size?Object.fromEntries(safeResets):
+   (typeof pool==='string'&&!A.isForbiddenKey(pool)&&windowUntil!==undefined?{[pool]:windowUntil}:{});
   return change((s,v)=>{
    if(typeof id!=='string'||A.isForbiddenKey(id)||!validId.test(id))return {result:'denied'};
    if(typeof pool!=='string'||A.isForbiddenKey(pool)||!validPool(pool))return {result:'denied'};
+   if(!integer(tokens)||!tokens||!integer(estimate)||!estimate||!integer(apiCents))return {result:'denied'};
    if(s.records.has(id))return {result:'duplicate'};
    if(revision!==undefined&&revision!==v.revision)return {result:'changed'};
    const identity=resolveIdentity(pool),gid=identity.budgetGroupId;
@@ -618,7 +651,24 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    if(override&&OVERRIDES.includes(override))data.override=override;
    if(ps.resetSource==='official')data.windowUntil=Date.parse(ps.until);
    return {event:{id,type:'reserve',data},result:'reserved'};
-  },{resets:resets??{[pool]:windowUntil}});
+  },{resets:resolvedResets});
+ }
+ function reserveCall(req={}){
+  const {id,pool,tokens,estimate=tokens,apiCents=0}=req;
+  if(typeof id!=='string'||A.isForbiddenKey(id))return {ok:false,status:'denied',code:A.isForbiddenKey(id)?'FORBIDDEN_KEY':'INVALID_CALL_ID'};
+  if(!validId.test(id))return {ok:false,status:'denied',code:'INVALID_CALL_ID'};
+  if(typeof pool!=='string'||A.isForbiddenKey(pool))return {ok:false,status:'denied',code:'FORBIDDEN_KEY'};
+  if(!integer(tokens)||tokens<=0||!integer(estimate)||estimate<=0||!integer(apiCents))return {ok:false,status:'denied',code:'INVALID_SAFE_INTEGER'};
+  const status=reserve(req);
+  if(status==='reserved')return {ok:true,status,code:'RESERVED'};
+  if(status==='duplicate')return {ok:false,status,code:'DUPLICATE_CALL_ID'};
+  if(status==='changed')return {ok:false,status,code:'REVISION_CHANGED'};
+  const v=view({resets:req.resets});
+  const gid=resolveIdentity(pool).budgetGroupId;
+  const bg=v.budgetGroups[gid];
+  if(bg?.frozen||v.blockedGroups.includes(gid))return {ok:false,status,code:'BUDGET_GROUP_FROZEN'};
+  if(bg?.exhausted||(bg?.limits.maxTokens!==null&&tokens>bg.remaining.tokens))return {ok:false,status,code:'BUDGET_GROUP_EXHAUSTED'};
+  return {ok:false,status,code:'DENIED'};
  }
  // Acquire in deterministic slot order. Each CAS checks the latest balances;
  // a revision race invalidates the whole preview, never launch a partial pair.
@@ -657,18 +707,47 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   grants.set(token,{id:args.id,model:args.model,effort:args.effort,task:args.task});
   return token;
  }
- function settle(id,state,tokens=0,apiCents=0,manual=false){
-  if(!['unknown','not_submitted','confirmed'].includes(state))throw Error('无效结算类型。');
+ function settle(id,state,tokens=0,apiCents=0,manual=false,opts={}){
+  if(typeof id!=='string'||A.isForbiddenKey(id)||!validId.test(id))throw codedError('无效调用编号。',A.isForbiddenKey(id)?'FORBIDDEN_KEY':'INVALID_CALL_ID');
+  const normalized=state==='unknown_frozen'?'unknown':state;
+  if(!['unknown','not_submitted','confirmed'].includes(normalized))throw codedError('无效结算类型。','INVALID_TRANSITION');
+  if(!integer(tokens)||!integer(apiCents))throw codedError('结算数值必须为安全非负整数。','INVALID_SAFE_INTEGER');
+  const hasExplicitSource=opts&&typeof opts==='object'&&Object.hasOwn(opts,'usageSource')&&opts.usageSource!==undefined;
+  let usageSource;
+  if(normalized==='unknown')usageSource='unknown';
+  else if(normalized==='not_submitted')usageSource=null;
+  else{
+   usageSource=hasExplicitSource?opts.usageSource:(manual?'manual_estimate':'official_receipt');
+   if(!CONFIRMED_SOURCES.has(usageSource)||(manual&&usageSource==='official_receipt'))
+    throw codedError('无效用量来源分级。','INVALID_USAGE_SOURCE');
+  }
+  if(hasExplicitSource&&normalized==='unknown'&&opts.usageSource!=='unknown')
+   throw codedError('无效用量来源分级。','INVALID_USAGE_SOURCE');
   return change(s=>{
    const r=s.records.get(id);
-   if(!r)throw Error('没有该笔预留。');
+   if(!r)throw codedError('没有该笔预留。','UNKNOWN_CALL_ID');
    if(terminal(r)||r.state==='unknown'&&!manual){
-    if(r.state!==state||state!=='unknown'&&(r.tokens!==tokens||r.apiCents!==apiCents))throw Error('回执冲突，已拒绝重复入账。');
+    const sourceMismatch=normalized==='confirmed'&&hasExplicitSource&&r.usageSource!==usageSource;
+    if(r.state!==normalized||normalized!=='unknown'&&(r.tokens!==tokens||r.apiCents!==apiCents)||sourceMismatch)
+     throw codedError('回执冲突，已拒绝重复入账。','IDEMPOTENT_CONFLICT');
     return {result:false};
    }
-   if((manual?r.state!=='unknown':r.pid!==process.pid)||state==='unknown'&&(tokens||apiCents))throw Error('无法确认该笔调用。');
-   return {event:{id,type:state,data:state==='unknown'?null:{tokens,apiCents,manual}},result:true};
+   if((manual?r.state!=='unknown':r.pid!==process.pid)||normalized==='unknown'&&(tokens||apiCents))
+    throw codedError('无法确认该笔调用。','INVALID_TRANSITION');
+   const data=normalized==='unknown'?null:normalized==='confirmed'?{tokens,apiCents,manual,usageSource}:{tokens,apiCents,manual};
+   return {event:{id,type:normalized,data},result:true};
   });
+ }
+ function settleCall(id,{state,tokens=0,apiCents=0,manual=false,usageSource}={}){
+  const normalized=state==='unknown_frozen'?'unknown':state;
+  const resolvedSource=normalized==='unknown'?'unknown':normalized==='not_submitted'?null:
+   (usageSource!==undefined?usageSource:(manual?'manual_estimate':'official_receipt'));
+  try{
+   const applied=settle(id,state,tokens,apiCents,manual,usageSource!==undefined?{usageSource}:{});
+   return {ok:true,applied,duplicate:!applied,code:applied?'SETTLED':'DUPLICATE_CALL_ID',state:normalized,usageSource:resolvedSource};
+  }catch(err){
+   return {ok:false,applied:false,duplicate:err.code==='IDEMPOTENT_CONFLICT',code:err.code||'INVALID_TRANSITION',state:normalized,usageSource:resolvedSource,error:err.message};
+  }
  }
  // After a rejected branch promise, consult the durable marker. Unlaunched
  // reservations are refundable. A possible submission remains held.
@@ -693,6 +772,6 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   }
   return changed;
  }
- return {reserve,reserveWave,closeInterrupted,submit,settle,view,recover,poolIsolated:isolated};
+ return {reserve,reserveCall,reserveWave,closeInterrupted,submit,settle,settleCall,view,recover,poolIsolated:isolated};
 }
-module.exports={openLedger,checkWorkflow,consume,home,ensure,PERIOD,estimateBand,taskBand,outputPrior,poolCap,validateGroupLimits};
+module.exports={openLedger,checkWorkflow,consume,home,ensure,PERIOD,estimateBand,taskBand,outputPrior,poolCap,validateGroupLimits,USAGE_SOURCES,LEARNABLE_SOURCES};
