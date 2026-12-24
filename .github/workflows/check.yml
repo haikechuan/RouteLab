@@ -2,6 +2,9 @@ name: RouteLab
 on: [push, pull_request]
 permissions:
   contents: read
+concurrency:
+  group: routelab-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   verify:
     strategy:
@@ -10,10 +13,13 @@ jobs:
         os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - run: node build.cjs --check
       - run: node bench/check.cjs
+      - name: Run v0.9.x contract and Routing Kernel v2 suites
+        run: >-
+          node -e "const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),cp=require('node:child_process'); const env=require('./probes.cjs').childEnv(); delete env.ROUTELAB_IN_PROBE; for(const f of fs.readdirSync('bench').filter(x=>/^p[012]-.*\.cjs$/.test(x)).sort()){ const tmp=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'rl-p-')); try{ console.log('==>',f); const r=cp.spawnSync(process.execPath,['bench/'+f],{env:{...env,ROUTELAB_HOME:tmp},stdio:'inherit',windowsHide:true}); if(r.status!==0)process.exit(r.status||1); }finally{ fs.rmSync(tmp,{recursive:true,force:true,maxRetries:3}); } }"
       - run: node bench/measure.cjs
