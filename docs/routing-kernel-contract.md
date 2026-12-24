@@ -72,3 +72,8 @@ const receipt = await runWorker({ ...plan.selection, grant });
 kernel.settle(callId, { state: receipt.usage ? 'confirmed' : 'unknown_frozen', exitCode: receipt.exitCode, usage: receipt.usage, content: receipt.content });
 kernel.recordQualityFeedback(callId, { passed: receipt.passed, failureType: receipt.failureType, blockerCount: receipt.blockerCount });
 ```
+
+## 6. Reference Implementation & Diagnostics
+
+- Runnable L3 reference example (zero dependencies, offline): `examples/l3-orchestrator-example.cjs` (`node examples/l3-orchestrator-example.cjs`).
+- Headless DSH usage-split root-cause note (`@deepseek-ai/dsh 0.3.0-rc.4`): `docs/dsh-usage-root-cause.md`.
