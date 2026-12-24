@@ -106,6 +106,8 @@ function workflowView(s,workflow,{busy,stopping,preview,result}){
   artifacts:s.artifacts.map(({phase,round,slot,pool,sha256})=>({phase,round,slot,pool,sha256})),reviews:s.reviews,
   ...(preview?{preview:{state:preview.state,reason:preview.reason,planId:preview.planId,
    ...(preview.collaborationType?{collaborationType:preview.collaborationType}:{}),
+   ...(preview.routingReason?{routingReason:preview.routingReason}:{}),
+   ...(preview.timeoutSeconds&&preview.timeoutSeconds<180?{timeoutHint:'长任务建议超时 ≥ 300 秒'}:{}),
    assignments:preview.assignments,prompts:preview.decisions?.map(d=>d.prompt),timeoutSeconds:preview.timeoutSeconds}}:{}),
   ...(result?{last:{state:result.state,planId:result.planId,receipts:result.receipts,tokens:result.tokens,
    unaccountedCalls:result.unaccountedCalls}}:{})};
