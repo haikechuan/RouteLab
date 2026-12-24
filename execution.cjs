@@ -21,11 +21,21 @@ function lowBalanceThreshold(env=process.env){
  const v=Number(env.ROUTELAB_LOW_BALANCE_CENTS??LOW_BALANCE_DEFAULT);
  return Number.isSafeInteger(v)&&v>=0&&v<=1e7?v:LOW_BALANCE_DEFAULT;
 }
+function partnerWindowOf(t){
+ const partner=g=>/claude|gpt|partner/i.test(g)||!!g&&g===process.env.ROUTELAB_AGY_PARTNER_GROUP;
+ const groups=(t?.agy?.groups||[]).filter(g=>partner(g)&&g!==t?.agy?.selectedGroup);
+ if(groups.length!==1)return [];
+ return (t?.agy?.groupWindows||[]).filter(w=>w.group===groups[0]);
+}
 function resetsOf(t){
  const resets={};
  for(const id of ['codex','agy']){
   const w=t?.[id]?.windows?.find(x=>x.minutes===300&&x.reset);
   if(w?.reset)resets[id]=w.reset;
+ }
+ if(process.env.ROUTELAB_AGY_PARTNER==='1'){
+  const pw=partnerWindowOf(t).find(x=>x.minutes===300&&x.reset);
+  if(pw?.reset)resets.agyPartner=pw.reset;
  }
  return resets;
 }
@@ -339,8 +349,11 @@ function makePreparer(ledger,p,profile){
   const poolCalls={},poolTokens={};
   for(const id of R.all(s)){
    const r=s.pools[id],wasEnabled=r.enabled,adapter=A.get(id);
-   r.models=(r.models||[]).filter(x=>R.slug(x)&&(!t?.[id]?.models?.length?false:t[id].models.includes(x)));
+   const isPartner=id==='agyPartner',partnerEnabled=isPartner&&process.env.ROUTELAB_AGY_PARTNER==='1';
+   const tel=isPartner?t?.agy:t?.[id];
+   r.models=(r.models||[]).filter(x=>R.slug(x)&&(!tel?.models?.length?false:tel.models.includes(x)));
    if(!t||!adapter||avoid.has(id)||!r.models.length)r.enabled=false;
+   if(isPartner&&!partnerEnabled)r.enabled=false;
    const gid=shared.poolGroups?.[id]??(adapter?A.identityOf(id).budgetGroupId:null);
    const bg=gid?shared.budgetGroups?.[gid]:null;
    const groupBlocked=!!(bg?.frozen||(gid&&shared.blockedGroups?.includes(gid)));
@@ -349,6 +362,7 @@ function makePreparer(ledger,p,profile){
    if(blocked||busy||groupExhausted)r.enabled=false;
    if(id==='codex'&&t?.codex?.windows?.some(w=>w.minutes===300&&w.remaining<=0))r.enabled=false;
    if(id==='agy'&&(!t?.agy?.capabilities?.model||!t.agy.capabilities.structured||!r.models.every(R.gemini)))r.enabled=false;
+   if(partnerEnabled&&(!t?.agy?.capabilities?.model||!t.agy.capabilities.structured||!r.models.every(m=>/^(claude|gpt)[- .]/i.test(m))||partnerWindowOf(t).some(w=>w.minutes===300&&w.remaining<=0)))r.enabled=false;
    const pWin=shared.pools?.[id];
    poolCalls[id]=Math.min(pWin?.remaining.calls??0,bg?.remaining.calls??Infinity,planRemCalls);
    poolTokens[id]=Math.min(pWin?.remaining.tokens??0,bg?.remaining.tokens??Infinity,planRemTokens);

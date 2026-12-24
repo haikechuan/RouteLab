@@ -9,6 +9,8 @@ const count=n=>Number.isSafeInteger(n)&&n>=0&&n<1e10?n:null;
 const FORBIDDEN_KEYS=new Set(['__proto__','constructor','prototype']);
 const isForbiddenKey=k=>typeof k==='string'&&FORBIDDEN_KEYS.has(k.toLowerCase());
 const validSlug=id=>typeof id==='string'&&/^[a-z][a-z0-9_-]{1,23}$/.test(id)&&!isForbiddenKey(id);
+const PARTNER_POOL_IDS=new Set(['agyPartner']);
+const validPoolId=id=>validSlug(id)||PARTNER_POOL_IDS.has(id);
 const validGroupId=id=>typeof id==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,63}$/.test(id)&&!isForbiddenKey(id);
 
 // Reasoning and cached tokens are breakdowns, never additional charges.
@@ -142,8 +144,8 @@ function normalizeParamCapabilities(spec){
  return Object.freeze({reasoningEffort,maxOutputTokens});
 }
 function register(spec){
- if(!spec||typeof spec!=='object'||!validSlug(spec.id))throw Error('无效 Agent 适配器编号。');
- if(spec.poolId!==undefined&&(spec.poolId!==spec.id||!validSlug(spec.poolId)))throw Error('无效逻辑池编号。');
+ if(!spec||typeof spec!=='object'||!validPoolId(spec.id))throw Error('无效 Agent 适配器编号。');
+ if(spec.poolId!==undefined&&(spec.poolId!==spec.id||!validPoolId(spec.poolId)))throw Error('无效逻辑池编号。');
  if(spec.adapterId!==undefined&&!validSlug(spec.adapterId))throw Error('无效底层适配器编号。');
  if(spec.budgetGroupId!==undefined&&!validGroupId(spec.budgetGroupId))throw Error('无效共享预算组编号。');
  if(typeof spec.name!=='string'||!spec.name.trim()||spec.name.length>32)throw Error('无效 Agent 名称。');
@@ -259,6 +261,24 @@ register({
 });
 
 register({
+ id:'agyPartner',name:'Antigravity · Partner',adapterId:'agy',budgetGroupId:'agy_partner',
+ optInEnv:'ROUTELAB_AGY_PARTNER',
+ freshContext:true,startupTokens:2400,cli:'agy',kind:'subscription',quotaMode:'live',
+ abilities:roleScores('agyPartner',[94,93,94,94,93,93,91]),
+ efforts:['low','medium','high'],
+ paramCapabilities:{reasoningEffort:'native_param',maxOutputTokens:'prompt_guard'},
+ invocation(model,message,effort=null){
+  return registry.get('agy').invocation(model,message,effort);
+ },
+ decode(raw){
+  return registry.get('agy').decode(raw);
+ },
+ artifact(response,target){
+  return registry.get('agy').artifact(response,target);
+ }
+});
+
+register({
  id:'dsh',name:'DeepSeek Harness',freshContext:true,isolatedReview:true,startupTokens:2400,cli:'dsh',kind:'subscription',quotaMode:'ledger',abilities:roleScores('dsh'),
  models:['deepseek-flash','deepseek-v4-pro'],
  efforts:['off','low','high'],
@@ -365,7 +385,7 @@ function quotaCap(id,sharedLimits,env=process.env){
 }
 
 function identityOf(poolId,poolGroups){
- if(typeof poolId!=='string'||isForbiddenKey(poolId)||!validSlug(poolId))throw Error('无效逻辑池编号。');
+ if(typeof poolId!=='string'||isForbiddenKey(poolId)||!validPoolId(poolId))throw Error('无效逻辑池编号。');
  const entry=registry.get(poolId)||null;
  let override;
  if(poolGroups instanceof Map)override=poolGroups.get(poolId);
@@ -381,7 +401,7 @@ function collaborationKind(poolIds,poolGroups){
  return new Set(groups).size<groups.length?'same_group_multi_window':'heterogeneous_multi_group';
 }
 function paramCapabilitiesOf(poolId){
- if(typeof poolId!=='string'||isForbiddenKey(poolId)||!validSlug(poolId))throw Error('无效逻辑池编号。');
+ if(typeof poolId!=='string'||isForbiddenKey(poolId)||!validPoolId(poolId))throw Error('无效逻辑池编号。');
  const entry=registry.get(poolId)||null;
  const caps=entry?.paramCapabilities??{reasoningEffort:'prompt_guard',maxOutputTokens:'prompt_guard'};
  return {
@@ -399,8 +419,9 @@ const ledgerIds=()=>all().filter(a=>a.quotaMode==='ledger').map(a=>a.id);
 const liveIds=()=>all().filter(a=>a.quotaMode==='live').map(a=>a.id);
 const names=()=>Object.fromEntries(all().map(a=>[a.id,a.name]));
 
+const isEnabled=entry=>!entry?.optInEnv||process.env[entry.optInEnv]==='1';
 module.exports={
- register,all,ids,get,has,cliIds,ledgerIds,liveIds,names,identityOf,collaborationKind,paramCapabilitiesOf,
- FORBIDDEN_KEYS,isForbiddenKey,validGroupId,PARAM_DELIVERY_MODES,
+ register,all,ids,get,has,cliIds,ledgerIds,liveIds,names,identityOf,collaborationKind,paramCapabilitiesOf,isEnabled,
+ FORBIDDEN_KEYS,isForbiddenKey,validGroupId,validPoolId,PARAM_DELIVERY_MODES,
  normalizeUsage,tokens,dshTokens,agyTokens,sumUsages,parseContent,dshPatch,quotaCap,validSlug,schema
 };

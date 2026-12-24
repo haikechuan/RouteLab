@@ -2,6 +2,7 @@
 // Orchestrator-agnostic L1 routing and budget scheduling kernel.
 // Exposes the three standard hooks: advise / reserve+submit+settle / recordQualityFeedback.
 // Contains zero workflow-specific stage names. Zero external dependencies.
+const fs=require('node:fs'),path=require('node:path');
 const defaultAdapters=require('./adapters.cjs');
 
 const ROLES=Object.freeze(['proposal','review','implementation','acceptance','general']);
@@ -226,6 +227,19 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
  const decisionTrace=[];
 
  function lockKey(runId,role){return runId+'\0'+role}
+ const abilityStats=new Map(); // `${adapterId}|${model}|${role}` -> { passes, total }
+ function abilityKey(adapterId,model,role){
+  return [adapterId??'unknown',model??'default',role??'general'].join('|');
+ }
+ function effectiveAbility(adapterId,model,role,priorAbility){
+  const prior=isSafeNonNegInt(priorAbility,100)?priorAbility:85;
+  if(adapters.isForbiddenKey(adapterId)||adapters.isForbiddenKey(model)||adapters.isForbiddenKey(role))return prior;
+  const stat=abilityStats.get(abilityKey(adapterId,model,role));
+  if(!stat||!stat.total)return prior;
+  const w=Math.min(0.45,stat.total/(stat.total+4));
+  const observed=100*(stat.passes/stat.total);
+  return Math.max(0,Math.min(100,Math.round((1-w)*prior+w*observed)));
+ }
 
  function buildCandidates(budgetContext,shared){
   if(Array.isArray(budgetContext?.candidates)){
@@ -233,7 +247,8 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
     if(!c||typeof c!=='object'||Array.isArray(c))throw codedError('无效候选资源','INVALID_CANDIDATE');
     assertNoForbiddenKeys(c,adapters);
     const poolId=c.poolId??c.pool;
-    if(typeof poolId!=='string'||adapters.isForbiddenKey(poolId)||!adapters.validSlug(poolId))
+    const okPool=typeof adapters.validPoolId==='function'?adapters.validPoolId(poolId):adapters.validSlug(poolId);
+    if(typeof poolId!=='string'||adapters.isForbiddenKey(poolId)||!okPool)
      throw codedError('无效候选池编号','INVALID_CANDIDATE');
     const adapter=adapters.get(poolId);
     const ident=adapter?adapters.identityOf(poolId,shared?.poolGroups):{
@@ -274,7 +289,7 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
   }
   const list=[];
   for(const a of adapters.all()){
-   if(a.legacy||!a.cli)continue;
+   if(a.legacy||!a.cli||(typeof adapters.isEnabled==='function'&&!adapters.isEnabled(a)))continue;
    const ident=adapters.identityOf(a.id,shared?.poolGroups);
    const bg=shared?.budgetGroups?.[ident.budgetGroupId]??null;
    const pw=shared?.pools?.[a.id]??null;
@@ -556,6 +571,7 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
    budgetBreakdown,
    stopOptions:completionFeasible?[]:[...ESCALATION_OPTIONS],
    routingPolicy:{
+    role:task.role,
     lockedReason,
     escalated:!!lock,
     effortSource
@@ -605,7 +621,7 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
     poolId:pool,
     budgetGroupId:sel.budgetGroupId??pool,
     model:sel.model??null,
-    role:plan.role??null,
+    role:plan.role??plan.routingPolicy?.role??null,
     difficulty:plan.difficulty??null,
     reasoningEffort:sel.reasoningEffort??null,
     maxOutputTokens:sel.maxOutputTokens??null,
@@ -702,6 +718,11 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
   const role=outcome.role??reg.role??'general';
   if(!ROLES.includes(role))throw codedError('无效任务角色','INVALID_ROLE');
   const lk=lockKey(runId,role);
+  if(reg.adapterId&&reg.model){
+   const ak=abilityKey(reg.adapterId,reg.model,role);
+   const prev=abilityStats.get(ak)??{passes:0,total:0};
+   abilityStats.set(ak,{passes:prev.passes+(passed?1:0),total:prev.total+1});
+  }
 
   let action='accept',escalate=false,adjustOutputCeiling=false,lockedEffort=null,nextMaxOutputTokens=null;
   if(!passed){
@@ -750,13 +771,22 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
   submit,
   settle,
   recordQualityFeedback,
+  effectiveAbility,
+  abilityStats:()=>Object.fromEntries(abilityStats),
   history:()=>structuredClone(decisionTrace),
   feedback:callId=>feedbackLog.get(callId)??null
  });
 }
 
+function loadModelProfile(filePath=process.env.ROUTELAB_MODEL_PROFILE||path.join(__dirname,'model-profiles.json')){
+ if(!filePath||typeof filePath!=='string'||!fs.existsSync(filePath))return null;
+ const parsed=JSON.parse(fs.readFileSync(filePath,'utf8'));
+ assertNoForbiddenKeys(parsed,defaultAdapters);
+ return parsed;
+}
+
 module.exports={
- createRoutingKernel,
+ createRoutingKernel,loadModelProfile,
  ROLES,DIFFICULTIES,CRITICALITIES,ADMISSION_DECISIONS,BUDGET_VIEW_MODES,
  FAILURE_TYPES,PARAM_DELIVERY_MODES,ESCALATION_OPTIONS,REASONING_EFFORTS,SETTLE_STATES,
  computeOutputCeiling,estimateBaseline,estimateCost5D,
