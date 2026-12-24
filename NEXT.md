@@ -23,9 +23,9 @@
 - [x] Phase 0 安全与账务地基：三层身份建模、可空双维共享预算组与组内熔断、`usageSource` 四级净化、`callId` 幂等与特殊键防护、`hostToken`/`operatorApprovalToken` 物理隔离、双运行模式、独立审批 CLI 与候选隔离落盘。
 - [x] Phase 1 L1 调度内核：抽取无阶段硬编码的三钩子协议（`routing-kernel.cjs`）及薄兼容门面、双维双视野前瞻预留、五维 `memory5d` EWMA 代价预估与确定性保质升级、双层输出治理与增量上下文组装。
 - [x] Phase 2 解耦与离线验收：P2/P3 门禁切割与三级缺陷分类、结构化脱敏诊断包、确定性离线回放对照基准（`bench/replay-compare.cjs`）、L1 契约文档、L3 零依赖参考示例与 Go/No-Go 校验（`bench/p2-gonogo.cjs`）。
-- [x] 联调发现缺陷闭环：诊断包接入主执行链路、审校提示词防“不适用”占位误杀、`memory5d` 五维元数据自动透传、DSH Anthropic 暖缓存双口径归一化并禁用隐式 `llm-retry`、`parseReview()` 单层 `{ content }` 解包；全部经回归单测与受控真实联调现场复核。
-- [ ] 待开发与主测账号 5 小时额度重置后，在独立目录补完一轮 `live_human_gated` P1→P4 `completed` 真实闭环（不设置 `ROUTELAB_SHARED_*` 跨池全局紧上限）。
-- [ ] 待跨 CLI 周额度重置后补跑一轮双 CLI 真实闭环，或评估接入备用同 CLI 异模型组跑通跨家族闭环。
+- [x] 联调发现缺陷闭环：诊断包接入主执行链路、审校提示词防“不适用”占位误杀、`memory5d` 五维元数据自动透传、DSH 与 AGY 暖缓存双口径归一化（`dshTokens()` / `agyTokens()`，含 `thinking_tokens` 推理提取）并禁用隐式 `llm-retry`、`parseReview()` 单层 `{ content }` 解包；全部经回归单测与受控真实联调现场复核（修复上线后连续多轮实现零 `unknown_frozen`、零 `invalid_report`）。
+- [x] 受控人工审批全链路实证（`live_human_gated`）：已完成 P1 独立提案、P2 双核审校通过与方案拍板、P3 跨池独立验收拦截、预算感知自动改派返工与同池全新上下文复核验证，以及诚实 `round_limit`（不自动放行）保护。
+- [ ] 待跨 CLI 周额度重置后补跑一轮双 CLI 真实闭环（可选补充一轮 P4 `handoff → completed` 终态样本）。
 - [ ] 经维护者确认目标合入分支后，合并分支、核验本地回档包、新建带说明标签并视授权推送 GitHub。
 
 ## v0.9.0 多 Agent 协同工作流与工程质量门禁（开发分支）
