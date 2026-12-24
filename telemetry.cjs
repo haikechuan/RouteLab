@@ -431,7 +431,7 @@ function apply(s,t,{strict=false,profile}={}){
  const windows=grouped.filter(w=>groups.length===1&&w.group===groups[0]);
  const subs={codex:t.codex,agy:t.agy};
  if(valid&&personal&&windows.length===2&&[300,10080].every(m=>windows.some(w=>w.minutes===m&&pct(w.remaining)&&(!w.reset||Date.parse(w.reset)>seen)))){
-  grant('agyPartner',{...R.init().pools.agy,...s.pools.agyPartner,enabled:true,name:'Antigravity · Partner'},[94,93,94]);
+  grant('agyPartner',{...R.init().pools.agy,...s.pools.agyPartner,enabled:true,name:'Antigravity · Partner',adapterId:'agy',budgetGroupId:'agy_partner'},[94,93,94]);
   subs.agyPartner={state:'ok',windows,models:t.agy.models};
  }
  for(const [id,r] of Object.entries(subs)){

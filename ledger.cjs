@@ -232,7 +232,7 @@ function estimateBand(memory,pool,level,staticPrior,floor=0){
 const tighter=(a,b)=>Object.fromEntries(units.map(k=>[k,Math.min(a[k],b[k])]));
 function officialReset(pool,value,now){
  const ts=parseReset(value);
- return ['codex','agy'].includes(pool)&&integer(ts,1e15)&&ts>now&&ts<=now+PERIOD?ts:null;
+ return ['codex','agy','agyPartner'].includes(pool)&&integer(ts,1e15)&&ts>now&&ts<=now+PERIOD?ts:null;
 }
 function parseReset(value){
  if(typeof value==='number'&&Number.isFinite(value)&&value>0)return value;

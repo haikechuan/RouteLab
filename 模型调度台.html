@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-X+YOmra5xewU2fgSgNWNdto1s5CUviUyB2J/M8sghxM=' 'sha256-lF9t2WlyTzCMxYwjqmz7zdwmJKY89zdTylEmiffFm6o='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ULrmm1fG6dY01w5wr6geDI74Sou/EdCLqgE74Yhs/PA=' 'sha256-lF9t2WlyTzCMxYwjqmz7zdwmJKY89zdTylEmiffFm6o='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>RouteLab · 模型调度台</title>
 <style>
 *{box-sizing:border-box}
@@ -350,9 +350,41 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
   const oldLabels=['前端开发','后端开发','通用编码'];
   const roleGuide=labels=>labels.map((label,i)=>label+(roleSpecs[i]?'（'+roleSpecs[i][6]+'）':'')).join('、');
   const scores={
-    codex:[89,97,96,97,96,94,87],agy:[96,91,92,93,94,95,91],ds:[83,87,91,84,85,88,94],
+    codex:[89,97,96,97,96,94,87],agy:[96,91,92,93,94,95,91],agyPartner:[94,93,94,94,93,93,91],ds:[83,87,91,84,85,88,94],
     dsh:[84,88,92,86,87,89,94],qoder:[87,89,90,86,88,90,86],opencode:[85,87,89,85,87,89,85]
   };
+  let tierPatternConfig={
+    codex:[/\b(luna|mini|nano|spark)\b/,/\b(sol|terra)\b/,/\b(astra|pro|max)\b/],
+    default:[/\b(flash|hydrogen|lite|haiku)\b/,/\b(carbon|sonnet)\b/,/\b(neon|opus|pro)\b/]
+  };
+  let economyRules=[{role:'docs',poolId:'dsh',bonus:32}];
+  // Declarative profile loader (pure, browser-safe; never reads filesystem).
+  function applyModelProfile(profile){
+    if(!profile||typeof profile!=='object'||Array.isArray(profile))throw Error('无效模型定位画像。');
+    const forbidden=new Set(['__proto__','constructor','prototype']);
+    if(profile.abilities&&typeof profile.abilities==='object'&&!Array.isArray(profile.abilities)){
+      for(const id of Object.keys(profile.abilities)){
+        if(forbidden.has(id.toLowerCase()))throw Error('模型画像含非法键名。');
+        const arr=profile.abilities[id];
+        if(!Array.isArray(arr)||arr.length!==defaultRoles.length||arr.some(n=>!Number.isSafeInteger(n)||n<0||n>100))
+          throw Error('无效模型能力分：'+id);
+        scores[id]=arr.slice();
+      }
+    }
+    if(profile.tierPatterns&&typeof profile.tierPatterns==='object'&&!Array.isArray(profile.tierPatterns)){
+      for(const key of Object.keys(profile.tierPatterns)){
+        if(forbidden.has(key.toLowerCase()))throw Error('模型画像含非法键名。');
+        const list=profile.tierPatterns[key];
+        if(!Array.isArray(list)||list.length!==3||list.some(p=>typeof p!=='string'))
+          throw Error('无效档位正则：'+key);
+        tierPatternConfig[key]=list.map(p=>new RegExp(p,'i'));
+      }
+    }
+    if(Array.isArray(profile.economyRules)){
+      economyRules=profile.economyRules.filter(r=>r&&typeof r==='object'&&typeof r.role==='string'&&typeof r.poolId==='string'&&Number.isSafeInteger(r.bonus)&&r.bonus>=0&&r.bonus<=100);
+    }
+    return {abilities:Object.fromEntries(Object.entries(scores).map(([k,v])=>[k,v.slice()])),economyRules:economyRules.slice()};
+  }
   // An unknown adapter has no specialist ratings. Its generic coding score is the fallback.
   function roleScores(id,base){
     const defaults=Object.hasOwn(scores,id)?scores[id]:null;
@@ -433,9 +465,7 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
     const label=x.toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
     const strength=label.match(/\b(xhigh|extra high|high|medium|low|standard|fast)(?: thinking| effort)?$/);
     if(strength)return k===({low:0,fast:0,medium:1,standard:1,high:2,xhigh:2,'extra high':2})[strength[1]];
-    const rules=agent==='codex'?
-      [/\b(luna|mini|nano|spark)\b/,/\b(sol|terra)\b/,/\b(astra|pro|max)\b/]:
-      [/\b(flash|hydrogen|lite|haiku)\b/,/\b(carbon|sonnet)\b/,/\b(neon|opus|pro)\b/];
+    const rules=Object.hasOwn(tierPatternConfig,agent)?tierPatternConfig[agent]:tierPatternConfig.default;
     const found=rules.findIndex(re=>re.test(label));
     if(found>=0)return found===k;
     return k===1&&agent==='codex'&&/\b(gpt|codex)\b/.test(label);
@@ -801,8 +831,8 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
     // Positioning doesn't consult live balances. A small task gets little extra value from peak ability.
     const skill=easy?Math.min(q,t.target)+Math.max(0,q-t.target)*.12:hard?q*1.6:q;
     const preference=pref?(easy||hard?1:s.mode==='balanced'?25:1):0;
-    const lightDoc=defaultRoles[t.role]==='docs'&&id==='dsh'&&st==='ok';
-    const economy=easy&&local&&meets?36:easy&&(isApi||lightDoc)&&meets?32:0;
+    const ecoRule=st==='ok'?economyRules.find(r=>r.role===defaultRoles[t.role]&&r.poolId===id):null;
+    const economy=easy&&local&&meets?36:easy&&(isApi||ecoRule)&&meets?(ecoRule?.bonus??32):0;
     const base=skill+preference+economy;
     const opportunityCost=isApi||local?0:opportunity(p,req,free,t.n,c);
     const factor=c[s.mode];
@@ -1135,7 +1165,7 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
     }
     return best;
   }
-  const lib={reviewFloor,selectWave,need,opportunity,tieRanks,dsModel,slug,gemini,guessRole,defaultRoles,roleScores,roleGuide,fillLegacyRoles,topology,defaults,settings,apiCost,roleNames,validateProfile,recommend,quote,profile,compare,catalog,fit,init,copy,applyPreset,available,status,plan,run,ids,names,roles,templates,policies,presets,
+  const lib={applyModelProfile,reviewFloor,selectWave,need,opportunity,tieRanks,dsModel,slug,gemini,guessRole,defaultRoles,roleScores,roleGuide,fillLegacyRoles,topology,defaults,settings,apiCost,roleNames,validateProfile,recommend,quote,profile,compare,catalog,fit,init,copy,applyPreset,available,status,plan,run,ids,names,roles,templates,policies,presets,
     all,api,name,examples,levels,cap,split,detect,describe,setProject,addModel,removeModel,advance,promptFor,parseAdvice};
   if(typeof module!=='undefined'&&module.exports)module.exports=lib;
   else root.Router=lib;
