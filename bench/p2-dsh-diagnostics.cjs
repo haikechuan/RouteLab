@@ -146,6 +146,42 @@ async function testLiveDiagnosticWiringAnd5DMemory(base){
  assert.equal(firstEntry.ewmaOutput,3400);
 }
 
+function testDshCachedUsageAndRetryPatch(){
+ const A=require('../adapters.cjs');
+ // Warm-cache Anthropic/DeepSeek split where cacheReadTokens > inputTokens
+ const warmRaw=[
+  JSON.stringify({type:'session',sessionId:'s-warm'}),
+  JSON.stringify({type:'status',phase:'step_end',turn:1,step:1,usage:{inputTokens:415,outputTokens:2800,cacheReadTokens:2560,totalTokens:5775}}),
+  JSON.stringify({type:'final',sessionId:'s-warm',reason:{kind:'completed'},text:'{"content":"warm ok"}'})
+ ].join('\n');
+ const warm=W.decode('dsh',warmRaw);
+ assert.equal(warm.content,'warm ok');
+ assert.deepEqual(warm.usage,{input:2975,output:2800,cached:2560,total:5775,reasoning:null});
+
+ // Partial-cache Run 1 style split
+ const partial=A.dshTokens({inputTokens:2719,outputTokens:26180,cacheReadTokens:256,totalTokens:29155});
+ assert.deepEqual(partial,{input:2975,output:26180,cached:256,total:29155,reasoning:null});
+
+ // OpenAI-style compatibility preserved
+ const openai=A.dshTokens({inputTokens:120,outputTokens:30,cacheReadTokens:10,totalTokens:150});
+ assert.deepEqual(openai,{input:120,output:30,cached:10,total:150,reasoning:null});
+
+ // Forged mismatched split MUST still fail and report invalid_step_usage
+ const badRaw=[
+  JSON.stringify({type:'status',phase:'step_end',turn:1,step:1,usage:{inputTokens:100,outputTokens:50,cacheReadTokens:120,totalTokens:150}}),
+  JSON.stringify({type:'final',sessionId:'s-bad',reason:{kind:'completed'},text:'{"content":"bad"}'})
+ ].join('\n');
+ const bad=W.decode('dsh',badRaw);
+ assert.equal(bad.usage,null);
+ assert.equal(bad.diagnostic.reason,'invalid_step_usage');
+ assert.equal(bad.diagnostic.invalidUsageSteps,1);
+ assert.equal(bad.diagnostic.missingUsageSteps,0);
+
+ // Hidden retry plugin disabled in dshPatch()
+ const patch=A.dshPatch({model:'deepseek-flash',effort:'low'});
+ assert(patch.includes('- id: llm-retry\n  disabled: true'));
+}
+
 async function main(){
  const base=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'rl-p2-diag-'));
  try{
@@ -153,7 +189,8 @@ async function main(){
   testTimeoutAndEmptyOutputRedaction(base);
   testMainWorkspaceZeroPollution(base);
   await testLiveDiagnosticWiringAnd5DMemory(base);
-  console.log('P2-2.2 · DSH/AGY diagnostics wiring, timeout/empty redaction, unknown_frozen, 5D memory and workspace isolation passed.');
+  testDshCachedUsageAndRetryPatch();
+  console.log('P2-2.2 · DSH/AGY diagnostics wiring, warm-cache usage split, llm-retry guard, 5D memory and workspace isolation passed.');
  }finally{
   fs.rmSync(base,{recursive:true,force:true,maxRetries:3});
  }

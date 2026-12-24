@@ -30,6 +30,28 @@ function tokens(u){
     u.completion_tokens_details?.reasoning_tokens??u.reasoning_tokens??u.reasoningTokens??u.reasoning
  });
 }
+function dshTokens(u){
+ if(!u||typeof u!=='object')return null;
+ const rawInput=count(u.inputTokens??u.input_tokens??u.input);
+ const rawOutput=count(u.outputTokens??u.output_tokens??u.output);
+ const cacheRead=count(u.cacheReadTokens??u.cache_read_input_tokens??u.cache_read_tokens);
+ const cacheWrite=count(u.cacheWriteTokens??u.cache_creation_input_tokens);
+ const rawTotal=count(u.totalTokens??u.total_tokens??u.total);
+ const reasoning=u.reasoningTokens??u.reasoning_tokens??u.reasoning;
+ if(rawInput!==null&&rawOutput!==null&&((cacheRead??0)>0||(cacheWrite??0)>0)){
+  const splitTotal=rawInput+rawOutput+(cacheRead??0)+(cacheWrite??0);
+  if(rawTotal===splitTotal||rawTotal===null){
+   return normalizeUsage({
+    input:rawInput+(cacheRead??0)+(cacheWrite??0),
+    output:rawOutput,
+    cached:cacheRead,
+    total:splitTotal,
+    reasoning
+   });
+  }
+ }
+ return tokens(u);
+}
 function sumUsages(list){
  if(!list.length||list.some(u=>!u))return null;
  const add=(k)=>list.every(u=>u[k]!==null)?list.reduce((a,u)=>a+u[k],0):null;
@@ -53,7 +75,7 @@ function finishDecode({content,usage,ok,tool,stream,diagnostic}){
 // - isolates session persistence inside the ephemeral worker temp directory
 // - disables all shell, filesystem, web, MCP, subagent, goal and extra title-LLM plugins
 const DSH_DISABLED_PLUGINS=[
- 'session-title-llm','session-log-deepseek','tool-bash','tool-pwsh','tool-jobs',
+ 'session-title-llm','session-log-deepseek','llm-retry','tool-bash','tool-pwsh','tool-jobs',
  'tool-fs','tool-fs-search','tool-skill','tool-agent-team','tool-subagent-control',
  'tool-subagent','tool-subagent-fork','tool-workflow','tool-todo','tool-goal',
  'tool-web','user-questions','mcp-resources','plan-mode','goal','goal-round-driver','command-goal'
@@ -230,12 +252,16 @@ register({
   const tool=events.some(e=>e.type==='tool_call'||e.type==='tool_result');
   const failed=events.some(e=>e.type==='error');
   const steps=events.filter(e=>e.type==='status'&&e.phase==='step_end');
-  const missingUsageSteps=steps.filter(s=>!tokens(s.usage)).length;
-  const usage=sumUsages(steps.map(s=>tokens(s.usage)));
+  const parsedUsages=steps.map(s=>dshTokens(s.usage));
+  const missingUsageSteps=steps.filter(s=>s.usage==null).length;
+  const invalidUsageSteps=steps.filter((s,i)=>s.usage!=null&&!parsedUsages[i]).length;
+  const usage=sumUsages(parsedUsages);
   const ok=!failed&&final.reason?.kind==='completed';
   const stream={steps:steps.length,results:finals.length};
-  const diagnostic=(steps.length>0&&usage===null)?{reason:'missing_step_usage',steps:steps.length,missingUsageSteps,results:finals.length}:
-   (steps.length===0&&usage===null)?{reason:'no_step_end_frames',steps:0,missingUsageSteps:0,results:finals.length}:undefined;
+  const diagnostic=(steps.length>0&&usage===null)?{
+   reason:invalidUsageSteps>0&&missingUsageSteps===0?'invalid_step_usage':'missing_step_usage',
+   steps:steps.length,missingUsageSteps,invalidUsageSteps,results:finals.length
+  }:(steps.length===0&&usage===null)?{reason:'no_step_end_frames',steps:0,missingUsageSteps:0,invalidUsageSteps:0,results:finals.length}:undefined;
   return finishDecode({content:parseContent(final.text),usage,ok,tool,stream,diagnostic});
  }
 });
@@ -346,5 +372,5 @@ const names=()=>Object.fromEntries(all().map(a=>[a.id,a.name]));
 module.exports={
  register,all,ids,get,has,cliIds,ledgerIds,liveIds,names,identityOf,collaborationKind,paramCapabilitiesOf,
  FORBIDDEN_KEYS,isForbiddenKey,validGroupId,PARAM_DELIVERY_MODES,
- normalizeUsage,tokens,sumUsages,parseContent,dshPatch,quotaCap,validSlug,schema
+ normalizeUsage,tokens,dshTokens,sumUsages,parseContent,dshPatch,quotaCap,validSlug,schema
 };
