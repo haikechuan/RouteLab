@@ -109,7 +109,7 @@
     return k===1&&agent==='codex'&&/\b(gpt|codex)\b/.test(label);
   }
   function recommend(s,row,{automatic=false,desktopModels=[],escalate=0}={}){
-    const pool=row.id,p=s.pools[pool],agent=pool==='agyPartner'?'agy':pool;
+    const pool=row.id,p=s.pools[pool],agent=p?.adapterId||(pool==='agyPartner'?'agy':pool);
     const k=Math.min(2,['easy','normal','hard'].indexOf(row.level)+escalate);
     const tier=tiers[k],notes=[];
     const empty={pool,tier,executor:agent,model:null,effort:null,notes};

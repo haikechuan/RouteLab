@@ -149,6 +149,56 @@ function buildMemory(records){
  }
  return Object.fromEntries(outMap);
 }
+const SAFE_META_VAL=v=>typeof v==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,63}$/.test(v)&&!A.isForbiddenKey(v);
+const ROLE_5D=['proposal','review','implementation','acceptance','general'];
+const DIFF_5D=['low','medium','high'];
+const EFFORT_5D=['off','low','medium','high','xhigh'];
+const EWMA_ALPHA=0.35;
+function buildMemory5D(records){
+ const buckets=new Map();
+ const push=(key,inp,out,tot)=>{
+  let list=buckets.get(key);
+  if(!list)buckets.set(key,list=[]);
+  list.push({inp,out,tot});
+ };
+ const settled=[...records.values()]
+  .filter(r=>r.state==='confirmed'&&r.tokens>0&&LEARNABLE_SOURCES.has(r.usageSource)&&
+   r.model&&r.role&&r.difficulty&&r.reasoningEffort)
+  .sort((a,b)=>(a.settledAt??a.at)-(b.settledAt??b.at));
+ for(const r of settled){
+  if(A.isForbiddenKey(r.pool))continue;
+  const adapterId=r.adapterId??A.identityOf(r.pool).adapterId;
+  if(A.isForbiddenKey(adapterId)||A.isForbiddenKey(r.model)||A.isForbiddenKey(r.role))continue;
+  const hasSplit=Number.isSafeInteger(r.inputTokens)&&Number.isSafeInteger(r.outputTokens);
+  const inp=hasSplit?r.inputTokens:Math.round(r.tokens*0.25);
+  const out=hasSplit?r.outputTokens:Math.max(0,r.tokens-inp);
+  const tot=r.tokens;
+  push([adapterId,r.model,r.role,r.difficulty,r.reasoningEffort].join('|'),inp,out,tot);
+  push([adapterId,'*',r.role,r.difficulty,r.reasoningEffort].join('|'),inp,out,tot);
+  push([adapterId,'*',r.role,'*',r.reasoningEffort].join('|'),inp,out,tot);
+ }
+ const outMap=new Map();
+ for(const [key,allVals] of buckets){
+  const vals=allVals.slice(-20),n=vals.length;
+  let ewmaInput=vals[0].inp,ewmaOutput=vals[0].out,ewmaTotal=vals[0].tot;
+  for(let i=1;i<n;i++){
+   ewmaInput=EWMA_ALPHA*vals[i].inp+(1-EWMA_ALPHA)*ewmaInput;
+   ewmaOutput=EWMA_ALPHA*vals[i].out+(1-EWMA_ALPHA)*ewmaOutput;
+   ewmaTotal=EWMA_ALPHA*vals[i].tot+(1-EWMA_ALPHA)*ewmaTotal;
+  }
+  const last=vals[n-1];
+  outMap.set(key,{
+   samples:n,
+   ewmaInput:Math.round(ewmaInput),
+   ewmaOutput:Math.round(ewmaOutput),
+   ewmaTotal:Math.round(ewmaTotal),
+   lastInput:last.inp,
+   lastOutput:last.out,
+   lastTotal:last.tot
+  });
+ }
+ return Object.fromEntries(outMap);
+}
 function estimateBand(memory,pool,level,staticPrior,floor=0){
  if(typeof pool!=='string'||A.isForbiddenKey(pool))throw codedError('无效逻辑池编号。','FORBIDDEN_KEY');
  const prior=Math.max(500,Math.round(staticPrior||500));
@@ -245,9 +295,9 @@ function apply(s,e){
    !integer(e.at,1e15)||e.at<s.at||typeof e.id!=='string'||!validId.test(e.id))corrupt();
  const {data:d,type,id,at}=e,r=s.records.get(id);
  if(type==='reserve'){
-  // v1: base fields; v2: +estimate; v3: +optional level, override, windowUntil; v4: +poolLimits; v5: +totalLimits; v6: +identity/budgetGroup.
+  // v1: base fields; v2: +estimate; v3: +optional level, override, windowUntil; v4: +poolLimits; v5: +totalLimits; v6: +identity/budgetGroup; v7: +5D metadata.
   const fields=['pool','tokens','apiCents','pid','limits'];
-  const opt=['estimate','level','override','windowUntil','poolLimits','totalLimits','workflowId','workflowLimits','adapterId','budgetGroupId','budgetGroupLimits'];
+  const opt=['estimate','level','override','windowUntil','poolLimits','totalLimits','workflowId','workflowLimits','adapterId','budgetGroupId','budgetGroupLimits','model','role','difficulty','reasoningEffort'];
   if(r||!allowedKeys(d,fields,opt)||!validPool(d.pool)||
    !integer(d.tokens)||!d.tokens||!integer(d.apiCents)||d.pool!=='ds'&&d.apiCents||
    !integer(d.pid,4294967295)||!d.pid||!validCaps(d.limits))corrupt();
@@ -257,6 +307,10 @@ function apply(s,e){
   if(d.windowUntil!==undefined&&(!integer(d.windowUntil,1e15)||!d.windowUntil))corrupt();
   if(d.adapterId!==undefined&&!A.validSlug(d.adapterId))corrupt();
   if(d.budgetGroupId!==undefined&&!A.validGroupId(d.budgetGroupId))corrupt();
+  if(d.model!==undefined&&!SAFE_META_VAL(d.model))corrupt();
+  if(d.role!==undefined&&!ROLE_5D.includes(d.role))corrupt();
+  if(d.difficulty!==undefined&&!DIFF_5D.includes(d.difficulty))corrupt();
+  if(d.reasoningEffort!==undefined&&!EFFORT_5D.includes(d.reasoningEffort))corrupt();
   let groupLim;
   if(d.budgetGroupLimits!==undefined){
    try{groupLim=validateGroupLimits(d.budgetGroupLimits)}catch{corrupt()}
@@ -314,10 +368,13 @@ function apply(s,e){
   if(type==='submit'&&r.state==='reserved'&&d===null)r.state='submitted';
   else if(type==='unknown'&&r.state==='submitted'&&(d===null||(keys(d,['usageSource'])&&d.usageSource==='unknown'))){
    recordSettlement(s,r,type,d);r.state='unknown';r.usageSource='unknown';
-  }else if(['confirmed','not_submitted'].includes(type)&&allowedKeys(d,['tokens','apiCents','manual'],['usageSource'])&&
+  }else if(['confirmed','not_submitted'].includes(type)&&allowedKeys(d,['tokens','apiCents','manual'],['usageSource','inputTokens','outputTokens'])&&
     integer(d.tokens)&&integer(d.apiCents)&&(!d.apiCents||r.pool==='ds')&&
     (type==='confirmed'?d.tokens>0&&r.state!=='reserved':!d.tokens&&!d.apiCents)&&
     d.manual===(r.state==='unknown')){
+   if(Object.hasOwn(d,'inputTokens')&&!integer(d.inputTokens))corrupt();
+   if(Object.hasOwn(d,'outputTokens')&&!integer(d.outputTokens))corrupt();
+   if((d.inputTokens??0)+(d.outputTokens??0)>d.tokens)corrupt();
    let usageSource;
    if(type==='confirmed'){
     if(Object.hasOwn(d,'usageSource')){
@@ -348,6 +405,7 @@ function summary(s,limits,now,{resets={},poolIsolated,totals,env,poolGroupMap=ne
  for(const k of totalUnits)cap[k]=totalLimits[k]??defaults[k];
  cap.apiCents=active?Math.min(limits.apiCents,s.limits.apiCents):limits.apiCents;
  const memory=buildMemory(s.records);
+ const memory5d=buildMemory5D(s.records);
  // Per-pool independent windows aligned to official 5h resets when provided.
  const poolStateMap=new Map();
  const poolGroupResolved=new Map();
@@ -486,7 +544,7 @@ function summary(s,limits,now,{resets={},poolIsolated,totals,env,poolGroupMap=ne
  const global={limits:totalLimits,until,
   remaining:Object.fromEntries(totalUnits.map(k=>[k,totalLimits[k]==null?null:remaining[k]]))};
  return {revision:s.seq,limits:cap,spent,held,remaining,byPool,heldByPool,pools,poolIsolated,global,
-  budgetGroups,poolGroups,blockedGroups:[...blockedGroups],memory,floors,until,
+  budgetGroups,poolGroups,blockedGroups:[...blockedGroups],memory,memory5d,floors,until,
   pending,blocked:[...blocked],inFlight:[...inFlight],overrun:units.filter(k=>(k==='apiCents'||totalLimits[k]!=null)&&held[k]+spent[k]>cap[k])};
 }
 // Unforgeable within the normal adapter API. This is not OS isolation from a
@@ -592,7 +650,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   if(opts?.workflowId!==undefined||opts?.workflowLimits!==undefined)v.workflow=workflowView(s,opts);
   return v;
  }
- function reserve({id,pool,tokens,estimate=tokens,apiCents=0,revision,level,override,windowUntil,resets,dependencyTokens,workflowId,workflowLimits}){
+ function reserve({id,pool,tokens,estimate=tokens,apiCents=0,revision,level,override,windowUntil,resets,dependencyTokens,workflowId,workflowLimits,model,role,difficulty,reasoningEffort}){
   const safeResets=new Map();
   if(resets&&typeof resets==='object'&&!Array.isArray(resets)){
    for(const [k,val] of entriesOf(resets)){
@@ -650,6 +708,10 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    if(level&&LEVELS.includes(level))data.level=level;
    if(override&&OVERRIDES.includes(override))data.override=override;
    if(ps.resetSource==='official')data.windowUntil=Date.parse(ps.until);
+   if(model!==undefined&&SAFE_META_VAL(model))data.model=model;
+   if(role!==undefined&&ROLE_5D.includes(role))data.role=role;
+   if(difficulty!==undefined&&DIFF_5D.includes(difficulty))data.difficulty=difficulty;
+   if(reasoningEffort!==undefined&&EFFORT_5D.includes(reasoningEffort))data.reasoningEffort=reasoningEffort;
    return {event:{id,type:'reserve',data},result:'reserved'};
   },{resets:resolvedResets});
  }
@@ -723,6 +785,12 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   }
   if(hasExplicitSource&&normalized==='unknown'&&opts.usageSource!=='unknown')
    throw codedError('无效用量来源分级。','INVALID_USAGE_SOURCE');
+  const hasSplit=opts&&typeof opts==='object'&&(Object.hasOwn(opts,'inputTokens')||Object.hasOwn(opts,'outputTokens'));
+  const inputTokens=hasSplit&&opts.inputTokens!==undefined?opts.inputTokens:undefined;
+  const outputTokens=hasSplit&&opts.outputTokens!==undefined?opts.outputTokens:undefined;
+  if(inputTokens!==undefined&&!integer(inputTokens))throw codedError('inputTokens 必须为安全非负整数。','INVALID_SAFE_INTEGER');
+  if(outputTokens!==undefined&&!integer(outputTokens))throw codedError('outputTokens 必须为安全非负整数。','INVALID_SAFE_INTEGER');
+  if((inputTokens??0)+(outputTokens??0)>tokens)throw codedError('Token 明细之和超出总数。','INVALID_SAFE_INTEGER');
   return change(s=>{
    const r=s.records.get(id);
    if(!r)throw codedError('没有该笔预留。','UNKNOWN_CALL_ID');
@@ -734,16 +802,21 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    }
    if((manual?r.state!=='unknown':r.pid!==process.pid)||normalized==='unknown'&&(tokens||apiCents))
     throw codedError('无法确认该笔调用。','INVALID_TRANSITION');
-   const data=normalized==='unknown'?null:normalized==='confirmed'?{tokens,apiCents,manual,usageSource}:{tokens,apiCents,manual};
+   const split={...(inputTokens!==undefined?{inputTokens}:{}),...(outputTokens!==undefined?{outputTokens}:{})};
+   const data=normalized==='unknown'?null:normalized==='confirmed'?{tokens,apiCents,manual,usageSource,...split}:{tokens,apiCents,manual};
    return {event:{id,type:normalized,data},result:true};
   });
  }
- function settleCall(id,{state,tokens=0,apiCents=0,manual=false,usageSource}={}){
+ function settleCall(id,{state,tokens=0,apiCents=0,manual=false,usageSource,inputTokens,outputTokens}={}){
   const normalized=state==='unknown_frozen'?'unknown':state;
   const resolvedSource=normalized==='unknown'?'unknown':normalized==='not_submitted'?null:
    (usageSource!==undefined?usageSource:(manual?'manual_estimate':'official_receipt'));
   try{
-   const applied=settle(id,state,tokens,apiCents,manual,usageSource!==undefined?{usageSource}:{});
+   const settleOpts={};
+   if(usageSource!==undefined)settleOpts.usageSource=usageSource;
+   if(inputTokens!==undefined)settleOpts.inputTokens=inputTokens;
+   if(outputTokens!==undefined)settleOpts.outputTokens=outputTokens;
+   const applied=settle(id,state,tokens,apiCents,manual,settleOpts);
    return {ok:true,applied,duplicate:!applied,code:applied?'SETTLED':'DUPLICATE_CALL_ID',state:normalized,usageSource:resolvedSource};
   }catch(err){
    return {ok:false,applied:false,duplicate:err.code==='IDEMPOTENT_CONFLICT',code:err.code||'INVALID_TRANSITION',state:normalized,usageSource:resolvedSource,error:err.message};

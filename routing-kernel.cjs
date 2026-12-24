@@ -93,6 +93,54 @@ function estimateBaseline({role='general',difficulty='medium',reasoningEffort='l
  const outputTokens=Math.round(base.output*diffMult.output*effMult);
  return {inputTokens,outputTokens,tokens:inputTokens+outputTokens,priorInput:inputTokens,priorOutput:outputTokens};
 }
+function readMemory5DEntry(memory5d,key){
+ if(!memory5d)return undefined;
+ if(memory5d instanceof Map)return memory5d.get(key);
+ if(typeof memory5d==='object'&&Object.hasOwn(memory5d,key))return memory5d[key];
+ return undefined;
+}
+function estimateCost5D({memory5d=null,adapterId='dsh',model='default',role='general',difficulty='medium',reasoningEffort='low',dependencyTokens=0,startupTokens=2400}={}){
+ const prior=estimateBaseline({role,difficulty,reasoningEffort,dependencyTokens,startupTokens});
+ const keys=[
+  {level:1,key:[adapterId,model,role,difficulty,reasoningEffort].join('|'),cap:0.85,k:3},
+  {level:2,key:[adapterId,'*',role,difficulty,reasoningEffort].join('|'),cap:0.55,k:5},
+  {level:3,key:[adapterId,'*',role,'*',reasoningEffort].join('|'),cap:0.35,k:7}
+ ];
+ let stat=null,fallbackLevel=4,weight=0;
+ for(const item of keys){
+  const found=readMemory5DEntry(memory5d,item.key);
+  if(found&&found.samples>0){
+   stat=found;
+   fallbackLevel=item.level;
+   weight=Math.min(item.cap,found.samples/(found.samples+item.k));
+   break;
+  }
+ }
+ if(!stat){
+  return {
+   inputTokens:prior.inputTokens,
+   outputTokens:prior.outputTokens,
+   tokens:prior.tokens,
+   priorInput:prior.inputTokens,
+   priorOutput:prior.outputTokens,
+   fallbackLevel:4,
+   samples:0,
+   weight:0
+  };
+ }
+ const inputTokens=Math.max(dependencyTokens,Math.round((1-weight)*prior.inputTokens+weight*stat.ewmaInput));
+ const outputTokens=Math.max(100,Math.round((1-weight)*prior.outputTokens+weight*stat.ewmaOutput));
+ return {
+  inputTokens,
+  outputTokens,
+  tokens:inputTokens+outputTokens,
+  priorInput:prior.inputTokens,
+  priorOutput:prior.outputTokens,
+  fallbackLevel,
+  samples:stat.samples,
+  weight:Math.round(weight*10000)/10000
+ };
+}
 function tightest(a,b){
  if(a===null||a===undefined)return b===undefined?null:b;
  if(b===null||b===undefined)return a;
@@ -223,15 +271,17 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
   return ledger.view(viewOpts);
  }
 
- function estimateFor(task,cand,effort){
-  const est=estimateBaseline({
+ function estimateFor(task,cand,effort,memory5d){
+  return estimateCost5D({
+   memory5d:memory5d??null,
+   adapterId:cand.adapterId,
+   model:cand.model,
    role:task.role,
    difficulty:task.difficulty,
    reasoningEffort:effort,
    dependencyTokens:task.dependencyTokens,
    startupTokens:cand.startupTokens
   });
-  return est;
  }
 
  function resolveAvailable(cand,budgetContext,shared){
@@ -329,12 +379,42 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
   const primary=eligible[0];
   const lock=roleLocks.get(lockKey(task.runId,task.role))??null;
   const bump=ceilingBumps.get(lockKey(task.runId,task.role))??1;
+  const memory5d=budgetContext.memory5d??shared?.memory5d??null;
   const requestedEffort=taskProfile.reasoningEffort&&REASONING_EFFORTS.includes(taskProfile.reasoningEffort)
    ?taskProfile.reasoningEffort:defaultEffortFor(task.difficulty);
 
+  // Deterministic quality-preserving escalation rules (no fragile cost/p division):
+  // 1) blocking criticality locks high tier.
+  // 2) zero rework call margin forbids low-tier trial-and-error and picks high tier directly.
+  // 3) prior failure in this run+role locks upgraded tier.
+  const primaryAvailable=resolveAvailable(primary,budgetContext,shared);
+  const primaryReworkCalls=primaryAvailable.calls===null?null:primaryAvailable.calls-1-reserve.calls;
+  const zeroReworkMargin=primaryReworkCalls!==null&&primaryReworkCalls===0;
+
+  let targetEffort=requestedEffort;
+  let effortSource='default_policy';
+  let lockedReason=null;
+  let effortLocked=false;
+  if(lock){
+   targetEffort=lock.reasoningEffort;
+   effortSource='quality_lock';
+   lockedReason=lock.reason;
+   effortLocked=true;
+  }else if(task.criticality==='blocking'){
+   targetEffort='high';
+   effortSource='deterministic_rule_blocking';
+   lockedReason='blocking_criticality';
+   effortLocked=true;
+  }else if(zeroReworkMargin){
+   targetEffort='high';
+   effortSource='deterministic_rule_tight_calls';
+   lockedReason='zero_rework_call_margin';
+   effortLocked=true;
+  }
+
   function evaluate(cand,effort){
    const eff=resolveSupportedEffort(effort,cand.availableEfforts);
-   const est=estimateFor(task,cand,eff);
+   const est=estimateFor(task,cand,eff,memory5d);
    const available=resolveAvailable(cand,budgetContext,shared);
    const reworkCalls=available.calls===null?null:available.calls-1-reserve.calls;
    const reworkTokens=available.tokens===null?null:available.tokens-est.tokens-reserve.tokens;
@@ -345,18 +425,15 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
    return {cand,effort:eff,est,available,reworkCalls,reworkTokens,callsOk,tokensOk,completionFeasible,bottleneck};
   }
 
-  const targetEffort=lock?lock.reasoningEffort:requestedEffort;
   const primaryEval=evaluate(primary,targetEffort);
   let chosen=primaryEval;
   let decision='ALLOW';
   let reason='feasible_within_budget';
-  let effortSource=lock?'quality_lock':'default_policy';
-  let lockedReason=lock?.reason??null;
 
   if(!primaryEval.completionFeasible){
    let recovered=null;
    // 1) Token-only bottleneck on a non-blocking, unlocked task: try downgrading effort on same candidate.
-   if(primaryEval.callsOk&&!primaryEval.tokensOk&&task.criticality!=='blocking'&&!lock){
+   if(primaryEval.callsOk&&!primaryEval.tokensOk&&!effortLocked){
     const order=['xhigh','high','medium','low','off'];
     const curIdx=order.indexOf(primaryEval.effort);
     for(const nextEff of order.slice(curIdx+1)){
@@ -384,7 +461,7 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
       recovered=ev;
       decision='DEGRADE_OR_REROUTE';
       reason=alt.budgetGroupId!==primary.budgetGroupId?'rerouted_independent_budget_group':'rerouted_alternate_pool';
-      effortSource=lock?'quality_lock':'reroute_policy';
+      effortSource=effortLocked?effortSource:'reroute_policy';
       break;
      }
     }
@@ -405,7 +482,10 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
   const budgetBreakdown={
    viewMode:reserve.viewMode,
    available,
-   currentStepEstimate:{calls:1,tokens:est.tokens,inputTokens:est.inputTokens,outputTokens:est.outputTokens},
+   currentStepEstimate:{
+    calls:1,tokens:est.tokens,inputTokens:est.inputTokens,outputTokens:est.outputTokens,
+    fallbackLevel:est.fallbackLevel,samples:est.samples,weight:est.weight
+   },
    mandatoryFutureReserve:{calls:reserve.calls,tokens:reserve.tokens},
    reworkAllowance:{calls:reworkCalls,tokens:reworkTokens},
    completionFeasible,
@@ -465,7 +545,11 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
    ...(plan.level!==undefined?{level:plan.level}:{}),
    ...(plan.workflowId!==undefined?{workflowId:plan.workflowId}:{}),
    ...(plan.workflowLimits!==undefined?{workflowLimits:plan.workflowLimits}:{}),
-   ...(plan.resets!==undefined?{resets:plan.resets}:{})
+   ...(plan.resets!==undefined?{resets:plan.resets}:{}),
+   ...(sel.model?{model:sel.model}:{}),
+   ...(plan.role?{role:plan.role}:{}),
+   ...(plan.difficulty?{difficulty:plan.difficulty}:{}),
+   ...(sel.reasoningEffort?{reasoningEffort:sel.reasoningEffort}:{})
   };
   const res=ledger.reserveCall(req);
   if(res.ok){
@@ -536,9 +620,13 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
    tokens=0;apiCents=0;
   }
 
+  const inputTokens=receipt.inputTokens??receipt.usage?.input;
+  const outputTokens=receipt.outputTokens??receipt.usage?.output;
   const res=ledger.settleCall(callId,{
    state:ledgerState,tokens,apiCents,manual,
-   ...(ledgerState==='confirmed'?{usageSource}:{})
+   ...(ledgerState==='confirmed'?{usageSource}:{}),
+   ...(ledgerState==='confirmed'&&inputTokens!==undefined?{inputTokens}:{}),
+   ...(ledgerState==='confirmed'&&outputTokens!==undefined?{outputTokens}:{})
   });
   const learned=res.ok&&!res.duplicate&&ledgerState==='confirmed'&&['official_receipt','verified_bill'].includes(usageSource);
   return {
@@ -614,5 +702,5 @@ module.exports={
  createRoutingKernel,
  ROLES,DIFFICULTIES,CRITICALITIES,ADMISSION_DECISIONS,BUDGET_VIEW_MODES,
  FAILURE_TYPES,PARAM_DELIVERY_MODES,ESCALATION_OPTIONS,REASONING_EFFORTS,SETTLE_STATES,
- computeOutputCeiling,estimateBaseline
+ computeOutputCeiling,estimateBaseline,estimateCost5D
 };

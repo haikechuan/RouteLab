@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-66nSE1iQSWE36+3g0iDQE2VkOl0PLcDNuxwSW89CMoY=' 'sha256-lF9t2WlyTzCMxYwjqmz7zdwmJKY89zdTylEmiffFm6o='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-X+YOmra5xewU2fgSgNWNdto1s5CUviUyB2J/M8sghxM=' 'sha256-lF9t2WlyTzCMxYwjqmz7zdwmJKY89zdTylEmiffFm6o='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>RouteLab · 模型调度台</title>
 <style>
 *{box-sizing:border-box}
@@ -441,7 +441,7 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
     return k===1&&agent==='codex'&&/\b(gpt|codex)\b/.test(label);
   }
   function recommend(s,row,{automatic=false,desktopModels=[],escalate=0}={}){
-    const pool=row.id,p=s.pools[pool],agent=pool==='agyPartner'?'agy':pool;
+    const pool=row.id,p=s.pools[pool],agent=p?.adapterId||(pool==='agyPartner'?'agy':pool);
     const k=Math.min(2,['easy','normal','hard'].indexOf(row.level)+escalate);
     const tier=tiers[k],notes=[];
     const empty={pool,tier,executor:agent,model:null,effort:null,notes};
