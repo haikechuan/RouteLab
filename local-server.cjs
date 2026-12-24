@@ -27,7 +27,7 @@ const listen=(server,...args)=>new Promise((resolve,reject)=>{
 function safeStatus(t){
  const pool=x=>({state:x.state,models:x.models,windows:x.windows,group:x.selectedGroup});
  const extra=Object.fromEntries(A.all().filter(a=>a.quotaMode==='ledger'&&t[a.id]).map(a=>[a.id,{
-  state:t[a.id].state,...(a.id==='dsh'?{cliReady:t.dsh.cliReady,loginState:t.dsh.loginState,walletBinding:t.dsh.walletBinding}:{}),models:t[a.id].models,version:t[a.id].version??null,quotaMode:'ledger',capabilities:t[a.id].capabilities
+  state:t[a.id].state,...(a.id==='dsh'?{cliReady:t.dsh.cliReady,loginState:t.dsh.loginState,walletBinding:t.dsh.walletBinding}:a.id==='mcode'?{cliReady:t.mcode.cliReady,loginState:t.mcode.loginState}:{}),models:t[a.id].models,version:t[a.id].version??null,quotaMode:'ledger',capabilities:t[a.id].capabilities
  }]));
  return {at:t.at,codex:pool(t.codex),agy:pool(t.agy),...extra,ds:{state:t.ds.state,cents:t.ds.cents??null,models:t.ds.models}};
 }

@@ -74,13 +74,13 @@ function executable(name,dirs){
  }
 }
 function childEnv(env=process.env){
- const safe={AGY_CLI_DISABLE_AUTO_UPDATE:'true',ROUTELAB_IN_PROBE:'1'};
+ const safe={AGY_CLI_DISABLE_AUTO_UPDATE:'true',MCODE_DISABLE_TELEMETRY:'1',ROUTELAB_IN_PROBE:'1'};
  for(const [k,v] of Object.entries(env)){
   if(/^PATH$/i.test(k)){
    safe[k]=v.split(path.delimiter).map(d=>d.trim().replace(/^"|"$/g,'')).filter(d=>allowedDir(d)&&allowedDir(d,os.homedir())).join(path.delimiter);
   }else if(/^(?:HTTPS?|ALL)_PROXY$/i.test(k)&&v.includes('@')){
    continue; // Authenticated proxy URLs also carry credentials.
-  }else if(/^(PATHEXT|COMSPEC|SYSTEMROOT|WINDIR|HOMEDRIVE|HOMEPATH|USERNAME|USERPROFILE|HOME|TMP|TEMP|TMPDIR|APPDATA|LOCALAPPDATA|PROGRAMDATA|LANG|LC_ALL|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|CODEX_HOME|DSH_HOME|XDG_CONFIG_HOME|XDG_DATA_HOME|XDG_CACHE_HOME|SYSTEMDRIVE|PROGRAMFILES|PROGRAMFILES\(X86\))$/i.test(k))safe[k]=v;
+  }else if(/^(PATHEXT|COMSPEC|SYSTEMROOT|WINDIR|HOMEDRIVE|HOMEPATH|USERNAME|USERPROFILE|HOME|TMP|TEMP|TMPDIR|APPDATA|LOCALAPPDATA|PROGRAMDATA|LANG|LC_ALL|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|CODEX_HOME|DSH_HOME|MINIMAX_DATA_DIR|XDG_CONFIG_HOME|XDG_DATA_HOME|XDG_CACHE_HOME|SYSTEMDRIVE|PROGRAMFILES|PROGRAMFILES\(X86\))$/i.test(k))safe[k]=v;
  }
  return safe;
 }

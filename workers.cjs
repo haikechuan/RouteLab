@@ -51,6 +51,9 @@ function classifyFailure(stderr,stdout='',fallback='worker_failed'){
    if(isErr||obj?.error||/^(error|turn\.failed|failed)$/.test(obj?.type)||obj?.status==='error'||obj?.type==='final'&&obj.reason?.kind!=='completed'){
     take(obj);take(obj?.error);take(obj?.error?.error);take(obj?.reason);take(obj?.reason?.error);
    }
+   if(obj?.type==='exec.completed'&&obj.result?.status!=='succeeded'){
+    take(obj?.result?.error);
+   }
   }
  }
  const msg=diagnostics.join('\n');
@@ -59,7 +62,7 @@ function classifyFailure(stderr,stdout='',fallback='worker_failed'){
  if(status(401)||status(403)||/unauthenticated|unauthorized|invalid[_ -]api[_ -]key|login required/i.test(msg))return 'authentication';
  if(status(402))return 'quota_exhausted';
  if(/rate[_ -]?limit|too many requests|resource_exhausted|usage limit|quota[_ -]exceeded|请求过于频繁|限流/i.test(msg))return 'provider_limit';
- if(/payment required|\baccount_quota\b|insufficient[_ -]*balance|out of credit|credit[_ -]*exhausted|余额不足|欠费|额度已耗尽/i.test(msg))return 'quota_exhausted';
+ if(/payment required|\baccount_quota\b|\baccount_on_hold\b|insufficient[_ -]*balance|out of credit|credit[_ -]*exhausted|余额不足|欠费|额度已耗尽/i.test(msg))return 'quota_exhausted';
  if(/ECONN(?:RESET|REFUSED)|ENOTFOUND|ETIMEDOUT|network error|fetch failed/i.test(msg))return 'transport';
  return fallback;
 }

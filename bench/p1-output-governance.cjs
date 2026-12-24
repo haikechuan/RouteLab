@@ -35,6 +35,7 @@ function testNativeParamVsPromptGuard(){
  assert.deepEqual(A.paramCapabilitiesOf('codex'),{mode:'native_param',reasoningEffort:'native_param',maxOutputTokens:'prompt_guard'});
  assert.deepEqual(A.paramCapabilitiesOf('agy'),{mode:'native_param',reasoningEffort:'native_param',maxOutputTokens:'prompt_guard'});
  assert.deepEqual(A.paramCapabilitiesOf('dsh'),{mode:'native_param',reasoningEffort:'native_param',maxOutputTokens:'prompt_guard'});
+ assert.deepEqual(A.paramCapabilitiesOf('mcode'),{mode:'native_param',reasoningEffort:'native_param',maxOutputTokens:'prompt_guard'});
  assert.deepEqual(A.paramCapabilitiesOf('qoder'),{mode:'prompt_guard',reasoningEffort:'prompt_guard',maxOutputTokens:'prompt_guard'});
  assert.deepEqual(A.paramCapabilitiesOf('opencode'),{mode:'prompt_guard',reasoningEffort:'prompt_guard',maxOutputTokens:'prompt_guard'});
  assert.deepEqual(A.paramCapabilitiesOf('ds'),{mode:'native_param',reasoningEffort:'native_param',maxOutputTokens:'native_param'});

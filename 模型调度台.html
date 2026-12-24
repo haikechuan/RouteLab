@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-5nw1tIlbZwBQ+WsjP2B3pRH1zUF62vGweUULWAWzmKA=' 'sha256-lF9t2WlyTzCMxYwjqmz7zdwmJKY89zdTylEmiffFm6o='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Uy2T1O+/SywV9X9u1+Oo5MuxWYsXE2slP/fJeGDETaY=' 'sha256-rKqbXiiWyc+DkdjQV4H4todQealiLaPf7ieW7uA/y+A='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>RouteLab · 模型调度台</title>
 <style>
 *{box-sizing:border-box}
@@ -334,8 +334,8 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
 (function (root) {
   'use strict';
   const ids = ['codex', 'agy', 'ds'];
-  const knownAgents = ['codex', 'agy', 'ds', 'dsh', 'qoder', 'opencode'];
-  const names = {codex:'Codex', agy:'Antigravity', ds:'DeepSeek', dsh:'DeepSeek Harness', qoder:'Qoder CLI', opencode:'OpenCode', stop:'暂停',ollama:'Ollama',lmstudio:'LM Studio',agyPartner:'Antigravity · Partner'};
+  const knownAgents = ['codex', 'agy', 'ds', 'dsh', 'mcode', 'qoder', 'opencode'];
+  const names = {codex:'Codex', agy:'Antigravity', ds:'DeepSeek', dsh:'DeepSeek Harness', mcode:'MiniMax Code', qoder:'Qoder CLI', opencode:'OpenCode', stop:'暂停',ollama:'Ollama',lmstudio:'LM Studio',agyPartner:'Antigravity · Partner'};
   // Stable indices are used by v1 profiles, saved preferences and the numeric CLI.
   const roleSpecs = [
     ['frontend','前端与交互',10000,2000,18000,'agy','Web、组件、移动端界面与视觉交互'],
@@ -351,7 +351,7 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
   const roleGuide=labels=>labels.map((label,i)=>label+(roleSpecs[i]?'（'+roleSpecs[i][6]+'）':'')).join('、');
   const scores={
     codex:[89,97,96,97,96,94,87],agy:[96,91,92,93,94,95,91],agyPartner:[94,93,94,94,93,93,91],ds:[83,87,91,84,85,88,94],
-    dsh:[84,88,92,86,87,89,94],qoder:[87,89,90,86,88,90,86],opencode:[85,87,89,85,87,89,85]
+    dsh:[84,88,92,86,87,89,94],mcode:[86,89,91,87,88,90,88],qoder:[87,89,90,86,88,90,86],opencode:[85,87,89,85,87,89,85]
   };
   let tierPatternConfig={
     codex:[/\b(luna|mini|nano|spark)\b/,/\b(sol|terra)\b/,/\b(astra|pro|max)\b/],
@@ -681,6 +681,7 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
     codex:{name:'Codex',cli:'codex'},
     agy:{name:'Antigravity',cli:'agy'},
     dsh:{name:'DeepSeek Harness',cli:'dsh'},
+    mcode:{name:'MiniMax Code',cli:'mcode'},
     qoder:{name:'Qoder CLI',cli:'qoder'},
     opencode:{name:'OpenCode',cli:'opencode'}
   };
@@ -1801,7 +1802,7 @@ function toast(text){
  clearTimeout(timer);timer=setTimeout(()=>$('toast').classList.remove('show'),3200);
 }
 const duration=n=>(n>=60?Math.floor(n/60)+' 小时 ':'')+(n%60?n%60+' 分钟':'');
-const desc={codex:'GPT · 订阅',agy:'Gemini · 订阅',ds:'按量 API',dsh:'DeepSeek Harness · Agent CLI',qoder:'Qoder CLI · Agent',opencode:'OpenCode · Agent'};
+const desc={codex:'GPT · 订阅',agy:'Gemini · 订阅',ds:'按量 API',dsh:'DeepSeek Harness · Agent CLI',mcode:'MiniMax Code · Agent CLI',qoder:'Qoder CLI · Agent',opencode:'OpenCode · Agent'};
 function build(){
  for(const key of ['reset','help','undo','run']){
    $(key).insertAdjacentHTML('afterbegin',icon(key==='run'?'play':key));

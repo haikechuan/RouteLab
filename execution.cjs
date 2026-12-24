@@ -188,6 +188,9 @@ function recommendRouteV2(s,pool,row,telemetry,{escalate=0,previousRoute=null,mo
   if((effort==='xhigh'||effort==='max')&&!/^gpt-6/i.test(pick.modelId))effort='high';
  }else if(agent==='dsh'){
   if(!['off','low','high','max'].includes(effort))effort='low';
+ }else if(agent==='mcode'){
+  if(/^MiniMax-M(?:3|2\.7(?:-highspeed)?)$/i.test(pick.modelId))effort=null;
+  else if(!['low','medium','high','xhigh','max'].includes(effort))effort='medium';
  }
  const notes=[];
  if(poolSnap.pendingEvaluation?.length)notes.push('发现未收录新模型待评估（pending_evaluation）');
