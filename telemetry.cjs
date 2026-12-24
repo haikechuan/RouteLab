@@ -7,6 +7,108 @@ const {spawn,execFile}=require('node:child_process');
 const {createInterface}=require('node:readline');
 const R=require('./router.js');
 const A=require('./adapters.cjs');
+const MF=require('./model-filter.cjs');
+const sanitizeText=(v,max=240)=>typeof v==='string'?v.replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,max):null;
+const validEffortTag=x=>typeof x==='string'&&['off','minimal','low','medium','high','xhigh','max','ultra'].includes(x.toLowerCase());
+function normalizeCodexCatalog(rawList){
+ if(!Array.isArray(rawList))return [];
+ const out=[];
+ for(const m of rawList){
+  if(!m||typeof m!=='object')continue;
+  const id=typeof m.model==='string'?m.model:(typeof m.id==='string'?m.id:null);
+  if(!id||!validName(id)||MF.isForbiddenKey(id))continue;
+  const description=sanitizeText(m.description,240);
+  const rawEfforts=Array.isArray(m.supportedReasoningEfforts)?m.supportedReasoningEfforts:(Array.isArray(m.supportedEfforts)?m.supportedEfforts:[]);
+  const supportedEfforts=[...new Set(rawEfforts.map(e=>typeof e==='string'?e.toLowerCase():(typeof e?.reasoningEffort==='string'?e.reasoningEffort.toLowerCase():(typeof e?.effort==='string'?e.effort.toLowerCase():null))).filter(validEffortTag))];
+  const rawDef=typeof m.defaultReasoningEffort==='string'?m.defaultReasoningEffort.toLowerCase():(typeof m.defaultEffort==='string'?m.defaultEffort.toLowerCase():null);
+  const defaultEffort=validEffortTag(rawDef)?rawDef:null;
+  const modalities=Array.isArray(m.inputModalities)?m.inputModalities.filter(x=>typeof x==='string'&&validName(x)).slice(0,12):[];
+  const legacy=Boolean(m.legacy||/\b(?:previous generation|legacy|deprecated)\b/i.test(description||''));
+  out.push({
+   id,
+   displayName:sanitizeText(m.displayName,120)||id,
+   description,
+   isDefault:Boolean(m.isDefault),
+   hidden:Boolean(m.hidden),
+   legacy,
+   supportedEfforts,
+   defaultEffort,
+   modalities,
+   workerEligible:!m.hidden&&!/orchestrator/i.test(id),
+   supportsEffort:supportedEfforts.length>0
+  });
+  if(out.length>=80)break;
+ }
+ return out;
+}
+function parseAgyModelCatalog(rawOut){
+ if(typeof rawOut!=='string'||!rawOut)return {models:[],modelCatalog:[]};
+ const models=[],modelCatalog=[],seen=new Set();
+ for(const line of rawOut.split(/\r?\n/)){
+  const cleaned=line.trim().replace(/^[-*]\s*/,'');
+  if(!cleaned||/^models?$|^fetching |^available /i.test(cleaned))continue;
+  const parts=cleaned.split(/\t| {2,}/).map(s=>s.trim()).filter(Boolean);
+  const id=parts[0];
+  if(!id||!validName(id)||seen.has(id))continue;
+  seen.add(id);
+  const displayName=parts[1]?sanitizeText(parts[1],120):id;
+  const parsed=MF.parseAgyModelId(id);
+  models.push(id);
+  modelCatalog.push({
+   id,
+   displayName,
+   familyId:parsed.familyId,
+   embeddedEffort:parsed.embeddedEffort,
+   isOrchestrator:parsed.isOrchestrator,
+   workerEligible:parsed.workerEligible,
+   supportsEffort:parsed.supportsEffort,
+   providerFamily:parsed.providerFamily
+  });
+  if(models.length>=80)break;
+ }
+ return {models,modelCatalog};
+}
+function detectPendingEvaluation({codex,agy,dsh}={}){
+ let reg=null;
+ try{reg=MF.loadModelRegistry()}catch{}
+ const retiredSet=new Set(reg?.retired||[]);
+ const familyMap=new Map(Object.entries(reg?.families||{}));
+ const nonAtomic=reg?.nonAtomicPatterns||['orchestrator'];
+ const isNonAtomic=id=>nonAtomic.some(p=>String(id||'').toLowerCase().includes(String(p).toLowerCase()));
+ const pendingModels=[];
+ const seenModel=new Set();
+ for(const [poolId,src,isAgy] of [['codex',codex,false],['agy',agy,true],['dsh',dsh,false]]){
+  for(const rawId of Array.isArray(src?.models)?src.models:[]){
+   if(typeof rawId!=='string'||!rawId.trim()||MF.isForbiddenKey(rawId))continue;
+   const famId=isAgy?MF.parseAgyModelId(rawId).familyId:rawId;
+   if(retiredSet.has(rawId)||retiredSet.has(famId)||isNonAtomic(rawId))continue;
+   if(!familyMap.has(famId)){
+    const key=poolId+':'+famId;
+    if(!seenModel.has(key)){seenModel.add(key);pendingModels.push({poolId,modelId:rawId,familyId:famId})}
+   }
+  }
+ }
+ const pendingClis=[];
+ if(process.platform==='win32'&&!process.env.ROUTELAB_IN_PROBE){
+  try{
+   const agentRoot='D:\\TooL\\agent';
+   const knownTokens=new Set(A.all().flatMap(a=>[a.id,a.cli,a.name]).filter(Boolean).map(x=>x.toLowerCase()));
+   for(const extra of ['alma','autoloop','agent-browser','git','minimax-code','mcode','claude','gemini','node','npm','pnpm','uv','python']){
+    knownTokens.add(extra);
+   }
+   if(fs.existsSync(agentRoot)){
+    for(const entry of fs.readdirSync(agentRoot,{withFileTypes:true})){
+     const name=entry.name.toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/i,'');
+     if(!name||knownTokens.has(name)||name.startsWith('.'))continue;
+     if(entry.isDirectory()||/\.(exe|cmd|bat)$/i.test(entry.name)){
+      pendingClis.push({name:entry.name,source:'D:\\TooL\\agent',disposition:'pending_evaluation'});
+     }
+    }
+   }
+  }catch{}
+ }
+ return {models:pendingModels.slice(0,40),clis:pendingClis.slice(0,20)};
+}
 const validName=x=>typeof x==='string'&&x.length<=120&&/^[\p{L}\p{M}\p{N}_ .:/+@()&,–\[\]-]+$/u.test(x);
 const unique=xs=>[...new Set(xs.filter(validName))].slice(0,80);
 const pct=x=>Number.isFinite(x)&&x>=0&&x<=100;
@@ -58,7 +160,8 @@ function codexResult(reply,usage,models){
  const has=minutes=>windows.filter(w=>w.minutes===minutes).length===1;
  const complete=has(300)&&has(10080)&&windows.length===2;
  return {state:reply?.ordinaryUsageAllowed===false?'blocked':complete?'ok':windows.length?'partial':'unknown',
-  models:unique((Array.isArray(models?.data)?models.data:[]).map(m=>m?.model)),windows,
+  models:unique((Array.isArray(models?.data)?models.data:[]).map(m=>m?.model)),
+  modelCatalog:normalizeCodexCatalog(models?.data),windows,
   lifetimeTokens:count(usage?.summary?.lifetimeTokens),source:'Codex app-server'};
 }
 function readCodex(file,signal){
@@ -238,8 +341,9 @@ async function queryAgy(file,runCli){
  ]);
  if(models?.auth||models&&!models.ok)info.catalogError=models.auth?'login':models.error||'unknown';
  if(models?.auth&&!direct)return {...info,state:'login'};
- info.models=unique((models?.ok&&!models.auth?models.out:'').split(/\r?\n/)
-   .map(s=>s.trim().replace(/^[-*]\s*/, '').split(/\t| {2,}/)[0]).filter(x=>!/^models?$|^fetching |^available /i.test(x)));
+ const parsedCatalog=parseAgyModelCatalog(models?.ok&&!models.auth?models.out:'');
+ info.models=parsedCatalog.models;
+ info.modelCatalog=parsedCatalog.modelCatalog;
  const legacy=!caps.usage&&caps.slash&&models?.ok&&info.models.length;
  if(!caps.usage&&!legacy)return {...info,state:models?.error||help.error||'unsupported'};
  info.source=legacy?'agy /usage':caps.usageJson?'agy usage --json':'agy usage';
@@ -335,7 +439,10 @@ async function readDsh(file,runCli=run,env=process.env){
  const probeError=[ver,rootHelp,headlessHelp].find(r=>r.auth||r.error==='login');
  if(probeError)return {...info,cliReady:caps.structured,loginState:'login_required',state:'login'};
  if(!caps.structured||!headlessHelp.ok)return {...info,state:headlessHelp.error||rootHelp.error||'unsupported'};
- info.models=[...adapter.models];
+ let retired=new Set();
+ try{retired=new Set(MF.loadModelRegistry()?.retired||[])}catch{}
+ info.models=[...adapter.models].filter(m=>!retired.has(m));
+ info.protocolCheck={headless:Boolean(caps.headless),disableToolsVerified:Boolean(caps.patch),officialUsageReceipt:Boolean(caps.json)};
  const identity=dshIdentity(env);
  return {...info,...identity,cliReady:true,state:identity.loginState==='operator_confirmed'?'ok':'login'};
 }
@@ -377,7 +484,8 @@ async function scan(signal,{includeAlma=false}={}){
  const local=unique([...localModels.ollama,...localModels.lms]);
  if(host?.online)agents.push('Alma');
  const ledgerPools=Object.fromEntries(ledgerAdapters.map((a,i)=>[a.id,ledgerResults[i]]));
- return {at:now(),elapsedMs:Date.now()-start,agents,codex,agy,ds,...ledgerPools,...(host?{alma:host}:{}),local,localModels,ollama:{models:localModels.ollama},lmstudio:{models:localModels.lms}};
+ const pendingEvaluation=detectPendingEvaluation({codex,agy,dsh:ledgerPools.dsh});
+ return {at:now(),elapsedMs:Date.now()-start,agents,codex,agy,ds,...ledgerPools,...(host?{alma:host}:{}),local,localModels,ollama:{models:localModels.ollama},lmstudio:{models:localModels.lms},pendingEvaluation};
 }
 function collector(read=scan,clock=Date.now){
  let cached,pending,forced,epoch=0;
@@ -437,7 +545,12 @@ function apply(s,t,{strict=false,profile}={}){
  for(const [id,r] of Object.entries(subs)){
   const p=s.pools[id];
   const isPartner=partner(r.windows[0]?.group);
-  p.models=(r.models||[]).filter(m=>id==='codex'||(isPartner?/^(claude|gpt)[- .]/i.test(m):R.gemini(m)));
+  p.models=(r.models||[]).filter(m=>id==='codex'||(isPartner?/^(claude|gpt)[- .]/i.test(m):R.gemini(m)&&!/orchestrator/i.test(m)));
+  const srcCatalog=isPartner?t.agy?.modelCatalog:r.modelCatalog;
+  if(Array.isArray(srcCatalog)&&srcCatalog.length){
+   const allowed=new Set(p.models);
+   p.modelCatalog=srcCatalog.filter(c=>c&&allowed.has(c.id));
+  }
   const a=r.windows.find(w=>w.minutes===300),b=r.windows.find(w=>w.minutes===10080);
   const fresh=w=>w&&pct(w.remaining)&&(!w.reset||Date.parse(w.reset)>seen);
   const ready=valid&&(id==='codex'||personal)&&r.state==='ok'&&fresh(a)&&fresh(b);

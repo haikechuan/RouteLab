@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ULrmm1fG6dY01w5wr6geDI74Sou/EdCLqgE74Yhs/PA=' 'sha256-lF9t2WlyTzCMxYwjqmz7zdwmJKY89zdTylEmiffFm6o='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-tgji1TxF7oMe3nXEzwaBYhZIpxS9dAGbuyaIwfe5ElU=' 'sha256-lF9t2WlyTzCMxYwjqmz7zdwmJKY89zdTylEmiffFm6o='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>RouteLab · 模型调度台</title>
 <style>
 *{box-sizing:border-box}
@@ -1165,7 +1165,384 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
     }
     return best;
   }
+  // ---- Routing Kernel v2.0 (100% pure, deterministic, browser-safe; zero I/O or clocks) ----
+  const v2Levels=['easy','normal','hard'];
+  const v2LevelRank={easy:0,normal:1,hard:2};
+  const v2AnchorPolicies={prefer_subscription:0.35,neutral:1.0,preserve_subscription:1.5};
+  const v2SlotPrior={
+    frontier:{easy:0.98,normal:0.93,hard:0.84},
+    balanced:{easy:0.97,normal:0.90,hard:0.74},
+    workhorse:{easy:0.95,normal:0.85,hard:0.60},
+    economy:{easy:0.88,normal:0.68,hard:0.35},
+    specialist:{easy:0.93,normal:0.82,hard:0.62}
+  };
+  const v2EffortAlpha={off:0.60,minimal:0.70,low:0.75,medium:1.0,high:1.55,xhigh:2.40,max:3.50,ultra:4.50};
+  const v2EffortLogOdds={
+    easy:{off:-0.02,minimal:-0.01,low:0.0,medium:0.05,high:0.08,xhigh:0.09,max:0.09,ultra:0.09},
+    normal:{off:-0.45,minimal:-0.25,low:-0.15,medium:0.0,high:0.22,xhigh:0.30,max:0.34,ultra:0.36},
+    hard:{off:-0.90,minimal:-0.60,low:-0.45,medium:0.0,high:0.35,xhigh:0.55,max:0.65,ultra:0.70}
+  };
+  const v2MinPass={easy:0.85,normal:0.82,hard:0.78};
+  const v2VerifyCost={easy:0.005,normal:0.015,hard:0.030};
+  const v2ReworkTax={easy:0.04,normal:0.18,hard:0.45};
+  const v2FailureWeight={quality:3.0,balanced:1.0,value:0.6};
+  const v2TaskTokenPriors={
+    easy:{input:6000,output:1200},
+    normal:{input:12000,output:3000},
+    hard:{input:20000,output:6000}
+  };
+  const v2Clamp=(x,lo,hi)=>Math.max(lo,Math.min(hi,x));
+  const v2Logit=p=>{const q=v2Clamp(p,0.01,0.99);return Math.log(q/(1-q))};
+  const v2Sigmoid=z=>1/(1+Math.exp(-z));
+  function v2NormalizeLevel(lvl){
+    if(lvl==='low')return 'easy';
+    if(lvl==='high')return 'hard';
+    return v2Levels.includes(lvl)?lvl:'normal';
+  }
+  function v2RoleKey(role){
+    if(typeof role==='number')return defaultRoles[role]||'coding';
+    const r=String(role||'coding');
+    if(defaultRoles.includes(r))return r;
+    const idx=roles.indexOf(r);
+    if(idx>=0)return defaultRoles[idx];
+    if(r==='proposal')return 'architecture';
+    if(r==='implementation')return 'coding';
+    if(r==='acceptance')return 'review';
+    return 'coding';
+  }
+  function v2RoleGroup(roleKey){
+    if(roleKey==='architecture'||roleKey==='review')return 'arch_review';
+    if(roleKey==='docs')return 'docs_light';
+    return 'coding_exec';
+  }
+  function classifyTaskRisk(task={}){
+    const text=String(task.text||'');
+    const role=v2RoleKey(task.role);
+    const declaredLevel=v2NormalizeLevel(task.level??task.difficulty);
+    let inferred='easy';
+    if(declaredLevel==='normal')inferred='normal';
+    const reasons=[];
+    let allowCascade=true;
+    const secRe=/鉴权|认证|权限|加密|密钥|支付|退款|资金|数据库迁移|CI\s*密钥|\b(?:authenticat|authoriz|credential|payment|refund|encrypt|migration|secret)\b/i;
+    const concRe=/并发|死锁|分布式|竞态|事务|一致性|\b(?:concurrency|concurrent|deadlock|distributed|race condition|idempotency)\b/i;
+    const visRe=/截图|视觉|UI\s*对比|页面对比|DOM\s*定位|\b(?:screenshot|visual|vision|computer[- ]use)\b/i;
+    const hardRe=/重构|架构|性能优化|高可用|安全审计|红队|\b(?:refactor|architecture|red[- ]?team|security audit)\b/i;
+    if(secRe.test(text)){inferred='hard';allowCascade=false;reasons.push('security_or_migration')}
+    if(concRe.test(text)){inferred='hard';reasons.push('concurrency_or_distributed')}
+    if(hardRe.test(text)&&v2LevelRank[inferred]<2){inferred='hard';reasons.push('complex_scope')}
+    const estFiles=Number.isFinite(task.estimatedFiles)?task.estimatedFiles:1;
+    if(estFiles>5){inferred='hard';allowCascade=false;reasons.push('multi_file_gt5')}
+    if(task.blocking===true||task.criticality==='blocking'){inferred='hard';allowCascade=false;reasons.push('blocking')}
+    if(task.highRisk===true){inferred='hard';allowCascade=false;reasons.push('high_risk')}
+    const effectiveLevel=v2LevelRank[inferred]>v2LevelRank[declaredLevel]?inferred:declaredLevel;
+    const specSet=new Set(Array.isArray(task.requiredSpecialties)?task.requiredSpecialties:[]);
+    if((Array.isArray(task.attachments)&&task.attachments.length>0)||visRe.test(text)){
+      specSet.add('vision');reasons.push('vision_required');
+    }
+    const contextTokens=Number.isFinite(task.contextTokens)&&task.contextTokens>=0?task.contextTokens:0;
+    if(contextTokens>200000){specSet.add('long_ctx');reasons.push('long_context')}
+    const blockHighUsage1M=contextTokens>400000&&!task.allow1MContext;
+    if(blockHighUsage1M)reasons.push('block_high_usage_1m');
+    const minPassProb=v2MinPass[effectiveLevel]+(allowCascade===false?0.02:0);
+    return {
+      declaredLevel,
+      effectiveLevel,
+      role,
+      roleGroup:v2RoleGroup(role),
+      allowCascade,
+      minPassProb:Math.min(0.95,minPassProb),
+      requiredSpecialties:[...specSet],
+      blockHighUsage1M,
+      reasons
+    };
+  }
+  function v2IsPeakUtc(schedule,nowMs){
+    if(!schedule||typeof schedule!=='object')return false;
+    if(!Number.isFinite(nowMs))return false;
+    const d=new Date(nowMs);
+    const day=d.getUTCDay();
+    if(schedule.weekdaysOnly&&(day===0||day===6))return false;
+    const hour=d.getUTCHours();
+    return Array.isArray(schedule.utcHourRanges)&&schedule.utcHourRanges.some(r=>Array.isArray(r)&&hour>=r[0]&&hour<r[1]);
+  }
+  function shadowPriceOf(poolSnap,family,nowMs,anchorPolicy='prefer_subscription'){
+    const anchor=Object.hasOwn(v2AnchorPolicies,anchorPolicy)?v2AnchorPolicies[anchorPolicy]:0.35;
+    if(!poolSnap)return {blocked:true,reason:'missing_pool',lambda:Infinity,anchor,effectiveMultiplier:Infinity,peakMultiplier:1.0,windowPhis:[]};
+    if(poolSnap.frozen)return {blocked:true,reason:'frozen',lambda:Infinity,anchor,effectiveMultiplier:Infinity,peakMultiplier:1.0,windowPhis:[]};
+    const isLedger=poolSnap.quotaMode==='ledger'||poolSnap.kind==='api';
+    if(isLedger){
+      const peak=family?.peakSchedule&&v2IsPeakUtc(family.peakSchedule,nowMs)?family.peakSchedule.multiplier:1.0;
+      return {blocked:false,lambda:peak,anchor:1.0,effectiveMultiplier:peak,peakMultiplier:peak,windowPhis:[]};
+    }
+    const wins=Array.isArray(poolSnap.windows)?poolSnap.windows:[];
+    const windowPhis=[];
+    for(const w of wins){
+      if(!w||typeof w!=='object')continue;
+      if(!Number.isFinite(w.remaining)||w.remaining<=0){
+        return {blocked:true,reason:'quota_exhausted',lambda:Infinity,anchor,effectiveMultiplier:Infinity,peakMultiplier:1.0,windowPhis:[]};
+      }
+      const rw=v2Clamp(w.remaining/100,0.01,1.0);
+      let tw=0.5;
+      if(w.reset!==null&&w.reset!==undefined&&Number.isFinite(nowMs)){
+        const resetMs=typeof w.reset==='number'?w.reset:Date.parse(w.reset);
+        if(Number.isFinite(resetMs)&&Number.isFinite(w.minutes)&&w.minutes>0){
+          tw=v2Clamp((resetMs-nowMs)/(w.minutes*60000),0.01,1.0);
+        }
+      }
+      const rho=tw/Math.max(rw,0.01);
+      const phi=v2Clamp(rho<1?(0.15+0.85*rho):Math.pow(rho,1.8),0.15,25.0);
+      windowPhis.push(Math.round(phi*10000)/10000);
+    }
+    const lambda=windowPhis.length?Math.max(...windowPhis):1.0;
+    return {blocked:false,lambda,anchor,effectiveMultiplier:anchor*lambda,peakMultiplier:1.0,windowPhis};
+  }
+  function priorPassRate(family,difficulty,effort,task={},taskRisk=null,residual=0){
+    const d=v2NormalizeLevel(difficulty);
+    const slotTable=Object.hasOwn(v2SlotPrior,family?.slot)?v2SlotPrior[family.slot]:v2SlotPrior.balanced;
+    let z=v2Logit(slotTable[d]);
+    const role=taskRisk?.role||v2RoleKey(task.role);
+    const b=family?.rawBenchmarks||{};
+    let benchDelta=0;
+    if(typeof b.terminalBench==='number'&&['coding','testing','backend'].includes(role)){
+      if(b.terminalBench>=70)benchDelta+=0.22;
+      else if(b.terminalBench>=65)benchDelta+=0.10;
+      else if(b.terminalBench<55)benchDelta-=0.12;
+    }
+    if(typeof b.cweBench==='number'&&(role==='review'||taskRisk?.reasons?.includes('security_or_migration'))){
+      if(b.cweBench>=70)benchDelta+=0.18;
+    }
+    if(typeof b.valsCodeMigration==='number'&&(role==='architecture'||d==='hard')){
+      if(b.valsCodeMigration>=80)benchDelta+=0.20;
+      else if(b.valsCodeMigration>=75)benchDelta+=0.08;
+    }
+    z+=v2Clamp(benchDelta,-0.25,0.25);
+    const effMap=v2EffortLogOdds[d]||v2EffortLogOdds.normal;
+    if(Object.hasOwn(effMap,effort))z+=effMap[effort];
+    const specs=new Set(family?.specialties||[]);
+    const reqSpecs=taskRisk?.requiredSpecialties||[];
+    if(reqSpecs.includes('vision')){
+      z+=specs.has('vision')?0.65:-1.20;
+    }
+    if(d==='hard'&&(role==='architecture'||role==='review'||taskRisk?.reasons?.includes('security_or_migration'))){
+      if(specs.has('architecture')||specs.has('security_audit')||specs.has('long_horizon'))z+=0.25;
+      else if(family?.slot==='balanced'||family?.slot==='workhorse')z-=0.18;
+    }
+    if(d==='easy'&&family?.slot==='workhorse')z+=0.06;
+    const p=v2Sigmoid(z)+v2Clamp(Number.isFinite(residual)?residual:0,-0.25,0.15);
+    return Math.round(v2Clamp(p,0.05,0.99)*10000)/10000;
+  }
+  function v2EstimateRawTokens(family,effort,task,risk){
+    const d=risk.effectiveLevel;
+    const base=v2TaskTokenPriors[d]||v2TaskTokenPriors.normal;
+    const inputTokens=Number.isSafeInteger(task.inputTokens)&&task.inputTokens>0?task.inputTokens:
+      (Number.isSafeInteger(task.contextTokens)&&task.contextTokens>0?Math.max(base.input,task.contextTokens):base.input);
+    const rawOut=Number.isSafeInteger(task.outputTokens)&&task.outputTokens>0?task.outputTokens:base.output;
+    const alpha=Object.hasOwn(v2EffortAlpha,effort)?v2EffortAlpha[effort]:1.0;
+    const verbosity=typeof family?.outputVerbosity==='number'&&family.outputVerbosity>0?family.outputVerbosity:1.0;
+    const outputTokens=Math.max(100,Math.round(rawOut*alpha*verbosity));
+    return {inputTokens,outputTokens,totalTokens:inputTokens+outputTokens};
+  }
+  function v2RawUsd(family,tok,cacheRatio=0.5){
+    const c=family?.costPer1M||{input:2,output:10,cacheRead:0.2};
+    const cr=v2Clamp(cacheRatio,0,0.95);
+    const cached=tok.inputTokens*cr;
+    const miss=tok.inputTokens-cached;
+    return (miss*c.input+cached*c.cacheRead+tok.outputTokens*c.output)/1e6;
+  }
+  function scoreCandidateV2(cand,task,taskRisk,snapshot,policy={}){
+    const {poolSnap,family,effort,modelId}=cand;
+    const mode=Object.hasOwn(v2FailureWeight,policy.mode)?policy.mode:'balanced';
+    const d=taskRisk.effectiveLevel;
+    const nowMs=Number.isFinite(snapshot?.nowMs)?snapshot.nowMs:0;
+    const anchorPolicy=policy.anchorPolicy||snapshot?.anchorPolicy||'prefer_subscription';
+    const shadow=shadowPriceOf(poolSnap,family,nowMs,anchorPolicy);
+    if(family.thinkingMode==='forced_on'&&effort==='off'){
+      return {blocked:true,reason:'forced_thinking_forbids_off',poolId:poolSnap.poolId,familyId:family.familyId,modelId,effort};
+    }
+    if(taskRisk.blockHighUsage1M&&family.contextWindowWarningAt&&(task.contextTokens||0)>family.contextWindow){
+      return {blocked:true,reason:'high_usage_1m_blocked',poolId:poolSnap.poolId,familyId:family.familyId,modelId,effort};
+    }
+    if(shadow.blocked){
+      return {blocked:true,reason:shadow.reason,poolId:poolSnap.poolId,familyId:family.familyId,modelId,effort};
+    }
+    const resMap=snapshot?.abilityResiduals||{};
+    const resKey=family.familyId+'|'+taskRisk.roleGroup;
+    const residual=Object.hasOwn(resMap,resKey)&&Number.isFinite(resMap[resKey])?resMap[resKey]:0;
+    const passProb=priorPassRate(family,d,effort,task,taskRisk,residual);
+    const minPassAdj=v2Clamp(taskRisk.minPassProb+(mode==='quality'?0.02:mode==='value'?-0.03:0),0.5,0.98);
+    const cacheRatio=Number.isFinite(policy.cacheRatio)?policy.cacheRatio:(poolSnap.quotaMode==='ledger'?0.65:0.50);
+    const tok=v2EstimateRawTokens(family,effort,task,taskRisk);
+    const rawUsd=v2RawUsd(family,tok,cacheRatio);
+    const cShadow=rawUsd*shadow.effectiveMultiplier;
+    const cVerify=v2VerifyCost[d];
+    const cReworkTax=v2ReworkTax[d]*(taskRisk.allowCascade===false?1.8:1.0);
+    const failureWeight=v2FailureWeight[mode];
+    const cEscalateTarget=Number.isFinite(policy.cEscalateTarget)?policy.cEscalateTarget:cShadow;
+    // Exact single-step Bellman ECP (no double counting of failure cost):
+    // ECP = C_shadow + C_verify + w * (1 - P_pass) * (C_escalate_target + C_rework_tax)
+    const ecp=cShadow+cVerify+failureWeight*(1-passProb)*(cEscalateTarget+cReworkTax);
+    const meetsMinPass=passProb>=minPassAdj;
+    return {
+      blocked:false,
+      meetsMinPass,
+      poolId:poolSnap.poolId,
+      adapterId:family.adapterId||poolSnap.adapterId,
+      budgetGroupId:poolSnap.budgetGroupId||poolSnap.poolId,
+      familyId:family.familyId,
+      slot:family.slot,
+      modelId,
+      effort,
+      passProb,
+      minPassAdj:Math.round(minPassAdj*10000)/10000,
+      tokens:tok,
+      rawUsd:Math.round(rawUsd*1e6)/1e6,
+      cShadow:Math.round(cShadow*1e6)/1e6,
+      cVerify,
+      cReworkTax,
+      cEscalateTarget:Math.round(cEscalateTarget*1e6)/1e6,
+      ecp:Math.round(ecp*1e6)/1e6,
+      shadowLambda:Math.round(shadow.lambda*10000)/10000,
+      effectiveMultiplier:Math.round(shadow.effectiveMultiplier*10000)/10000,
+      peakMultiplier:shadow.peakMultiplier
+    };
+  }
+  function v2CloneSnapshot(snapshot){
+    const pools={};
+    for(const [k,p] of Object.entries(snapshot?.pools||{})){
+      if(!p||typeof p!=='object')continue;
+      pools[k]={
+        ...p,
+        windows:(p.windows||[]).map(w=>({...w})),
+        remaining:{calls:p.remaining?.calls??null,tokens:p.remaining?.tokens??null}
+      };
+    }
+    const budgetGroups={};
+    for(const [k,bg] of Object.entries(snapshot?.budgetGroups||{})){
+      if(!bg||typeof bg!=='object')continue;
+      budgetGroups[k]={
+        ...bg,
+        remaining:{calls:bg.remaining?.calls??null,tokens:bg.remaining?.tokens??null}
+      };
+    }
+    return {
+      ...snapshot,
+      pools,
+      budgetGroups,
+      workflowBudget:{calls:snapshot?.workflowBudget?.calls??null,tokens:snapshot?.workflowBudget?.tokens??null}
+    };
+  }
+  function v2PoolFits(shadowSnap,poolId,estTokens){
+    const p=shadowSnap.pools[poolId];
+    if(!p||!p.enabled||p.frozen)return false;
+    if(shadowSnap.workflowBudget.calls!=null&&shadowSnap.workflowBudget.calls<1)return false;
+    if(shadowSnap.workflowBudget.tokens!=null&&shadowSnap.workflowBudget.tokens<estTokens)return false;
+    if(p.remaining.calls!=null&&p.remaining.calls<1)return false;
+    if(p.remaining.tokens!=null&&p.remaining.tokens<estTokens)return false;
+    const bg=shadowSnap.budgetGroups[p.budgetGroupId];
+    if(bg){
+      if(bg.frozen)return false;
+      if(bg.remaining.calls!=null&&bg.remaining.calls<1)return false;
+      if(bg.remaining.tokens!=null&&bg.remaining.tokens<estTokens)return false;
+    }
+    return true;
+  }
+  function v2DebitShadow(shadowSnap,pick,family){
+    const est=pick.tokens.totalTokens;
+    if(shadowSnap.workflowBudget.calls!=null)shadowSnap.workflowBudget.calls=Math.max(0,shadowSnap.workflowBudget.calls-1);
+    if(shadowSnap.workflowBudget.tokens!=null)shadowSnap.workflowBudget.tokens=Math.max(0,shadowSnap.workflowBudget.tokens-est);
+    const p=shadowSnap.pools[pick.poolId];
+    if(p){
+      if(p.remaining.calls!=null)p.remaining.calls=Math.max(0,p.remaining.calls-1);
+      if(p.remaining.tokens!=null)p.remaining.tokens=Math.max(0,p.remaining.tokens-est);
+      if(p.kind==='subscription'&&p.quotaMode!=='ledger'){
+        const medKey=pick.poolId+'|'+pick.familyId;
+        const med=shadowSnap.quotaBurnMedians&&Object.hasOwn(shadowSnap.quotaBurnMedians,medKey)?shadowSnap.quotaBurnMedians[medKey]:null;
+        const qw=family?.quotaWeight??1.0;
+        const burn5h=Number.isFinite(med?.pct5hPer10k)?med.pct5hPer10k:(qw*0.9);
+        const burn7d=Number.isFinite(med?.pct7dPer10k)?med.pct7dPer10k:(qw*0.25);
+        for(const w of p.windows){
+          const delta=(est/10000)*(w.minutes<=300?burn5h:burn7d);
+          w.remaining=Math.max(0,Math.round((w.remaining-delta)*10000)/10000);
+        }
+      }
+    }
+    const bg=shadowSnap.budgetGroups[pick.budgetGroupId];
+    if(bg){
+      if(bg.remaining.calls!=null)bg.remaining.calls=Math.max(0,bg.remaining.calls-1);
+      if(bg.remaining.tokens!=null)bg.remaining.tokens=Math.max(0,bg.remaining.tokens-est);
+    }
+  }
+  function solveWaveV2(tasks,snapshot,policy={}){
+    const list=Array.isArray(tasks)?tasks:[];
+    const risks=list.map(t=>classifyTaskRisk(t));
+    // Reverse priority reservation: blocking/non-cascadable > hard > normal > easy
+    const order=list.map((_,i)=>i).sort((a,b)=>{
+      const pa=risks[a].allowCascade===false?3:v2LevelRank[risks[a].effectiveLevel];
+      const pb=risks[b].allowCascade===false?3:v2LevelRank[risks[b].effectiveLevel];
+      return pb-pa||v2LevelRank[risks[b].effectiveLevel]-v2LevelRank[risks[a].effectiveLevel]||a-b;
+    });
+    const shadowSnap=v2CloneSnapshot(snapshot);
+    const assignments=new Array(list.length).fill(null);
+    const shadowTrace=[];
+    const unassignable=[];
+    const usedPools=new Set();
+    for(const idx of order){
+      const task=list[idx]||{};
+      const risk=risks[idx];
+      const exclude=new Set(Array.isArray(task.excludePools)?task.excludePools:[]);
+      const rawCands=[];
+      for(const [poolId,poolSnap] of Object.entries(shadowSnap.pools)){
+        if(!poolSnap.enabled||poolSnap.frozen||exclude.has(poolId))continue;
+        if(task.preferredPool&&poolId!==task.preferredPool)continue;
+        if(policy.distinctPoolsInWave&&usedPools.has(poolId))continue;
+        for(const fam of poolSnap.activeFamilies||[]){
+          for(const eff of fam.efforts||[fam.defaultEffort||'medium']){
+            if(task.previousRoute&&task.previousRoute.model===(fam.slugByEffort?.[eff]||fam.defaultSlug)&&task.previousRoute.effort===eff)continue;
+            const modelId=fam.slugByEffort?.[eff]||fam.defaultSlug||fam.familyId;
+            rawCands.push({poolSnap,family:fam,effort:eff,modelId});
+          }
+        }
+      }
+      // First pass: evaluate raw shadow cost & passProb to compute true escalation targets
+      const preliminary=rawCands.map(c=>({c,s:scoreCandidateV2(c,task,risk,shadowSnap,policy)}))
+        .filter(x=>!x.s.blocked&&v2PoolFits(shadowSnap,x.s.poolId,x.s.tokens.totalTokens));
+      const floorPass=Number.isFinite(task.minPassProbOverride)?task.minPassProbOverride:null;
+      const scored=preliminary.map(({c,s})=>{
+        const higher=preliminary.filter(o=>o.s.passProb>=s.passProb+0.04);
+        const cEsc=higher.length?Math.min(...higher.map(o=>o.s.cShadow)):s.cShadow;
+        const finalScore=scoreCandidateV2(c,task,risk,shadowSnap,{...policy,cEscalateTarget:cEsc});
+        return {c,s:finalScore};
+      });
+      const filteredByEsc=floorPass!==null?scored.filter(x=>x.s.passProb>=floorPass):scored;
+      const poolToRank=filteredByEsc.length?filteredByEsc:scored;
+      if(!poolToRank.length){
+        unassignable.push({taskIndex:idx,risk,reason:'no_eligible_v2_candidate'});
+        continue;
+      }
+      const meeting=poolToRank.filter(x=>x.s.meetsMinPass);
+      const ranked=(meeting.length?meeting:poolToRank).sort((a,b)=>
+        a.s.ecp-b.s.ecp||b.s.passProb-a.s.passProb||a.s.cShadow-b.s.cShadow||
+        cmp(a.s.poolId,b.s.poolId)||cmp(a.s.modelId,b.s.modelId)||cmp(a.s.effort,b.s.effort)
+      );
+      const win=ranked[0];
+      assignments[idx]={taskIndex:idx,...win.s,risk,usedFallbackFloor:meeting.length===0};
+      usedPools.add(win.s.poolId);
+      v2DebitShadow(shadowSnap,win.s,win.c.family);
+      shadowTrace.push({
+        taskIndex:idx,
+        poolId:win.s.poolId,
+        modelId:win.s.modelId,
+        effort:win.s.effort,
+        ecp:win.s.ecp,
+        passProb:win.s.passProb,
+        shadowLambda:win.s.shadowLambda,
+        remainingAfter:{...shadowSnap.pools[win.s.poolId]?.remaining}
+      });
+    }
+    return {assignments,order,shadowTrace,unassignable};
+  }
   const lib={applyModelProfile,reviewFloor,selectWave,need,opportunity,tieRanks,dsModel,slug,gemini,guessRole,defaultRoles,roleScores,roleGuide,fillLegacyRoles,topology,defaults,settings,apiCost,roleNames,validateProfile,recommend,quote,profile,compare,catalog,fit,init,copy,applyPreset,available,status,plan,run,ids,names,roles,templates,policies,presets,
+    classifyTaskRisk,shadowPriceOf,priorPassRate,scoreCandidateV2,solveWaveV2,
     all,api,name,examples,levels,cap,split,detect,describe,setProject,addModel,removeModel,advance,promptFor,parseAdvice};
   if(typeof module!=='undefined'&&module.exports)module.exports=lib;
   else root.Router=lib;

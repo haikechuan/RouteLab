@@ -1,0 +1,668 @@
+{
+  "schemaVersion": 2,
+  "verifiedAt": "2026-12-25",
+  "staleAfterDays": 14,
+  "anchorPolicies": {
+    "prefer_subscription": 0.35,
+    "neutral": 1.0,
+    "preserve_subscription": 1.5
+  },
+  "retired": [
+    "deepseek-chat",
+    "deepseek-reasoner"
+  ],
+  "nonAtomicPatterns": [
+    "orchestrator"
+  ],
+  "families": {
+    "gemini-4-carbon": {
+      "vendor": "google",
+      "pool": "agy",
+      "adapterId": "agy",
+      "slugEncodedEffort": true,
+      "slot": "frontier",
+      "status": "active",
+      "releaseDate": "2026-11-10",
+      "contextWindow": 1000000,
+      "maxOutput": 65536,
+      "thinkingMode": "switchable",
+      "efforts": ["low", "medium", "high"],
+      "defaultEffort": "medium",
+      "costPer1M": { "input": 4.0, "output": 20.0, "cacheRead": 0.2 },
+      "quotaWeight": 1.0,
+      "outputVerbosity": 1.0,
+      "specialties": ["long_horizon", "architecture", "security_audit"],
+      "rawBenchmarks": {
+        "terminalBench": null,
+        "valsCodeMigration": null,
+        "aaIntelligence": null,
+        "cweBench": 71.0
+      },
+      "evidenceConfidence": "high",
+      "sources": [
+        "https://antigravity.google/docs/models.md",
+        "https://antigravity.google/api/releases.json",
+        "https://deepmind.google/models/"
+      ]
+    },
+    "gemini-4-neon": {
+      "vendor": "google",
+      "pool": "agy",
+      "adapterId": "agy",
+      "slugEncodedEffort": true,
+      "slot": "balanced",
+      "status": "active",
+      "releaseDate": "2026-11-18",
+      "contextWindow": 1000000,
+      "maxOutput": 65536,
+      "thinkingMode": "switchable",
+      "efforts": ["low", "medium", "high", "xhigh"],
+      "defaultEffort": "high",
+      "costPer1M": { "input": 3.0, "output": 15.0, "cacheRead": 0.15 },
+      "quotaWeight": 0.8,
+      "outputVerbosity": 1.0,
+      "specialties": ["planning", "multi_file_edit", "debugging"],
+      "rawBenchmarks": {
+        "terminalBench": 63.2,
+        "valsCodeMigration": 75.8,
+        "aaIntelligence": 59,
+        "cweBench": null
+      },
+      "evidenceConfidence": "high",
+      "sources": [
+        "https://antigravity.google/docs/models.md",
+        "https://deepmind.google/models/"
+      ]
+    },
+    "gemini-helium": {
+      "vendor": "google",
+      "pool": "agy",
+      "adapterId": "agy",
+      "slugEncodedEffort": true,
+      "slot": "workhorse",
+      "status": "active",
+      "releaseDate": "2026-12-18",
+      "contextWindow": 1000000,
+      "maxOutput": 65536,
+      "thinkingMode": "switchable",
+      "efforts": ["low", "medium", "high", "xhigh"],
+      "defaultEffort": "high",
+      "costPer1M": { "input": 1.5, "output": 7.5, "cacheRead": 0.075 },
+      "quotaWeight": 0.45,
+      "outputVerbosity": 0.65,
+      "specialties": ["fast_execution", "parallel_subagent", "testing"],
+      "rawBenchmarks": {
+        "terminalBench": null,
+        "valsCodeMigration": null,
+        "aaIntelligence": 55,
+        "cweBench": 70.5
+      },
+      "evidenceConfidence": "high",
+      "sources": [
+        "https://antigravity.google/docs/models.md",
+        "https://antigravity.google/api/releases.json"
+      ]
+    },
+    "gemini-4-hydrogen": {
+      "vendor": "google",
+      "pool": "agy",
+      "adapterId": "agy",
+      "slugEncodedEffort": true,
+      "slot": "workhorse",
+      "status": "legacy",
+      "supersededBy": "gemini-helium",
+      "releaseDate": "2026-11-12",
+      "contextWindow": 1000000,
+      "maxOutput": 65536,
+      "thinkingMode": "switchable",
+      "efforts": ["low", "medium", "high", "xhigh"],
+      "defaultEffort": "high",
+      "costPer1M": { "input": 1.5, "output": 7.5, "cacheRead": 0.075 },
+      "quotaWeight": 0.55,
+      "outputVerbosity": 1.0,
+      "specialties": ["fast_execution"],
+      "rawBenchmarks": {
+        "terminalBench": 57.0,
+        "valsCodeMigration": null,
+        "aaIntelligence": null,
+        "cweBench": null
+      },
+      "evidenceConfidence": "high",
+      "sources": [
+        "https://antigravity.google/docs/models.md",
+        "https://antigravity.google/api/releases.json"
+      ]
+    },
+    "claude-opus-5-5": {
+      "vendor": "anthropic",
+      "pool": "agyPartner",
+      "adapterId": "agy",
+      "slugEncodedEffort": true,
+      "slot": "frontier",
+      "status": "active",
+      "releaseDate": "2026-09-22",
+      "contextWindow": 1000000,
+      "maxOutput": 128000,
+      "thinkingMode": "switchable",
+      "efforts": ["low", "medium", "high"],
+      "defaultEffort": "medium",
+      "costPer1M": { "input": 4.0, "output": 20.0, "cacheRead": 0.2 },
+      "quotaWeight": 1.0,
+      "outputVerbosity": 1.0,
+      "specialties": ["long_horizon", "architecture", "security_audit", "open_ended"],
+      "rawBenchmarks": {
+        "terminalBench": 66.4,
+        "valsCodeMigration": 80.5,
+        "aaIntelligence": null,
+        "cweBench": null
+      },
+      "evidenceConfidence": "high",
+      "sources": [
+        "https://www.anthropic.com/",
+        "https://antigravity.google/docs/models.md",
+        "https://tbench.ai/"
+      ]
+    },
+    "claude-sonnet-5-5": {
+      "vendor": "anthropic",
+      "pool": "agyPartner",
+      "adapterId": "agy",
+      "slugEncodedEffort": true,
+      "slot": "balanced",
+      "status": "active",
+      "releaseDate": "2026-09-28",
+      "contextWindow": 1000000,
+      "maxOutput": 128000,
+      "thinkingMode": "switchable",
+      "efforts": ["low", "medium", "high"],
+      "defaultEffort": "medium",
+      "costPer1M": { "input": 2.0, "output": 10.0, "cacheRead": 0.1 },
+      "quotaWeight": 0.5,
+      "outputVerbosity": 0.85,
+      "specialties": ["coding", "debugging", "testing", "docs"],
+      "rawBenchmarks": {
+        "terminalBench": 70.6,
+        "valsCodeMigration": null,
+        "aaIntelligence": null,
+        "cweBench": null
+      },
+      "evidenceConfidence": "high",
+      "sources": [
+        "https://www.anthropic.com/",
+        "https://antigravity.google/docs/models.md",
+        "https://tbench.ai/"
+      ]
+    },
+    "gpt-6.3-astra": {
+      "vendor": "openai",
+      "pool": "codex",
+      "adapterId": "codex",
+      "slugEncodedEffort": false,
+      "slot": "frontier",
+      "status": "active",
+      "releaseDate": "2026-11-01",
+      "contextWindow": 400000,
+      "maxOutput": 128000,
+      "thinkingMode": "forced_on",
+      "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"],
+      "defaultEffort": "low",
+      "costPer1M": { "input": 8.0, "output": 40.0, "cacheRead": 0.8 },
+      "quotaWeight": 1.0,
+      "outputVerbosity": 1.0,
+      "specialties": ["long_horizon", "architecture", "security_audit", "coding"],
+      "rawBenchmarks": {
+        "terminalBench": 67.3,
+        "valsCodeMigration": 89.6,
+        "aaIntelligence": 64.0,
+        "cweBench": null
+      },
+      "evidenceConfidence": "high",
+      "sources": [
+        "https://openai.com/",
+        "https://tbench.ai/"
+      ]
+    },
+    "gpt-6.2-sol": {
+      "vendor": "openai",
+      "pool": "codex",
+      "adapterId": "codex",
+      "slugEncodedEffort": false,
+      "slot": "balanced",
+      "status": "active",
+      "releaseDate": "2026-10-01",
+      "contextWindow": 400000,
+      "maxOutput": 128000,
+      "thinkingMode": "switchable",
+      "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"],
+      "defaultEffort": "low",
+      "costPer1M": { "input": 2.0, "output": 10.0, "cacheRead": 0.2 },
+      "quotaWeight": 0.3,
+      "outputVerbosity": 0.9,
+      "specialties": ["coding", "review", "debugging"],
+      "rawBenchmarks": {
+        "terminalBench": 61.5,
+        "valsCodeMigration": null,
+        "aaIntelligence": null,
+        "cweBench": null
+      },
+      "evidenceConfidence": "high",
+      "sources": [
+        "https://openai.com/",
+        "https://tbench.ai/"
+      ]
+    },
+    "gpt-6.1-terra": {
+      "vendor": "openai",
+      "pool": "codex",
+      "adapterId": "codex",
+      "slugEncodedEffort": false,
+      "slot": "specialist",
+      "status": "active",
+      "releaseDate": "2026-09-01",
+      "contextWindow": 400000,
+      "maxOutput": 128000,
+      "thinkingMode": "switchable",
+      "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"],
+      "defaultEffort": "low",
+      "costPer1M": { "input": 1.0, "output": 5.0, "cacheRead": 0.1 },
+      "quotaWeight": 0.18,
+      "outputVerbosity": 0.85,
+      "specialties": ["vision", "computer_use", "frontend"],
+      "rawBenchmarks": {
+        "terminalBench": 53.3,
+        "valsCodeMigration": null,
+        "aaIntelligence": null,
+        "cweBench": null
+      },
+      "evidenceConfidence": "high",
+      "sources": [
+        "https://openai.com/",
+        "https://tbench.ai/"
+      ]
+    },
+    "gpt-6-luna": {
+      "vendor": "openai",
+      "pool": "codex",
+      "adapterId": "codex",
+      "slugEncodedEffort": false,
+      "slot": "economy",
+      "status": "active",
+      "releaseDate": "2026-08-01",
+      "contextWindow": 400000,
+      "maxOutput": 128000,
+      "thinkingMode": "switchable",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "defaultEffort": "medium",
+      "costPer1M": { "input": 0.1, "output": 0.5, "cacheRead": 0.01 },
+      "quotaWeight": 0.05,
+      "outputVerbosity": 0.75,
+      "specialties": ["fast_execution", "docs", "formatting"],
+      "rawBenchmarks": {
+        "terminalBench": null,
+        "valsCodeMigration": null,
+        "aaIntelligence": null,
+        "cweBench": null
+      },
+      "evidenceConfidence": "medium",
+      "sources": [
+        "https://openai.com/"
+      ]
+    },
+    "gpt-6.2-astra": {
+      "vendor": "openai",
+      "pool": "codex",
+      "adapterId": "codex",
+      "slugEncodedEffort": false,
+      "slot": "frontier",
+      "status": "legacy",
+      "supersededBy": "gpt-6.3-astra",
+      "releaseDate": "2026-09-01",
+      "contextWindow": 400000,
+      "maxOutput": 128000,
+      "thinkingMode": "switchable",
+      "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"],
+      "defaultEffort": "low",
+      "costPer1M": { "input": 8.0, "output": 40.0, "cacheRead": 0.8 },
+      "quotaWeight": 1.0,
+      "outputVerbosity": 1.0,
+      "specialties": ["long_horizon", "architecture"],
+      "rawBenchmarks": {
+        "terminalBench": 62.1,
+        "valsCodeMigration": null,
+        "aaIntelligence": null,
+        "cweBench": null
+      },
+      "evidenceConfidence": "high",
+      "sources": [
+        "https://openai.com/"
+      ]
+    },
+    "gpt-6.1-sol": {
+      "vendor": "openai",
+      "pool": "codex",
+      "adapterId": "codex",
+      "slugEncodedEffort": false,
+      "slot": "balanced",
+      "status": "legacy",
+      "supersededBy": "gpt-6.2-sol",
+      "releaseDate": "2026-08-15",
+      "contextWindow": 400000,
+      "maxOutput": 128000,
+      "thinkingMode": "switchable",
+      "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"],
+      "defaultEffort": "low",
+      "costPer1M": { "input": 2.0, "output": 10.0, "cacheRead": 0.2 },
+      "quotaWeight": 0.3,
+      "outputVerbosity": 0.95,
+      "specialties": ["coding"],
+      "rawBenchmarks": {
+        "terminalBench": null,
+        "valsCodeMigration": null,
+        "aaIntelligence": null,
+        "cweBench": null
+      },
+      "evidenceConfidence": "medium",
+      "sources": [
+        "https://openai.com/"
+      ]
+    },
+    "gpt-6-astra": {
+      "vendor": "openai",
+      "pool": "codex",
+      "adapterId": "codex",
+      "slugEncodedEffort": false,
+      "slot": "frontier",
+      "status": "legacy",
+      "supersededBy": "gpt-6.3-astra",
+      "releaseDate": "2026-07-01",
+      "contextWindow": 400000,
+      "maxOutput": 128000,
+      "thinkingMode": "switchable",
+      "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"],
+      "defaultEffort": "low",
+      "costPer1M": { "input": 8.0, "output": 40.0, "cacheRead": 0.8 },
+      "quotaWeight": 1.0,
+      "outputVerbosity": 1.0,
+      "specialties": ["long_horizon"],
+      "rawBenchmarks": {
+        "terminalBench": null,
+        "valsCodeMigration": null,
+        "aaIntelligence": null,
+        "cweBench": null
+      },
+      "evidenceConfidence": "medium",
+      "sources": [
+        "https://openai.com/"
+      ]
+    },
+    "gpt-6-sol": {
+      "vendor": "openai",
+      "pool": "codex",
+      "adapterId": "codex",
+      "slugEncodedEffort": false,
+      "slot": "balanced",
+      "status": "legacy",
+      "supersededBy": "gpt-6.2-sol",
+      "releaseDate": "2026-07-01",
+      "contextWindow": 400000,
+      "maxOutput": 128000,
+      "thinkingMode": "switchable",
+      "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"],
+      "defaultEffort": "low",
+      "costPer1M": { "input": 2.0, "output": 10.0, "cacheRead": 0.2 },
+      "quotaWeight": 0.3,
+      "outputVerbosity": 0.95,
+      "specialties": ["coding"],
+      "rawBenchmarks": {
+        "terminalBench": null,
+        "valsCodeMigration": null,
+        "aaIntelligence": null,
+        "cweBench": null
+      },
+      "evidenceConfidence": "medium",
+      "sources": [
+        "https://openai.com/"
+      ]
+    },
+    "gpt-5.6-luna": {
+      "vendor": "openai",
+      "pool": "codex",
+      "adapterId": "codex",
+      "slugEncodedEffort": false,
+      "slot": "economy",
+      "status": "legacy",
+      "supersededBy": "gpt-6-luna",
+      "releaseDate": "2026-05-01",
+      "contextWindow": 400000,
+      "maxOutput": 128000,
+      "thinkingMode": "switchable",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "defaultEffort": "medium",
+      "costPer1M": { "input": 0.1, "output": 0.5, "cacheRead": 0.01 },
+      "quotaWeight": 0.06,
+      "outputVerbosity": 0.85,
+      "specialties": ["fast_execution"],
+      "rawBenchmarks": {
+        "terminalBench": null,
+        "valsCodeMigration": null,
+        "aaIntelligence": null,
+        "cweBench": null
+      },
+      "evidenceConfidence": "medium",
+      "sources": [
+        "https://openai.com/"
+      ]
+    },
+    "deepseek-v4-pro": {
+      "vendor": "deepseek",
+      "pool": "dsh",
+      "adapterId": "dsh",
+      "slugEncodedEffort": false,
+      "slot": "frontier",
+      "status": "active",
+      "releaseDate": "2026-08-13",
+      "contextWindow": 1000000,
+      "maxOutput": 384000,
+      "thinkingMode": "switchable",
+      "efforts": ["off", "low", "high"],
+      "defaultEffort": "high",
+      "costPer1M": { "input": 0.66, "output": 1.98, "cacheRead": 0.022 },
+      "peakSchedule": {
+        "weekdaysOnly": true,
+        "utcHourRanges": [[1, 4], [6, 10]],
+        "multiplier": 2.0
+      },
+      "quotaWeight": 1.0,
+      "outputVerbosity": 1.0,
+      "specialties": ["long_ctx", "reasoning", "architecture"],
+      "rawBenchmarks": {
+        "terminalBench": null,
+        "valsCodeMigration": null,
+        "aaIntelligence": null,
+        "cweBench": null
+      },
+      "evidenceConfidence": "medium",
+      "sources": [
+        "https://api-docs.deepseek.com/"
+      ]
+    },
+    "deepseek-flash": {
+      "vendor": "deepseek",
+      "pool": "dsh",
+      "adapterId": "dsh",
+      "slugEncodedEffort": false,
+      "slot": "workhorse",
+      "status": "active",
+      "releaseDate": "2026-12-14",
+      "contextWindow": 1000000,
+      "maxOutput": 384000,
+      "thinkingMode": "switchable",
+      "efforts": ["off", "low", "high"],
+      "defaultEffort": "off",
+      "costPer1M": { "input": 0.15, "output": 0.6, "cacheRead": 0.003 },
+      "peakSchedule": {
+        "weekdaysOnly": true,
+        "utcHourRanges": [[1, 4], [6, 10]],
+        "multiplier": 2.0
+      },
+      "quotaWeight": 0.25,
+      "outputVerbosity": 0.8,
+      "specialties": ["vision", "long_ctx", "docs", "fast_execution"],
+      "rawBenchmarks": {
+        "terminalBench": null,
+        "valsCodeMigration": null,
+        "aaIntelligence": 40,
+        "cweBench": null
+      },
+      "evidenceConfidence": "high",
+      "sources": [
+        "https://api-docs.deepseek.com/"
+      ]
+    },
+    "MiniMax-M4": {
+      "vendor": "minimax",
+      "pool": "mcode",
+      "adapterId": "mcode",
+      "slugEncodedEffort": false,
+      "slot": "frontier",
+      "status": "active",
+      "releaseDate": "2026-11-01",
+      "contextWindow": 400000,
+      "contextWindowWarningAt": 1000000,
+      "maxOutput": 128000,
+      "thinkingMode": "forced_on",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "defaultEffort": "medium",
+      "costPer1M": { "input": 0.8, "output": 3.1, "cacheRead": 0.16 },
+      "quotaWeight": 1.0,
+      "outputVerbosity": 1.0,
+      "specialties": ["vision", "coding", "long_horizon"],
+      "rawBenchmarks": {
+        "terminalBench": null,
+        "valsCodeMigration": null,
+        "aaIntelligence": 43,
+        "cweBench": null
+      },
+      "evidenceConfidence": "high",
+      "sources": [
+        "https://www.minimax.io/"
+      ]
+    },
+    "MiniMax-M3.1-Flash": {
+      "vendor": "minimax",
+      "pool": "mcode",
+      "adapterId": "mcode",
+      "slugEncodedEffort": false,
+      "slot": "workhorse",
+      "status": "active",
+      "releaseDate": "2026-10-01",
+      "contextWindow": 512000,
+      "contextWindowWarningAt": 1000000,
+      "maxOutput": 128000,
+      "thinkingMode": "forced_on",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "defaultEffort": "low",
+      "costPer1M": { "input": 0.24, "output": 0.93, "cacheRead": 0.05 },
+      "quotaWeight": 0.3,
+      "outputVerbosity": 0.8,
+      "specialties": ["fast_execution", "coding", "testing"],
+      "rawBenchmarks": {
+        "terminalBench": null,
+        "valsCodeMigration": null,
+        "aaIntelligence": null,
+        "cweBench": null
+      },
+      "evidenceConfidence": "medium",
+      "sources": [
+        "https://www.minimax.io/"
+      ]
+    },
+    "MiniMax-M3": {
+      "vendor": "minimax",
+      "pool": "mcode",
+      "adapterId": "mcode",
+      "slugEncodedEffort": false,
+      "slot": "balanced",
+      "status": "legacy",
+      "supersededBy": "MiniMax-M4",
+      "releaseDate": "2026-08-01",
+      "contextWindow": 512000,
+      "maxOutput": 128000,
+      "thinkingMode": "switchable",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "defaultEffort": "medium",
+      "costPer1M": { "input": 0.6, "output": 2.4, "cacheRead": 0.12 },
+      "quotaWeight": 0.75,
+      "outputVerbosity": 1.0,
+      "specialties": ["vision", "coding"],
+      "rawBenchmarks": {
+        "terminalBench": null,
+        "valsCodeMigration": null,
+        "aaIntelligence": null,
+        "cweBench": null
+      },
+      "evidenceConfidence": "medium",
+      "sources": [
+        "https://www.minimax.io/"
+      ]
+    },
+    "MiniMax-M2.7": {
+      "vendor": "minimax",
+      "pool": "mcode",
+      "adapterId": "mcode",
+      "slugEncodedEffort": false,
+      "slot": "economy",
+      "status": "legacy",
+      "supersededBy": "MiniMax-M3.1-Flash",
+      "releaseDate": "2026-05-01",
+      "contextWindow": 256000,
+      "maxOutput": 65536,
+      "thinkingMode": "switchable",
+      "efforts": ["low", "medium", "high"],
+      "defaultEffort": "medium",
+      "costPer1M": { "input": 0.3, "output": 1.2, "cacheRead": 0.06 },
+      "quotaWeight": 0.4,
+      "outputVerbosity": 1.0,
+      "specialties": ["fast_execution"],
+      "rawBenchmarks": {
+        "terminalBench": null,
+        "valsCodeMigration": null,
+        "aaIntelligence": null,
+        "cweBench": null
+      },
+      "evidenceConfidence": "medium",
+      "sources": [
+        "https://www.minimax.io/"
+      ]
+    },
+    "MiniMax-M2.7-highspeed": {
+      "vendor": "minimax",
+      "pool": "mcode",
+      "adapterId": "mcode",
+      "slugEncodedEffort": false,
+      "slot": "economy",
+      "status": "legacy",
+      "supersededBy": "MiniMax-M3.1-Flash",
+      "releaseDate": "2026-05-01",
+      "contextWindow": 256000,
+      "maxOutput": 65536,
+      "thinkingMode": "switchable",
+      "efforts": ["low", "medium", "high"],
+      "defaultEffort": "medium",
+      "costPer1M": { "input": 0.6, "output": 2.4, "cacheRead": 0.12 },
+      "quotaWeight": 0.7,
+      "outputVerbosity": 1.0,
+      "specialties": ["fast_execution"],
+      "rawBenchmarks": {
+        "terminalBench": null,
+        "valsCodeMigration": null,
+        "aaIntelligence": null,
+        "cweBench": null
+      },
+      "evidenceConfidence": "medium",
+      "sources": [
+        "https://www.minimax.io/"
+      ]
+    }
+  }
+}

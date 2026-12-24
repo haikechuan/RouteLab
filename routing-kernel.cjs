@@ -241,7 +241,8 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
   return Math.max(0,Math.min(100,Math.round((1-w)*prior+w*observed)));
  }
 
- function buildCandidates(budgetContext,shared){
+ function buildCandidates(budgetContext,shared,task){
+  const roleAbilityIdx=ROLE_ABILITY_INDEX[task?.role]??ROLE_ABILITY_INDEX.general;
   if(Array.isArray(budgetContext?.candidates)){
    return budgetContext.candidates.map(c=>{
     if(!c||typeof c!=='object'||Array.isArray(c))throw codedError('无效候选资源','INVALID_CANDIDATE');
@@ -275,7 +276,7 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
      poolId,
      budgetGroupId,
      model:c.model??adapter?.models?.[0]??'default',
-     ability:isSafeNonNegInt(c.ability,100)?c.ability:(adapter?.abilities?.[ROLE_ABILITY_INDEX.general]??85),
+     ability:isSafeNonNegInt(c.ability,100)?c.ability:(adapter?.abilities?.[roleAbilityIdx]??85),
      startupTokens:isSafeNonNegInt(c.startupTokens)?c.startupTokens:(adapter?.startupTokens??2400),
      availableEfforts,
      paramDetails,
@@ -299,7 +300,7 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
     poolId:ident.poolId,
     budgetGroupId:ident.budgetGroupId,
     model:a.models?.[0]??'default',
-    ability:a.abilities?.[ROLE_ABILITY_INDEX.general]??85,
+    ability:a.abilities?.[roleAbilityIdx]??85,
     startupTokens:a.startupTokens??2400,
     availableEfforts:Array.isArray(a.efforts)?[...a.efforts]:['low','medium','high'],
     paramDetails:defaultParamDelivery(a),
@@ -391,11 +392,34 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
   assertNoForbiddenKeys(budgetContext,adapters);
   const task=validateTaskProfile(taskProfile,adapters);
   const shared=resolveShared(budgetContext);
-  const allCandidates=buildCandidates(budgetContext,shared);
+  const allCandidates=buildCandidates(budgetContext,shared,task);
   const reserve=computeReserve(budgetContext);
+  let v2Pick=null;
+  if(budgetContext.routingSnapshot&&typeof budgetContext.routingSnapshot==='object'){
+   const R=require('./router.js');
+   const v2Res=R.solveWaveV2([{
+    text:task.meta?.text||'',
+    role:task.role,
+    difficulty:task.difficulty,
+    criticality:task.criticality,
+    blocking:task.criticality==='blocking',
+    highRisk:Boolean(task.meta?.highRisk),
+    excludePools:[...task.excludePools],
+    preferredPool:task.preferredPool||undefined
+   }],budgetContext.routingSnapshot,{mode:budgetContext.mode||'balanced',anchorPolicy:budgetContext.anchorPolicy});
+   v2Pick=v2Res.assignments?.[0]||null;
+  }
   const eligible=allCandidates
    .filter(c=>!task.excludePools.has(c.poolId)&&!c.frozen&&c.ability>=task.minAbility)
    .sort((a,b)=>{
+    if(v2Pick){
+     const aMatch=a.poolId===v2Pick.poolId&&a.model===v2Pick.modelId?1:0;
+     const bMatch=b.poolId===v2Pick.poolId&&b.model===v2Pick.modelId?1:0;
+     if(aMatch!==bMatch)return bMatch-aMatch;
+     const aPool=a.poolId===v2Pick.poolId?1:0;
+     const bPool=b.poolId===v2Pick.poolId?1:0;
+     if(aPool!==bPool)return bPool-aPool;
+    }
     if(task.preferredPool){
      if(a.poolId===task.preferredPool&&b.poolId!==task.preferredPool)return -1;
      if(b.poolId===task.preferredPool&&a.poolId!==task.preferredPool)return 1;
@@ -432,7 +456,7 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
   const bump=ceilingBumps.get(lockKey(task.runId,task.role))??1;
   const memory5d=budgetContext.memory5d??shared?.memory5d??null;
   const requestedEffort=taskProfile.reasoningEffort&&REASONING_EFFORTS.includes(taskProfile.reasoningEffort)
-   ?taskProfile.reasoningEffort:defaultEffortFor(task.difficulty);
+   ?taskProfile.reasoningEffort:(v2Pick&&REASONING_EFFORTS.includes(v2Pick.effort)?v2Pick.effort:defaultEffortFor(task.difficulty));
 
   // Deterministic quality-preserving escalation rules (no fragile cost/p division):
   // 1) blocking criticality locks high tier.
@@ -785,8 +809,12 @@ function loadModelProfile(filePath=process.env.ROUTELAB_MODEL_PROFILE||path.join
  return parsed;
 }
 
+function loadModelRegistry(filePath){
+ return require('./model-filter.cjs').loadModelRegistry(filePath);
+}
+
 module.exports={
- createRoutingKernel,loadModelProfile,
+ createRoutingKernel,loadModelProfile,loadModelRegistry,
  ROLES,DIFFICULTIES,CRITICALITIES,ADMISSION_DECISIONS,BUDGET_VIEW_MODES,
  FAILURE_TYPES,PARAM_DELIVERY_MODES,ESCALATION_OPTIONS,REASONING_EFFORTS,SETTLE_STATES,
  computeOutputCeiling,estimateBaseline,estimateCost5D,
