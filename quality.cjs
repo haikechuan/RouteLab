@@ -131,9 +131,17 @@ function classify(item,zeroDependencies){
  shape(reason,['alternative','maintenance','reason']);
  return Object.values(reason).every(v=>text(v))?'yellow':'yellow_open';
 }
+function unwrapReviewEnvelope(body){
+ const parsed=JSON.parse(body);
+ if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed)&&
+    Object.keys(parsed).length===1&&Object.hasOwn(parsed,'content')&&typeof parsed.content==='string'){
+  return JSON.parse(parsed.content);
+ }
+ return parsed;
+}
 function parseReview(s,slot,body){
  const expected=reviewSpec(s,slot);
- const data=JSON.parse(body);
+ const data=unwrapReviewEnvelope(body);
  shape(data,Object.keys(expected));
  requireData(data.kind===expected.kind&&data.subject===expected.subject);
  shape(data.checks,dimensions[data.kind]);

@@ -125,13 +125,89 @@ function testClosureAndKernelFeedback(){
  assert.equal(next.selection.reasoningEffort,'high');
 }
 
+async function testWrappedReviewEnvelope(base){
+ const suggestionItem={rule:'defect',severity:'suggestion',location:'plan.md §3',candidate:'clarify tie-break',covers:'deterministic ordering'};
+ // Case 1: 2-turn agy single-layer {content} envelope with suggestion -> pass
+ {
+  const r=rig(base,{worker:async({task})=>{
+   const body=reviewBody(task);
+   if(!body)return response('proposal');
+   const parsed=JSON.parse(body);
+   return response(parsed.kind==='redteam'
+    ?JSON.stringify({content:JSON.stringify({...parsed,findings:[suggestionItem]})})
+    :body);
+  }});
+  await r.go();
+  r.store.material(3,'draft',draft);
+  const out=await r.go();
+  assert.equal(out.state,'awaiting_approval','Single-layer wrapped review must unwrap cleanly');
+  const rep=JSON.parse(r.store.byHash(r.store.snapshot().reviews.at(-1).reportHash));
+  assert.equal(rep.verdict,'pass');
+  assert.equal(rep.severityCounts.blocker,0);
+  assert.equal(rep.severityCounts.suggestion,1);
+ }
+ // Case 2: Single-layer wrapped golden blocker -> still rejected
+ {
+  const r=rig(base,{worker:async({task})=>{
+   const body=reviewBody(task);
+   if(!body)return response('proposal');
+   const parsed=JSON.parse(body);
+   return response(parsed.kind==='redteam'
+    ?JSON.stringify({content:JSON.stringify({...parsed,findings:[GOLDEN_BLOCKERS[0]]})})
+    :body);
+  }});
+  await r.go();
+  r.store.material(3,'draft',draft);
+  const out=await r.go();
+  assert.equal(out.state,'awaiting_draft','Wrapped golden blocker must still reject');
+  const rep=JSON.parse(r.store.byHash(r.store.snapshot().reviews.at(-1).reportHash));
+  assert.equal(rep.verdict,'reject');
+  assert(rep.severityCounts.blocker>=1);
+ }
+ // Case 3: Double-wrapped {content:{content:...}} -> rejected as invalid_report
+ {
+  const r=rig(base,{worker:async({task})=>{
+   const body=reviewBody(task);
+   if(!body)return response('proposal');
+   const parsed=JSON.parse(body);
+   return response(parsed.kind==='redteam'
+    ?JSON.stringify({content:JSON.stringify({content:body})})
+    :body);
+  }});
+  await r.go();
+  r.store.material(3,'draft',draft);
+  const out=await r.go();
+  assert.equal(out.state,'awaiting_draft','Double-wrapped review must be rejected');
+  const rep=JSON.parse(r.store.byHash(r.store.snapshot().reviews.at(-1).reportHash));
+  assert.equal(rep.verdict,'reject');
+  assert(rep.findings.some(f=>f.rule==='invalid_report'));
+ }
+ // Case 4: Invalid JSON inside {content} -> rejected as invalid_report
+ {
+  const r=rig(base,{worker:async({task})=>{
+   const body=reviewBody(task);
+   if(!body)return response('proposal');
+   const parsed=JSON.parse(body);
+   return response(parsed.kind==='redteam'?JSON.stringify({content:'PASS'}):body);
+  }});
+  await r.go();
+  r.store.material(3,'draft',draft);
+  const out=await r.go();
+  assert.equal(out.state,'awaiting_draft','Invalid JSON inside content must be rejected');
+  const rep=JSON.parse(r.store.byHash(r.store.snapshot().reviews.at(-1).reportHash));
+  assert.equal(rep.verdict,'reject');
+  assert(rep.findings.some(f=>f.rule==='invalid_report'));
+ }
+}
+
 async function main(){
  const base=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'rl-p2-gates-'));
  try{
   testMatrixAndPrompts();
   await testOutOfPhaseAndGoldenBlockers(base);
+  await testWrappedReviewEnvelope(base);
   testClosureAndKernelFeedback();
-  console.log(`P2-2.1 · P2/P3 gate split, out-of-phase filter, golden catch rate ${GOLDEN_BLOCKERS.length}/${GOLDEN_BLOCKERS.length} (100%) and L2->L1 feedback passed.`);
+  console.log(`P2-2.1 · P2/P3 gate split, out-of-phase filter, wrapped envelope unwrap, golden catch rate ${GOLDEN_BLOCKERS.length}/${GOLDEN_BLOCKERS.length} (100%) and L2->L1 feedback passed.`);
  }finally{
   fs.rmSync(base,{recursive:true,force:true,maxRetries:3});
  }
