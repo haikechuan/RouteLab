@@ -196,7 +196,7 @@ function inputs(s,store,request,format){
 function createWave({store,ledger,scan,work,authorize,profile,limits=E.environment()}){
  const policy=E.policy(limits);
  requireState(typeof scan==='function'&&typeof work==='function');
- let pending,busy=false;
+ let pending,busy=false,lastImplRoute=null;
  async function quote(request,format,signal){
   const s=store.snapshot();
   requireState(s?.state==='ready'&&['md','txt','js','json','html','css','py'].includes(format));
@@ -319,6 +319,46 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
     artifacts.length!==holds.length?'paused':null;
    let next=store.append(running.revision,reason?{type:'stop',planId,artifacts,reason}:{type:'finish',planId,artifacts});
    if(next.state==='awaiting_verdict')next=store.grade(next.revision);
+   if(!reason&&phase==='implementation'&&q.selected.length===1&&holds.length===1){
+    const sel=q.selected[0];
+    lastImplRoute={
+     round:plan.round,
+     callId:holds[0].id,
+     pool:sel.pool,
+     model:sel.route.model,
+     familyId:sel.route.v2?.familyId,
+     effort:sel.route.effort,
+     level:sel.level,
+     priorPassProb:Number.isFinite(sel.route.v2?.passProb)?sel.route.v2.passProb:0.85
+    };
+   }else if(!reason&&phase==='acceptance'&&lastImplRoute&&lastImplRoute.round===plan.round&&typeof ledger.recordQualityFeedback==='function'){
+    const rev=next.reviews.at(-1);
+    if(rev&&rev.reportHash&&rev.verdict!=='pending'){
+     let report=null;
+     try{report=JSON.parse(store.byHash(rev.reportHash))}catch{}
+     const hasInvalid=(report?.findings||[]).some(f=>f.rule==='invalid_report');
+     if(report&&!hasInvalid){
+      const fb=quality.toKernelFeedback(report);
+      try{
+       ledger.recordQualityFeedback({
+        id:lastImplRoute.callId,
+        pool:lastImplRoute.pool,
+        model:lastImplRoute.model,
+        ...(lastImplRoute.familyId?{familyId:lastImplRoute.familyId}:{}),
+        role:'implementation',
+        roleGroup:'coding_exec',
+        difficulty:lastImplRoute.level,
+        ...(lastImplRoute.effort?{effort:lastImplRoute.effort}:{}),
+        passed:fb.passed,
+        priorPassProb:lastImplRoute.priorPassProb,
+        signalSource:'p3_acceptance',
+        blockerCount:fb.blockerCount
+       });
+      }catch{}
+     }
+    }
+    lastImplRoute=null;
+   }
    return {state:next.state,phase:next.phase,planId,receipts,artifacts,
     ...(isolatedCandidates.length?{isolatedCandidates}:{}),
     unaccountedCalls,confirmedTokens,
