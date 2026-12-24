@@ -6,7 +6,10 @@ const path=require('node:path');
 const {defaultRoles,roleScores}=require('./router.js');
 const schema={type:'object',properties:{content:{type:'string'}},required:['content'],additionalProperties:false};
 const count=n=>Number.isSafeInteger(n)&&n>=0&&n<1e10?n:null;
-const validSlug=id=>typeof id==='string'&&/^[a-z][a-z0-9_-]{1,23}$/.test(id);
+const FORBIDDEN_KEYS=new Set(['__proto__','constructor','prototype']);
+const isForbiddenKey=k=>typeof k==='string'&&FORBIDDEN_KEYS.has(k.toLowerCase());
+const validSlug=id=>typeof id==='string'&&/^[a-z][a-z0-9_-]{1,23}$/.test(id)&&!isForbiddenKey(id);
+const validGroupId=id=>typeof id==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,63}$/.test(id)&&!isForbiddenKey(id);
 
 // Reasoning and cached tokens are breakdowns, never additional charges.
 function normalizeUsage({input,output,cached,total,reasoning}={}){
@@ -76,6 +79,9 @@ const registry=new Map();
 
 function register(spec){
  if(!spec||typeof spec!=='object'||!validSlug(spec.id))throw Error('无效 Agent 适配器编号。');
+ if(spec.poolId!==undefined&&(spec.poolId!==spec.id||!validSlug(spec.poolId)))throw Error('无效逻辑池编号。');
+ if(spec.adapterId!==undefined&&!validSlug(spec.adapterId))throw Error('无效底层适配器编号。');
+ if(spec.budgetGroupId!==undefined&&!validGroupId(spec.budgetGroupId))throw Error('无效共享预算组编号。');
  if(typeof spec.name!=='string'||!spec.name.trim()||spec.name.length>32)throw Error('无效 Agent 名称。');
  if(!['subscription','api'].includes(spec.kind))throw Error('无效计费类型。');
  if(!['live','ledger'].includes(spec.quotaMode))throw Error('无效额度模式。');
@@ -88,11 +94,14 @@ function register(spec){
  // no CLI startup. A host can supply a measured non-negative prior on registration.
  const startupTokens=spec.startupTokens??(spec.cli===null?0:2400);
  if(!Number.isSafeInteger(startupTokens)||startupTokens<0||startupTokens>1000000)throw Error('无效启动输入先验。');
+ const poolId=spec.id;
+ const adapterId=spec.adapterId??(spec.cli&&registry.has(spec.cli)?spec.cli:spec.id);
+ const budgetGroupId=spec.budgetGroupId??spec.id;
  const entry=Object.freeze({
   // Fresh one-shot input is required for blind branches. Same-author review
   // also requires explicit isolation of session/config state.
   freshContext:false,isolatedReview:false,models:[],efforts:null,legacy:false,
-  ...spec,startupTokens,
+  ...spec,poolId,adapterId,budgetGroupId,startupTokens,
   abilities:Object.freeze(roleScores(spec.id,spec.abilities)),
   models:Object.freeze([...(spec.models||[])])
  });
@@ -268,6 +277,22 @@ function quotaCap(id,sharedLimits,env=process.env){
  return Math.min(parsed,sharedLimits.tokens);
 }
 
+function identityOf(poolId,poolGroups){
+ if(typeof poolId!=='string'||isForbiddenKey(poolId)||!validSlug(poolId))throw Error('无效逻辑池编号。');
+ const entry=registry.get(poolId)||null;
+ let override;
+ if(poolGroups instanceof Map)override=poolGroups.get(poolId);
+ else if(poolGroups&&typeof poolGroups==='object'&&Object.hasOwn(poolGroups,poolId))override=poolGroups[poolId];
+ const budgetGroupId=override??entry?.budgetGroupId??poolId;
+ if(!validGroupId(budgetGroupId))throw Error('无效共享预算组编号。');
+ const adapterId=entry?.adapterId??(entry?.cli&&registry.has(entry.cli)?entry.cli:poolId);
+ return {adapterId,poolId,budgetGroupId};
+}
+function collaborationKind(poolIds,poolGroups){
+ if(!Array.isArray(poolIds)||poolIds.length<=1)return 'single_pool';
+ const groups=poolIds.map(id=>identityOf(id,poolGroups).budgetGroupId);
+ return new Set(groups).size<groups.length?'same_group_multi_window':'heterogeneous_multi_group';
+}
 const all=()=>[...registry.values()];
 const ids=()=>[...registry.keys()];
 const get=id=>registry.get(id)||null;
@@ -278,6 +303,7 @@ const liveIds=()=>all().filter(a=>a.quotaMode==='live').map(a=>a.id);
 const names=()=>Object.fromEntries(all().map(a=>[a.id,a.name]));
 
 module.exports={
- register,all,ids,get,has,cliIds,ledgerIds,liveIds,names,
+ register,all,ids,get,has,cliIds,ledgerIds,liveIds,names,identityOf,collaborationKind,
+ FORBIDDEN_KEYS,isForbiddenKey,validGroupId,
  normalizeUsage,tokens,sumUsages,parseContent,dshPatch,quotaCap,validSlug,schema
 };

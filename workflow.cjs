@@ -212,17 +212,26 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
   if(calls<branches.length||!tokens)return {state:'budget_stop'};
   const options=E.waveOptions({profile,ledger,limits:policy,telemetry,branches,shared});
   const acceptance=s.phase==='acceptance';
-  const selected=R.selectWave(options,{calls,tokens,authors:s.authors,review,acceptance,minimum});
+  const selected=R.selectWave(options,{calls,tokens,authors:s.authors,review,acceptance,minimum,
+   budgetGroups:shared.budgetGroups,poolGroups:shared.poolGroups});
   if(!selected)return {state:'paused',reason:'no_eligible_combination'};
-  const assignments=selected.map((x,i)=>({
-   slot:i+1,pool:x.pool,model:x.route.model,effort:x.route.effort,level:x.level,
-   ability:x.ability,minimum:review?minimum:null,expectedTokens:x.expectedTokens,reservedTokens:x.reservedTokens,
-   isolation:acceptance&&s.authors.includes(x.pool)?'same_pool_fresh_context':acceptance?'different_pool':'independent',
-   inputHash:sha(JSON.stringify(x.task)),risks:x.risks,notices:x.notices
-  }));
+  const assignments=selected.map((x,i)=>{
+   const ident=A.identityOf(x.pool,shared.poolGroups);
+   return {
+    slot:i+1,pool:x.pool,poolId:x.pool,adapterId:x.adapterId??ident.adapterId,
+    budgetGroupId:x.budgetGroupId??shared.poolGroups?.[x.pool]??ident.budgetGroupId,
+    model:x.route.model,effort:x.route.effort,level:x.level,
+    ability:x.ability,minimum:review?minimum:null,expectedTokens:x.expectedTokens,reservedTokens:x.reservedTokens,
+    isolation:acceptance&&s.authors.includes(x.pool)?'same_pool_fresh_context':acceptance?'different_pool':'independent',
+    inputHash:sha(JSON.stringify(x.task)),risks:x.risks,notices:x.notices
+   };
+  });
+  const collabPools=assignments.length>=2?assignments.map(a=>a.pool):
+   (acceptance&&s.authors.length?[...s.authors,assignments[0].pool]:assignments.map(a=>a.pool));
+  const collaborationType=A.collaborationKind(collabPools,shared.poolGroups);
   const round=roundOf(s);
   const intent={workflowId:s.workflowId,revision:s.revision,phase:s.phase,version:s.version,round,
-   planHash:s.planHash,assignments,limits:shared.workflow.limits,timeoutSeconds:policy.timeoutSeconds};
+   planHash:s.planHash,collaborationType,assignments,limits:shared.workflow.limits,timeoutSeconds:policy.timeoutSeconds};
   return {intent,selected,inputHash:sha(JSON.stringify(intent)),scope,resets,revision:shared.revision};
  }
  async function preview(request,{format='js',signal=new AbortController().signal}={}){

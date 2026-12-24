@@ -8,8 +8,34 @@ const A=require('./adapters.cjs');
 const PERIOD=300*60000, units=['calls','tokens','apiCents'];
 const LEVELS=['easy','normal','hard'];
 const OVERRIDES=['borderline','exhaustion'];
-const validPool=pool=>A.has(pool)||A.validSlug(pool);
+const validPool=pool=>!A.isForbiddenKey(pool)&&(A.has(pool)||A.validSlug(pool));
 const validId=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}:[1-6]:[12]$/;
+const GROUP_KEYS=['maxCalls','maxTokens'];
+function validateGroupLimits(cfg){
+ if(!keys(cfg,GROUP_KEYS))throw Error('无效预算组配额。');
+ const {maxCalls,maxTokens}=cfg;
+ if(maxCalls!==null&&!integer(maxCalls,10000))throw Error('无效预算组调用上限。');
+ if(maxTokens!==null&&!integer(maxTokens,1e9))throw Error('无效预算组 Token 上限。');
+ return {maxCalls,maxTokens};
+}
+const tighterGroupLimits=(a,b)=>({
+ maxCalls:tighterLimit(a?.maxCalls??null,b?.maxCalls??null),
+ maxTokens:tighterLimit(a?.maxTokens??null,b?.maxTokens??null)
+});
+function parseGroupEnvVal(raw,max){
+ if(raw===undefined)return undefined;
+ if(raw==='null')return null;
+ if(typeof raw!=='string'||!/^(0|[1-9]\d*)$/.test(raw))throw Error('无效预算组环境变量配额。');
+ const n=Number(raw);
+ if(!integer(n,max))throw Error('无效预算组环境变量配额。');
+ return n;
+}
+function entriesOf(src){
+ if(!src)return [];
+ if(src instanceof Map)return [...src.entries()];
+ if(typeof src==='object'&&!Array.isArray(src))return Object.keys(src).map(k=>[k,src[k]]);
+ throw Error('无效映射配置。');
+}
 const hash=raw=>createHash('sha256').update(raw).digest('hex');
 const terminal=r=>['confirmed','not_submitted'].includes(r.state);
 const zero=()=>({calls:0,tokens:0,apiCents:0});
@@ -209,9 +235,9 @@ function apply(s,e){
    !integer(e.at,1e15)||e.at<s.at||typeof e.id!=='string'||!validId.test(e.id))corrupt();
  const {data:d,type,id,at}=e,r=s.records.get(id);
  if(type==='reserve'){
-  // v1: base fields; v2: +estimate; v3: +optional level, override, windowUntil; v4: +poolLimits; v5: +totalLimits.
+  // v1: base fields; v2: +estimate; v3: +optional level, override, windowUntil; v4: +poolLimits; v5: +totalLimits; v6: +identity/budgetGroup.
   const fields=['pool','tokens','apiCents','pid','limits'];
-  const opt=['estimate','level','override','windowUntil','poolLimits','totalLimits','workflowId','workflowLimits'];
+  const opt=['estimate','level','override','windowUntil','poolLimits','totalLimits','workflowId','workflowLimits','adapterId','budgetGroupId','budgetGroupLimits'];
   if(r||!allowedKeys(d,fields,opt)||!validPool(d.pool)||
    !integer(d.tokens)||!d.tokens||!integer(d.apiCents)||d.pool!=='ds'&&d.apiCents||
    !integer(d.pid,4294967295)||!d.pid||!validCaps(d.limits))corrupt();
@@ -219,6 +245,12 @@ function apply(s,e){
   if(d.level!==undefined&&!LEVELS.includes(d.level))corrupt();
   if(d.override!==undefined&&!OVERRIDES.includes(d.override))corrupt();
   if(d.windowUntil!==undefined&&(!integer(d.windowUntil,1e15)||!d.windowUntil))corrupt();
+  if(d.adapterId!==undefined&&!A.validSlug(d.adapterId))corrupt();
+  if(d.budgetGroupId!==undefined&&!A.validGroupId(d.budgetGroupId))corrupt();
+  let groupLim;
+  if(d.budgetGroupLimits!==undefined){
+   try{groupLim=validateGroupLimits(d.budgetGroupLimits)}catch{corrupt()}
+  }
   if(d.poolLimits!==undefined&&(d.override==='exhaustion'||!validCaps(d.poolLimits)||d.pool!=='ds'&&d.poolLimits.apiCents||
     d.windowUntil!==undefined&&!officialReset(d.pool,d.windowUntil,at)))corrupt();
   // Old isolated journals stored nominal 4 / 80k limits even with no total.
@@ -245,6 +277,17 @@ function apply(s,e){
    const reset=officialReset(d.pool,d.windowUntil,at);
    if(!pw.official&&reset){pw.from=reset-PERIOD;pw.until=reset;pw.official=true}
   }
+  if(d.budgetGroupId!==undefined){
+   const nextLim=groupLim??{maxCalls:null,maxTokens:null};
+   let gw=s.groupWindows.get(d.budgetGroupId);
+   if(!gw||at>=gw.until){
+    gw={limits:nextLim,from:at,until:at+PERIOD};
+    s.groupWindows.set(d.budgetGroupId,gw);
+   }else{
+    if(groupLim&&GROUP_KEYS.some(k=>gw.limits[k]!=null&&(groupLim[k]==null||groupLim[k]>gw.limits[k])))corrupt();
+    gw.limits=tighterGroupLimits(gw.limits,nextLim);
+   }
+  }
   recordHold(s,id,d);
   s.records.set(id,{id,...d,estimate:d.estimate??d.tokens,state:'reserved',at});
  }else{
@@ -253,6 +296,10 @@ function apply(s,e){
   if(type==='confirmed'){
    const pw=s.poolWindows.get(r.pool);
    if(pw&&at>=pw.until){pw.from=at;pw.until=at+PERIOD;pw.official=false}
+   if(r.budgetGroupId!==undefined){
+    const gw=s.groupWindows.get(r.budgetGroupId);
+    if(gw&&at>=gw.until){gw.from=at;gw.until=at+PERIOD}
+   }
   }
   if(type==='submit'&&r.state==='reserved'&&d===null)r.state='submitted';
   else if(type==='unknown'&&r.state==='submitted'&&d===null){recordSettlement(s,r,type,d);r.state='unknown'}
@@ -266,20 +313,26 @@ function apply(s,e){
  }
  s.seq=e.seq;s.at=e.at;s.prev=hash(JSON.stringify(e));
 }
-function summary(s,limits,now,{resets={},poolIsolated,totals,env}){
+function summary(s,limits,now,{resets={},poolIsolated,totals,env,poolGroupMap=new Map(),groupConfigs=new Map()}){
  if(now<s.at)throw Error('本机时间回退，请核对时间后重试。');
  const active=s.limits&&now<s.until;
- const known=new Set([...A.ids(),...[...s.records.values()].map(r=>r.pool)]);
- const floors=Object.fromEntries([...known].map(pool=>[pool,{}]));
- const byPool=Object.fromEntries([...known].map(pool=>[pool,zero()]));
- const heldByPool=Object.fromEntries([...known].map(pool=>[pool,zero()]));
- const cap=zero(),spent=zero(),held=zero(),remaining=zero(),pending=[],blocked=new Set(),inFlight=new Set();
+ const known=new Set([...A.ids(),...poolGroupMap.keys(),...[...s.records.values()].map(r=>r.pool)]);
+ const floorsMap=new Map([...known].map(pool=>[pool,new Map()]));
+ const byPoolMap=new Map([...known].map(pool=>[pool,zero()]));
+ const heldByPoolMap=new Map([...known].map(pool=>[pool,zero()]));
+ const cap=zero(),spent=zero(),held=zero(),remaining=zero(),pending=[],blocked=new Set(),inFlight=new Set(),blockedGroups=new Set();
  const totalLimits=totalCaps(active?s.totals:null,totals);
  for(const k of totalUnits)cap[k]=totalLimits[k]??defaults[k];
  cap.apiCents=active?Math.min(limits.apiCents,s.limits.apiCents):limits.apiCents;
  const memory=buildMemory(s.records);
  // Per-pool independent windows aligned to official 5h resets when provided.
- const poolState={};
+ const poolStateMap=new Map();
+ const poolGroupResolved=new Map();
+ const groupMembers=new Map();
+ const recordGroup=pool=>{
+  const id=A.identityOf(pool,poolGroupMap).budgetGroupId;
+  return id;
+ };
  for(const pool of known){
   const pBase=poolCap(pool,{...defaults,apiCents:limits.apiCents},env);
   const pw=s.poolWindows.get(pool),liveWindow=pw&&now<pw.until;
@@ -293,44 +346,124 @@ function summary(s,limits,now,{resets={},poolIsolated,totals,env}){
   }
   const pCap=liveWindow?tighter(pBase,pw.limits):pBase;
   if(pool==='ds')pCap.apiCents=Math.min(pCap.apiCents,cap.apiCents);
-  poolState[pool]={limits:pCap,spent:zero(),held:zero(),remaining:zero(),from,until:until?new Date(until).toISOString():null,resetSource,active:pActive,overrun:[]};
+  poolStateMap.set(pool,{limits:pCap,spent:zero(),held:zero(),remaining:zero(),from,until:until?new Date(until).toISOString():null,resetSource,active:pActive,overrun:[]});
+  const gid=recordGroup(pool);
+  poolGroupResolved.set(pool,gid);
+  let members=groupMembers.get(gid);
+  if(!members)groupMembers.set(gid,members=new Set());
+  members.add(pool);
+ }
+ for(const gid of groupConfigs.keys()){
+  if(!groupMembers.has(gid))groupMembers.set(gid,new Set());
+ }
+ for(const gid of s.groupWindows.keys()){
+  if(!groupMembers.has(gid))groupMembers.set(gid,new Set());
+ }
+ for(const r of s.records.values()){
+  const gid=r.budgetGroupId??poolGroupResolved.get(r.pool)??recordGroup(r.pool);
+  let members=groupMembers.get(gid);
+  if(!members)groupMembers.set(gid,members=new Set());
+  members.add(r.pool);
+ }
+ const groupStateMap=new Map();
+ for(const [gid,members] of groupMembers){
+  const cfg=groupConfigs.get(gid)??{maxCalls:null,maxTokens:null};
+  const gw=s.groupWindows.get(gid),liveGroup=gw&&now<gw.until;
+  const gLim=liveGroup?tighterGroupLimits(cfg,gw.limits):{...cfg};
+  groupStateMap.set(gid,{
+   budgetGroupId:gid,
+   limits:gLim,
+   spent:{calls:0,tokens:0},
+   held:{calls:0,tokens:0},
+   remaining:{calls:null,tokens:null},
+   unknown:0,
+   frozen:false,
+   exhausted:false,
+   overrun:[],
+   status:'active',
+   pools:[...members],
+   from:liveGroup?gw.from:0,
+   until:liveGroup?new Date(gw.until).toISOString():null,
+   active:!!liveGroup,
+   hasGroupWindow:!!gw
+  });
  }
  for(const r of s.records.values()){
   if(r.state==='not_submitted')continue;
   const paid=r.state==='confirmed';
-  const ps=poolState[r.pool];
+  const ps=poolStateMap.get(r.pool);
+  const gid=r.budgetGroupId??poolGroupResolved.get(r.pool)??recordGroup(r.pool);
+  const gs=groupStateMap.get(gid);
   if(!paid){
    held.calls++;held.tokens+=r.tokens;held.apiCents+=r.apiCents;
-   const h=heldByPool[r.pool]??=zero();h.calls++;h.tokens+=r.tokens;h.apiCents+=r.apiCents;
+   let h=heldByPoolMap.get(r.pool);
+   if(!h)heldByPoolMap.set(r.pool,h=zero());
+   h.calls++;h.tokens+=r.tokens;h.apiCents+=r.apiCents;
    if(ps){ps.held.calls++;ps.held.tokens+=r.tokens;ps.held.apiCents+=r.apiCents}
+   if(gs){gs.held.calls++;gs.held.tokens+=r.tokens}
    const state=r.state==='submitted'&&!live(r.pid)?'unknown':r.state;
-   pending.push({id:r.id,pool:r.pool,state,tokens:r.tokens,apiCents:r.apiCents});
-   (state==='unknown'?blocked:inFlight).add(r.pool);
+   pending.push({id:r.id,pool:r.pool,budgetGroupId:gid,state,tokens:r.tokens,apiCents:r.apiCents});
+   if(state==='unknown'){
+    blocked.add(r.pool);
+    if(gs){gs.unknown++;gs.frozen=true;blockedGroups.add(gid)}
+   }else inFlight.add(r.pool);
    continue;
   }
   if(ps&&ps.active&&r.settledAt>=ps.from){
    ps.spent.calls++;ps.spent.tokens+=r.tokens;ps.spent.apiCents+=r.apiCents;
-   const bucket=floors[r.pool];
-   if(r.tokens>r.estimate)bucket[r.estimate]=Math.max(bucket[r.estimate]||0,r.tokens);
+   const bucket=floorsMap.get(r.pool);
+   if(bucket&&r.tokens>r.estimate)bucket.set(String(r.estimate),Math.max(bucket.get(String(r.estimate))||0,r.tokens));
+  }
+  if(gs){
+   const inGroupWindow=gs.hasGroupWindow?(gs.active&&r.settledAt>=gs.from):!!(ps&&ps.active&&r.settledAt>=ps.from);
+   if(inGroupWindow){gs.spent.calls++;gs.spent.tokens+=r.tokens}
   }
   if(r.settledAt<(active?s.from:s.until))continue;
   spent.calls++;spent.tokens+=r.tokens;spent.apiCents+=r.apiCents;
-  const p=byPool[r.pool]??=zero();p.calls++;p.tokens+=r.tokens;p.apiCents+=r.apiCents;
+  let p=byPoolMap.get(r.pool);
+  if(!p)byPoolMap.set(r.pool,p=zero());
+  p.calls++;p.tokens+=r.tokens;p.apiCents+=r.apiCents;
+ }
+ // Propagate unknown_frozen from a budget group to every sibling pool in that group.
+ for(const gid of blockedGroups){
+  const members=groupMembers.get(gid);
+  if(members)for(const pool of members)blocked.add(pool);
  }
  for(const k of units)remaining[k]=Math.max(0,cap[k]-held[k]-spent[k]);
- const pools={};
- for(const [pool,ps] of Object.entries(poolState)){
+ const poolsMap=new Map();
+ for(const [pool,ps] of poolStateMap){
   for(const k of units)ps.remaining[k]=Math.max(0,ps.limits[k]-ps.held[k]-ps.spent[k]);
   ps.overrun=units.filter(k=>ps.held[k]+ps.spent[k]>ps.limits[k]);
-  pools[pool]={limits:ps.limits,spent:ps.spent,held:ps.held,remaining:ps.remaining,
-   until:ps.until,resetSource:ps.resetSource,overrun:ps.overrun};
+  poolsMap.set(pool,{limits:ps.limits,spent:ps.spent,held:ps.held,remaining:ps.remaining,
+   until:ps.until,resetSource:ps.resetSource,overrun:ps.overrun});
  }
+ const budgetGroupsMap=new Map();
+ for(const [gid,gs] of groupStateMap){
+  const remCalls=gs.limits.maxCalls===null?null:Math.max(0,gs.limits.maxCalls-gs.held.calls-gs.spent.calls);
+  const remTokens=gs.limits.maxTokens===null?null:Math.max(0,gs.limits.maxTokens-gs.held.tokens-gs.spent.tokens);
+  const overrun=[];
+  if(gs.limits.maxCalls!==null&&gs.held.calls+gs.spent.calls>gs.limits.maxCalls)overrun.push('calls');
+  if(gs.limits.maxTokens!==null&&gs.held.tokens+gs.spent.tokens>gs.limits.maxTokens)overrun.push('tokens');
+  const exhausted=(remCalls!==null&&remCalls===0)||(remTokens!==null&&remTokens===0);
+  const status=gs.frozen?'unknown_frozen':exhausted?'exhausted':'active';
+  budgetGroupsMap.set(gid,{
+   limits:gs.limits,spent:gs.spent,held:gs.held,remaining:{calls:remCalls,tokens:remTokens},
+   unknown:gs.unknown,frozen:gs.frozen,exhausted,overrun,status,pools:gs.pools,until:gs.until
+  });
+ }
+ const floors=Object.fromEntries([...floorsMap.entries()].map(([pool,m])=>[pool,Object.fromEntries(m)]));
+ const byPool=Object.fromEntries(byPoolMap);
+ const heldByPool=Object.fromEntries(heldByPoolMap);
+ const pools=Object.fromEntries(poolsMap);
+ const budgetGroups=Object.fromEntries(budgetGroupsMap);
+ const poolGroups=Object.fromEntries(poolGroupResolved);
  const until=active?new Date(s.until).toISOString():null;
  // Keep the original numeric summary for older clients. Only global.remaining
  // describes enforced cross-plan budgets, including a single enabled dimension.
  const global={limits:totalLimits,until,
   remaining:Object.fromEntries(totalUnits.map(k=>[k,totalLimits[k]==null?null:remaining[k]]))};
- return {revision:s.seq,limits:cap,spent,held,remaining,byPool,heldByPool,pools,poolIsolated,global,memory,floors,until,
+ return {revision:s.seq,limits:cap,spent,held,remaining,byPool,heldByPool,pools,poolIsolated,global,
+  budgetGroups,poolGroups,blockedGroups:[...blockedGroups],memory,floors,until,
   pending,blocked:[...blocked],inFlight:[...inFlight],overrun:units.filter(k=>(k==='apiCents'||totalLimits[k]!=null)&&held[k]+spent[k]>cap[k])};
 }
 // Unforgeable within the normal adapter API. This is not OS isolation from a
@@ -342,18 +475,50 @@ function consume(grant,{id,model,effort,task}){
  grants.delete(grant);
  return g.id===id&&g.model===model&&g.effort===effort&&g.task===task;
 }
-function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIsolated,env=process.env}={}){
+function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIsolated,env=process.env,budgetGroups,poolGroups}={}){
  const supplied=limits!==undefined||poolIsolated===false;
  const resolvedLimits=limits??caps(env);
  if(!validCaps(resolvedLimits))throw Error('无效共享上限。');
  const baseLimits={...resolvedLimits},isolated=poolIsolated??true;
  const totals={calls:supplied||env.ROUTELAB_SHARED_CALLS!==undefined?baseLimits.calls:null,
   tokens:supplied||env.ROUTELAB_SHARED_TOKENS!==undefined?baseLimits.tokens:null};
- const options={poolIsolated:isolated,env,totals};
+ const poolGroupMap=new Map();
+ for(const pool of A.ids()){
+  const envGroup=env?.['ROUTELAB_'+pool.toUpperCase().replace(/[^A-Z0-9]/g,'_')+'_GROUP'];
+  if(envGroup!==undefined){
+   if(!A.validGroupId(envGroup))throw Error('无效共享预算组编号。');
+   poolGroupMap.set(pool,envGroup);
+  }
+ }
+ for(const [pool,gid] of entriesOf(poolGroups)){
+  if(!validPool(pool))throw Error('无效逻辑池编号。');
+  if(!A.validGroupId(gid))throw Error('无效共享预算组编号。');
+  poolGroupMap.set(pool,gid);
+ }
+ const groupConfigs=new Map();
+ for(const [gid,cfg] of entriesOf(budgetGroups)){
+  if(!A.validGroupId(gid))throw Error('无效共享预算组编号。');
+  groupConfigs.set(gid,validateGroupLimits(cfg));
+ }
+ const knownGroupIds=new Set([...groupConfigs.keys(),...poolGroupMap.values(),...A.all().map(a=>a.budgetGroupId)]);
+ for(const gid of knownGroupIds){
+  const slug=gid.toUpperCase().replace(/[^A-Z0-9]/g,'_');
+  const envCalls=parseGroupEnvVal(env?.['ROUTELAB_GROUP_'+slug+'_CALLS'],10000);
+  const envTokens=parseGroupEnvVal(env?.['ROUTELAB_GROUP_'+slug+'_TOKENS'],1e9);
+  if(envCalls!==undefined||envTokens!==undefined){
+   const cur=groupConfigs.get(gid)??{maxCalls:null,maxTokens:null};
+   groupConfigs.set(gid,{
+    maxCalls:envCalls===undefined?cur.maxCalls:tighterLimit(cur.maxCalls,envCalls),
+    maxTokens:envTokens===undefined?cur.maxTokens:tighterLimit(cur.maxTokens,envTokens)
+   });
+  }
+ }
+ const resolveIdentity=pool=>A.identityOf(pool,poolGroupMap);
+ const options={poolIsolated:isolated,env,totals,poolGroupMap,groupConfigs};
  let highest=0;
  const name=i=>String(i).padStart(9,'0');
  function read(){
-  const s={seq:0,at:0,prev:'start',records:new Map(),poolWindows:new Map(),owners:new Map(),flows:new Map(),until:0};
+  const s={seq:0,at:0,prev:'start',records:new Map(),poolWindows:new Map(),groupWindows:new Map(),owners:new Map(),flows:new Map(),until:0};
   const root=ensure(dir,false);
   if(root){
    const list=fs.readdirSync(root);
@@ -406,9 +571,13 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
  }
  function reserve({id,pool,tokens,estimate=tokens,apiCents=0,revision,level,override,windowUntil,resets,dependencyTokens,workflowId,workflowLimits}){
   return change((s,v)=>{
+   if(typeof id!=='string'||A.isForbiddenKey(id)||!validId.test(id))return {result:'denied'};
+   if(typeof pool!=='string'||A.isForbiddenKey(pool)||!validPool(pool))return {result:'denied'};
    if(s.records.has(id))return {result:'duplicate'};
    if(revision!==undefined&&revision!==v.revision)return {result:'changed'};
-   if(v.blocked.includes(pool))return {result:'denied'};
+   const identity=resolveIdentity(pool),gid=identity.budgetGroupId;
+   const bg=v.budgetGroups[gid];
+   if(v.blocked.includes(pool)||v.blockedGroups.includes(gid)||bg?.frozen)return {result:'denied'};
    const plan=id.split(':')[0];
    if(s.owners.has(plan)&&s.owners.get(plan)!==workflowId)return {result:'denied'};
    if(v.inFlight.includes(pool)&&[...s.records.values()].some(r=>r.pool===pool&&r.workflowId&&!terminal(r)))return {result:'denied'};
@@ -424,7 +593,12 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    if(!ps||level!==undefined&&!LEVELS.includes(level)||override!==undefined&&override!=='borderline')return {result:'denied'};
    const rem=ps.remaining,total=v.global.remaining;
    if(total.calls===0||tokens>(total.tokens??Infinity))return {result:'denied'};
+   if(bg){
+    if(bg.limits.maxCalls!==null&&bg.remaining.calls<=0)return {result:'denied'};
+    if(bg.limits.maxTokens!==null&&tokens>bg.remaining.tokens)return {result:'denied'};
+   }
    if(!rem.calls||tokens>rem.tokens||apiCents>rem.apiCents)return {result:'denied'};
+   const effectiveRem=Math.min(rem.tokens,bg?.remaining.tokens??Infinity);
    const floor=v.floors[pool]?.[estimate]??0;
    if(dependencyTokens!==undefined&&!integer(dependencyTokens))return {result:'denied'};
    const band=dependencyTokens===undefined
@@ -432,8 +606,13 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
     :taskBand(v.memory,pool,level??inferLevel({estimate}),estimate,floor,dependencyTokens);
    if(override==='borderline'&&band.expected>Math.min(total.tokens??Infinity,w?.remaining.tokens??Infinity))return {result:'denied'};
    const minimum=override==='borderline'?band.low:(level||dependencyTokens!==undefined||band.samples>=3)?band.expected:Math.max(estimate,floor);
-   if(tokens<minimum||override==='borderline'&&(tokens!==rem.tokens||tokens>=band.expected))return {result:'denied'};
+   if(tokens<minimum||override==='borderline'&&(tokens!==effectiveRem||tokens>=band.expected))return {result:'denied'};
    const data={pool,tokens,estimate,apiCents,pid:process.pid,limits:v.limits,poolLimits:ps.limits,totalLimits:v.global.limits};
+   if(gid!==pool||identity.adapterId!==pool||(bg&&(bg.limits.maxCalls!==null||bg.limits.maxTokens!==null))){
+    data.adapterId=identity.adapterId;
+    data.budgetGroupId=gid;
+    data.budgetGroupLimits=bg?.limits??{maxCalls:null,maxTokens:null};
+   }
    if(w)Object.assign(data,{workflowId,workflowLimits:w.limits});
    if(level&&LEVELS.includes(level))data.level=level;
    if(override&&OVERRIDES.includes(override))data.override=override;
@@ -516,4 +695,4 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
  }
  return {reserve,reserveWave,closeInterrupted,submit,settle,view,recover,poolIsolated:isolated};
 }
-module.exports={openLedger,checkWorkflow,consume,home,ensure,PERIOD,estimateBand,taskBand,outputPrior,poolCap};
+module.exports={openLedger,checkWorkflow,consume,home,ensure,PERIOD,estimateBand,taskBand,outputPrior,poolCap,validateGroupLimits};
