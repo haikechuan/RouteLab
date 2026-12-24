@@ -68,7 +68,7 @@ function parseAgyModelCatalog(rawOut){
  }
  return {models,modelCatalog};
 }
-function detectPendingEvaluation({codex,agy,dsh,mcode,agentRoot='D:\\TooL\\agent',scanAgentRoot=(process.platform==='win32'&&!process.env.ROUTELAB_IN_PROBE)}={}){
+function detectPendingEvaluation({codex,agy,dsh,mcode,agentRoot=process.env.ROUTELAB_AGENT_ROOT||'',scanAgentRoot=Boolean((agentRoot||process.env.ROUTELAB_AGENT_ROOT)&&!process.env.ROUTELAB_IN_PROBE)}={}){
  let reg=null;
  try{reg=MF.loadModelRegistry()}catch{}
  const retiredSet=new Set(reg?.retired||[]);
@@ -89,7 +89,7 @@ function detectPendingEvaluation({codex,agy,dsh,mcode,agentRoot='D:\\TooL\\agent
   }
  }
  const pendingClis=[];
- if(scanAgentRoot){
+ if(scanAgentRoot&&agentRoot){
   try{
    const knownTokens=new Set(A.all().flatMap(a=>[a.id,a.cli,a.name]).filter(Boolean).map(x=>x.toLowerCase()));
    for(const extra of ['alma','autoloop','agent-browser','deepseek-harness','git','minimax-code','mcode','claude','gemini','node','npm','pnpm','uv','python']){
@@ -100,7 +100,7 @@ function detectPendingEvaluation({codex,agy,dsh,mcode,agentRoot='D:\\TooL\\agent
      const name=entry.name.toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/i,'');
      if(!name||knownTokens.has(name)||name.startsWith('.'))continue;
      if(entry.isDirectory()||/\.(exe|cmd|bat)$/i.test(entry.name)){
-      pendingClis.push({name:entry.name,source:'D:\\TooL\\agent',disposition:'pending_evaluation'});
+      pendingClis.push({name:entry.name,source:'local_agent_dir',disposition:'pending_evaluation'});
      }
     }
    }

@@ -475,10 +475,10 @@ async function testBugFix1A_PlanReviewRiskTemplate(base) {
 function testBugFix1B_DeepSeekHarnessAlias(base) {
   const agentRoot = path.join(base, 'fake-agents');
   fs.mkdirSync(path.join(agentRoot, 'deepseek-harness'), { recursive: true });
-  fs.mkdirSync(path.join(agentRoot, 'ego-lite'), { recursive: true });
+  fs.mkdirSync(path.join(agentRoot, 'unknown-cli'), { recursive: true });
   const res = T.detectPendingEvaluation({ codex: { models: [] }, agy: { models: [] }, dsh: { models: [] }, agentRoot, scanAgentRoot: true });
   assert(!res.clis.some(c => c.name === 'deepseek-harness'), 'deepseek-harness must be treated as known dsh alias');
-  assert(res.clis.some(c => c.name === 'ego-lite' && c.disposition === 'pending_evaluation'), 'ego-lite must remain pending_evaluation');
+  assert(res.clis.some(c => c.name === 'unknown-cli' && c.source === 'local_agent_dir' && c.disposition === 'pending_evaluation'), 'unknown-cli must remain pending_evaluation');
 }
 
 function testAntiSimpsonsResidualAndHashChain(base) {
@@ -665,7 +665,7 @@ function testFactProposalProtocolAndRollback(base) {
     telemetry: {
       pendingEvaluation: {
         models: [{ poolId: 'agy', modelId: 'gemini-5-nova-high', familyId: 'gemini-5-nova' }],
-        clis: [{ name: 'ego-lite', source: 'D:\\TooL\\agent', disposition: 'pending_evaluation' }]
+        clis: [{ name: 'unknown-cli', source: 'local_agent_dir', disposition: 'pending_evaluation' }]
       }
     }
   });
