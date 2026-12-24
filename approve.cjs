@@ -146,15 +146,101 @@ function approveContinue(dir,id,consent){
   }else fs.linkSync(tmp,file);
  }finally{fs.unlinkSync(tmp)}
 }
-if(require.main===module){
- const [dir,id,action,...args]=process.argv.slice(2);
- if(action==='--continue'&&args.length===7){
-  const [decisionId,pool,kind,task,attempt,maxTokens,expectedTokens]=args;
-  approveContinue(dir,id,{planId:id,decisionId,pool,kind,task:+task,attempt:+attempt,calls:1,maxTokens:+maxTokens,expectedTokens:+expectedTokens});
-  console.log('已签发本轮单次授权，有效期 5 分钟。');
- }else if(action==='--confirm-once'&&!args.length){
-  approve(dir,id);
-  console.log('已批准启动该计划一次，有效期 5 分钟。');
- }else throw Error('请先人工核对。启动用 --confirm-once，续跑用 --continue decisionId pool kind task attempt maxTokens expectedTokens。');
+function resolveOperatorCredentials(env=process.env){
+ if(env.ROUTELAB_OPERATOR_URL){
+  let parsed;
+  try{parsed=new URL(env.ROUTELAB_OPERATOR_URL)}catch{throw Error('无效实验台操作端链接。')}
+  const token=parsed.hash.startsWith('#')?parsed.hash.slice(1):'';
+  if(!['http:','https:'].includes(parsed.protocol)||parsed.hostname!=='127.0.0.1'||!token)
+   throw Error('操作端链接必须指向本机且包含审批凭证。');
+  return {origin:parsed.origin,token};
+ }
+ const origin=env.ROUTELAB_OPERATOR_ORIGIN,token=env.ROUTELAB_OPERATOR_TOKEN;
+ if(origin&&token){
+  let parsed;
+  try{parsed=new URL(origin)}catch{throw Error('无效实验台地址。')}
+  if(!['http:','https:'].includes(parsed.protocol)||parsed.hostname!=='127.0.0.1')
+   throw Error('操作端地址必须指向本机 127.0.0.1。');
+  return {origin:parsed.origin,token};
+ }
+ throw Error('请设置 ROUTELAB_OPERATOR_URL 或 ROUTELAB_OPERATOR_ORIGIN + ROUTELAB_OPERATOR_TOKEN（严禁使用宿主凭证）。');
 }
-module.exports={phaseScope,phaseTicket,checkPhaseTicket,strictWaveGrant,permit,approve,approveContinue,claim,strictGrant,risks,rootOf,checkTicket,validPlanId};
+async function operatorWorkflowCli(args,{env=process.env,fetchImpl=globalThis.fetch}={}){
+ const cmd=args[0];
+ if(!['--workflow-list','--workflow-inspect','--workflow-confirm'].includes(cmd))
+  throw Error('不支持的操作端工作流命令。');
+ const {origin,token}=resolveOperatorCredentials(env);
+ const call=async body=>{
+  const res=await fetchImpl(origin+'/operator',{
+   method:'POST',
+   headers:{Authorization:'Bearer '+token,Origin:origin,'Content-Type':'application/json'},
+   body:JSON.stringify(body)
+  });
+  const data=await res.json();
+  if(!res.ok){
+   const err=Error(data?.error||'操作端请求被拒绝。');
+   err.statusCode=res.status;if(data?.code)err.code=data.code;
+   throw err;
+  }
+  return data;
+ };
+ if(cmd==='--workflow-list'){
+  if(args.length!==1)throw Error('--workflow-list 不接受额外参数。');
+  const st=await call({action:'state'});
+  return {workflows:(st.workflows||[]).map(({workflowId,phase,state,revision,nonce,runMode,non_human_verified})=>
+   ({workflowId,phase,state,revision,nonce,runMode,non_human_verified}))};
+ }
+ if(cmd==='--workflow-inspect'){
+  if(args.length!==2)throw Error('用法：--workflow-inspect <workflowId>');
+  const workflowId=args[1];validPlanId(workflowId);
+  const st=await call({action:'state'});
+  const row=(st.workflows||[]).find(w=>w.workflowId===workflowId);
+  if(!row)throw Error('未找到指定工作流。');
+  const inspected=await call({action:'workflow_inspect',id:workflowId,nonce:row.nonce});
+  return {workflowId,stage:inspected.stage,nonce:row.nonce,revision:inspected.view?.revision,
+   preview:inspected.preview,ticket:inspected.ticket};
+ }
+ // --workflow-confirm <workflowId> --stage <wave|approve|attest|handoff> --nonce <nonce> --human-verified
+ if(args.length!==7)throw Error('用法：--workflow-confirm <workflowId> --stage <wave|approve|attest|handoff> --nonce <nonce> --human-verified');
+ const workflowId=args[1];validPlanId(workflowId);
+ let stage=null,nonce=null,humanVerified=false;
+ for(let i=2;i<args.length;i++){
+  if(args[i]==='--stage'&&stage===null)stage=args[++i];
+  else if(args[i]==='--nonce'&&nonce===null)nonce=args[++i];
+  else if(args[i]==='--human-verified'&&!humanVerified)humanVerified=true;
+  else throw Error('请显式提供 --stage、--nonce 与 --human-verified，禁止盲批。');
+ }
+ if(!humanVerified||!nonce||!['wave','approve','attest','handoff'].includes(stage))
+  throw Error('缺少有效人工确认标记、阶段或 nonce。');
+ const inspected=await call({action:'workflow_inspect',id:workflowId,nonce});
+ if(inspected.stage!==stage)throw Error('当前门禁阶段不匹配，已拒绝确认。');
+ const payload={action:'workflow_confirm',id:workflowId,nonce,consent:true};
+ if(stage==='wave'){
+  const p=inspected.preview;
+  if(!p?.batchId)throw Error('缺少待确认波次预览。');
+  payload.approval={batchId:p.batchId,consents:(p.decisions||[]).map(d=>({workflowId,branchId:d.branchId,grant:d.grant}))};
+ }else{
+  if(!inspected.ticket)throw Error('缺少待确认阶段票据。');
+  payload.ticket=inspected.ticket;
+ }
+ return call(payload);
+}
+if(require.main===module){
+ const argv=process.argv.slice(2);
+ if(['--workflow-list','--workflow-inspect','--workflow-confirm'].includes(argv[0])){
+  operatorWorkflowCli(argv).then(out=>console.log(JSON.stringify(out,null,2))).catch(err=>{
+   console.error(err.message);process.exitCode=1;
+  });
+ }else{
+  const [dir,id,action,...args]=argv;
+  if(action==='--continue'&&args.length===7){
+   const [decisionId,pool,kind,task,attempt,maxTokens,expectedTokens]=args;
+   approveContinue(dir,id,{planId:id,decisionId,pool,kind,task:+task,attempt:+attempt,calls:1,maxTokens:+maxTokens,expectedTokens:+expectedTokens});
+   console.log('已签发本轮单次授权，有效期 5 分钟。');
+  }else if(action==='--confirm-once'&&!args.length){
+   approve(dir,id);
+   console.log('已批准启动该计划一次，有效期 5 分钟。');
+  }else throw Error('请先人工核对。启动用 --confirm-once，续跑用 --continue decisionId pool kind task attempt maxTokens expectedTokens。');
+ }
+}
+module.exports={phaseScope,phaseTicket,checkPhaseTicket,strictWaveGrant,permit,approve,approveContinue,claim,strictGrant,risks,rootOf,checkTicket,validPlanId,operatorWorkflowCli};

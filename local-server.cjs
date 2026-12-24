@@ -1,6 +1,6 @@
 'use strict';
 const fs=require('node:fs'),http=require('node:http'),net=require('node:net'),path=require('node:path');
-const {randomUUID,randomBytes}=require('node:crypto');
+const {randomUUID,randomBytes,timingSafeEqual}=require('node:crypto');
 const {session,queue}=require('./mcp.cjs');
 const {executor,environment,resetsOf}=require('./execution.cjs');
 const {openLedger,home,ensure}=require('./ledger.cjs');
@@ -8,8 +8,18 @@ const {strictGrant}=require('./approve.cjs');
 const {openOperator}=require('./probes.cjs');
 const {address,frames}=require('./gateway.cjs');
 const R=require('./router.js'),T=require('./telemetry.cjs'),B=require('./bridge.cjs'),A=require('./adapters.cjs');
+const {RUN_MODES}=require('./workflow-control.cjs');
 const now=()=>Date.now();
 const ttl=15*60000;
+const HOST_FORBIDDEN_ACTIONS=new Set(['workflow_inspect','workflow_confirm','workflow_cancel','confirm','decide','approve','attest','handoff']);
+function sameSecret(a,b){
+ if(typeof a!=='string'||typeof b!=='string'||!a||!b)return false;
+ const ba=Buffer.from(a,'utf8'),bb=Buffer.from(b,'utf8');
+ return ba.length===bb.length&&timingSafeEqual(ba,bb);
+}
+function bearerOf(header){
+ return typeof header==='string'&&header.startsWith('Bearer ')?header.slice(7):'';
+}
 const listen=(server,...args)=>new Promise((resolve,reject)=>{
  server.once('error',reject);
  server.listen(...args,()=>{server.off('error',reject);resolve()});
@@ -27,8 +37,11 @@ function draft(text,s=R.init()){
  return R.describe(s).map(t=>({text:t.text,role:labels[t.role],level:R.levels[t.level],format:'md',after:[],privacy:'any'}));
 }
 async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefined,limits=environment(),scan=T.scan,work,
- ledger=openLedger({dir:path.join(base,'ledger')})}={}){
+ ledger=openLedger({dir:path.join(base,'ledger')}),mode='live_human_gated'}={}){
  if(process.env.ROUTELAB_IN_WORKER)throw Error('子任务不能启动调度服务。');
+ if(!RUN_MODES.includes(mode))throw Error('无效运行模式。');
+ if(mode==='replay_benchmark'&&(typeof work!=='function'||work===require('./workers.cjs').work))
+  throw Error('离线回放模式必须注入合成执行器，禁止触达真实模型。');
  const dir=ensure(path.join(base,'outputs'),true);
  const socketPath=address(base);
  const plans=new Map(),clients=new Set(),runners=new Set();
@@ -37,8 +50,10 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
   if(!signal?.aborted&&(!latest||Date.parse(t.at)>=Date.parse(latest.at)))latest=safeStatus(t);
   return t;
  });
- const workflows=require('./workflow-control.cjs').createWorkflowControl({base,limits,profile,ledger,scan:collect.fresh,work});
- const secret=randomBytes(32).toString('hex');
+ const operatorApprovalToken=randomBytes(32).toString('hex');
+ let hostToken=randomBytes(32).toString('hex');
+ while(sameSecret(hostToken,operatorApprovalToken))hostToken=randomBytes(32).toString('hex');
+ const workflows=require('./workflow-control.cjs').createWorkflowControl({base,limits,profile,ledger,scan:collect.fresh,work,mode,hostToken,operatorApprovalToken});
  let origin,closed=false,latest=null;
  function remove(id,x){
   if(x.job?.decision)x.runner.cancel(id);
@@ -170,9 +185,10 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
     job:x.job?.state==='running'?x.runner.status(x.preview.planId):x.job
    }));
    const adapters=A.all().filter(a=>!a.legacy).map(({id,name,quotaMode,cli})=>({id,name,quotaMode,cli}));
-   return {workflows:workflows.list(),dir,limits,formats:require('./execution.cjs').formats,budget:ledger.view({resets:latest?resetsOf(latest):{}}),latest,list,adapters,names:{...A.names(),stop:'暂停'},roles:R.roleNames(B.resources(profile?{profile}:{demo:true}).s)};
+   return {runMode:mode,non_human_verified:mode==='replay_benchmark',workflows:workflows.list(),dir,limits,formats:require('./execution.cjs').formats,budget:ledger.view({resets:latest?resetsOf(latest):{}}),latest,list,adapters,names:{...A.names(),stop:'暂停'},roles:R.roleNames(B.resources(profile?{profile}:{demo:true}).s)};
   }
-  if(['workflow_inspect','workflow_confirm','workflow_cancel'].includes(action))return workflows.operator(body);
+  if(['workflow_inspect','workflow_confirm','workflow_cancel'].includes(action))
+   return workflows.operator(body,{token:operatorApprovalToken,role:'operator'});
   if(action==='recover')return {recovered:ledger.recover()};
   if(action==='scan'){await collect(true);return latest}
   if(action==='draft')return draft(body.text,profile?B.resources({profile}).s:R.init());
@@ -220,9 +236,32 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
     res.writeHead(200,{'Content-Type':mime+'; charset=utf-8'});
     return res.end(fs.readFileSync(path.join(__dirname,file)));
    }
-   if(req.url!=='/operator'||req.method!=='POST'||req.headers.origin!==origin||
-      req.headers.authorization!=='Bearer '+secret||req.headers['content-type']!=='application/json')
-    return respond(403,{error:'请从本机启动窗口打开实验台。'});
+   if(req.url==='/host'){
+    if(req.method!=='POST'||req.headers['content-type']!=='application/json')
+     return respond(403,{error:'仅允许持有有效 hostToken 的宿主访问该端点。',code:'HOST_AUTH_REQUIRED'});
+    const token=bearerOf(req.headers.authorization);
+    if(!token||sameSecret(token,operatorApprovalToken)||!sameSecret(token,hostToken))
+     return respond(403,{error:'仅允许持有有效 hostToken 的宿主访问该端点。',code:'HOST_AUTH_REQUIRED'});
+    const data=[];let size=0;
+    for await(const chunk of req){
+     if((size+=chunk.length)>48000)return respond(413,{error:'请求过大'});
+     data.push(chunk);
+    }
+    const body=JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(Buffer.concat(data)));
+    if(!body||typeof body!=='object'||Array.isArray(body))return respond(400,{error:'无效宿主请求。'});
+    if(HOST_FORBIDDEN_ACTIONS.has(body.action))
+     return respond(403,{error:'宿主凭证不具备人工审批权限。',code:'HOST_APPROVAL_FORBIDDEN'});
+    if(body.action==='status'&&Object.keys(body).length===1)
+     return respond(200,{runMode:mode,non_human_verified:mode==='replay_benchmark',workflows:workflows.hostStatus()});
+    return respond(400,{error:'不支持的宿主查询动作。'});
+   }
+   if(req.url!=='/operator'||req.method!=='POST'||req.headers.origin!==origin||req.headers['content-type']!=='application/json')
+    return respond(403,{error:'请从本机启动窗口打开实验台。',code:'OPERATOR_AUTH_REQUIRED'});
+   const token=bearerOf(req.headers.authorization);
+   if(token&&sameSecret(token,hostToken))
+    return respond(403,{error:'宿主凭证禁止调用人工审批端点。',code:'HOST_TOKEN_FORBIDDEN'});
+   if(!sameSecret(token,operatorApprovalToken))
+    return respond(403,{error:'请从本机启动窗口打开实验台。',code:'OPERATOR_AUTH_REQUIRED'});
    const data=[];let size=0;
    for await(const chunk of req){
     if((size+=chunk.length)>48000)return respond(413,{error:'请求过大'});
@@ -231,6 +270,7 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
    const result=await action(JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(Buffer.concat(data))));
    respond(200,result);
   }catch(e){
+   if(e?.statusCode===403)return respond(403,{error:e.message,...(e.code?{code:e.code}:{})});
    respond(400,{error:e.code||e instanceof SyntaxError?'本地操作失败，检查输入或数据目录。':e.message});
   }
  });
@@ -247,7 +287,7 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
   closing.push(workflows.close());
   await Promise.all(closing);
  }
- return {origin,operatorUrl:origin+'/#'+secret,close};
+ return {origin,operatorUrl:origin+'/#'+operatorApprovalToken,hostToken,mode,close};
 }
 if(require.main===module){
  start().then(service=>{

@@ -1,7 +1,7 @@
 'use strict';
 // Only this local operator channel can bind phase decisions. The MCP peer
 // receives a capability for its own session's materials and progress only.
-const {randomUUID}=require('node:crypto');
+const {randomUUID,timingSafeEqual}=require('node:crypto');
 const {openWorkflowStore}=require('./workflow-store.cjs');
 const {createWave}=require('./workflow.cjs');
 const {checkWorkflow}=require('./ledger.cjs');
@@ -9,10 +9,19 @@ const {phaseScope,phaseTicket,checkPhaseTicket,strictWaveGrant,validPlanId}=requ
 const {workflowView}=require('./bridge.cjs');
 const R=require('./router.js');
 const TTL=15*60000;
+const RUN_MODES=Object.freeze(['live_human_gated','replay_benchmark']);
 const formats=['js','json','html','css','txt','md','py'];
 const actions=['open','preview','status','read','draft','evidence','sources','cancel'];
 const checkpoints={awaiting_approval:'approve',awaiting_verification:'attest',awaiting_handoff:'handoff'};
 const closedStates=['completed','interrupted','cancelled','reconciliation_required','round_limit','paused'];
+function sameSecret(a,b){
+ if(typeof a!=='string'||typeof b!=='string'||!a||!b)return false;
+ const ba=Buffer.from(a,'utf8'),bb=Buffer.from(b,'utf8');
+ return ba.length===bb.length&&timingSafeEqual(ba,bb);
+}
+function authError(message,code){
+ const err=Error(message);err.statusCode=403;err.code=code;return err;
+}
 function check(ok){
  if(!ok)throw Error('当前工作流、操作或确认范围不匹配，请刷新后核对。');
 }
@@ -23,7 +32,10 @@ function workflowLimits(env){
  return {calls:Number(env.ROUTELAB_WORKFLOW_CALLS??10),tokens:Number(env.ROUTELAB_WORKFLOW_TOKENS??160000)};
 }
 
-function createWorkflowControl({base,limits,profile,ledger,scan,work,env=process.env}){
+function createWorkflowControl({base,limits,profile,ledger,scan,work,env=process.env,mode='live_human_gated',hostToken=null,operatorApprovalToken=null}){
+ if(!RUN_MODES.includes(mode))throw Error('无效运行模式。');
+ if(mode==='replay_benchmark'&&(typeof work!=='function'||work===require('./workers.cjs').work))
+  throw Error('离线回放模式必须注入合成执行器，禁止触达真实模型。');
  const entries=new Map(),budget=workflowLimits(env);
  let closed=false;
  checkWorkflow({workflowId:randomUUID(),workflowLimits:budget});
@@ -39,7 +51,8 @@ function createWorkflowControl({base,limits,profile,ledger,scan,work,env=process
  function status(x,operator=false){
   const {s,workflow}=inspect(x);
   const preview=x.preview?.batchId&&Date.now()-x.at>=TTL?{state:'expired'}:x.preview;
-  const value=workflowView(s,workflow,{busy:!!x.active,stopping:x.stopping,preview,result:x.result});
+  const value={...workflowView(s,workflow,{busy:!!x.active,stopping:x.stopping,preview,result:x.result}),
+   runMode:mode,non_human_verified:mode==='replay_benchmark'};
   return operator?{...value,nonce:x.nonce}:value;
  }
  function prune(){
@@ -153,7 +166,16 @@ function createWorkflowControl({base,limits,profile,ledger,scan,work,env=process
  function scope(x,s,workflow,docs){
   return phaseScope(s,checkpoints[s.state],{docs,workflow},workflow.limits);
  }
- function operator(body){
+ function operator(body,auth){
+  if(operatorApprovalToken){
+   const token=auth?.token;
+   if(auth?.role==='host'||(hostToken&&sameSecret(token,hostToken)))
+    throw authError('宿主凭证禁止调用人工审批端点。','HOST_TOKEN_FORBIDDEN');
+   if(!sameSecret(token,operatorApprovalToken))
+    throw authError('请使用独立人工审批凭证。','OPERATOR_AUTH_REQUIRED');
+  }else if(auth?.role==='host'||(hostToken&&sameSecret(auth?.token,hostToken))){
+   throw authError('宿主凭证禁止调用人工审批端点。','HOST_TOKEN_FORBIDDEN');
+  }
   const {action,id,nonce}=body,x=entries.get(id);
   check(!closed&&x&&x.connected&&!x.stopping&&nonce===x.nonce);
   const {s,workflow}=inspect(x),keys=['action','id','nonce'];
@@ -203,6 +225,13 @@ function createWorkflowControl({base,limits,profile,ledger,scan,work,env=process
    catch{return {state:'interrupted',error:'无法核验该工作流，请停止并核对本机记录。'}}
   });
  }
+ function hostStatus(){
+  prune();
+  return [...entries.values()].map(x=>{
+   try{return status(x,false)}
+   catch{return {state:'interrupted',runMode:mode,non_human_verified:mode==='replay_benchmark',error:'无法核验该工作流，请停止并核对本机记录。'}}
+  });
+ }
  function close(){
   closed=true;
   const all=[];
@@ -212,6 +241,6 @@ function createWorkflowControl({base,limits,profile,ledger,scan,work,env=process
   }
   return Promise.allSettled(all);
  }
- return {peer,list,operator,close};
+ return {peer,list,hostStatus,operator,close,mode};
 }
-module.exports={createWorkflowControl,actions,formats};
+module.exports={createWorkflowControl,actions,formats,RUN_MODES};

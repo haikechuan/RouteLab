@@ -284,7 +284,7 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
    // No branch can advance the parent. A sibling's failure never detaches an in-flight worker.
    const results=await Promise.allSettled(q.selected.map((x,i)=>
     E.executeBranch({ledger,work,limits:policy,signal},x,receipts[i])));
-   const artifacts=[];
+   const artifacts=[],isolatedCandidates=[];
    let interrupted=false;
    for(const [i,result] of results.entries()){
     const r=receipts[i];
@@ -292,7 +292,17 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
      interrupted=true;r.state='interrupted';
      try{r.usageStatus=ledger.closeInterrupted(r.callId)}catch{r.usageStatus='unknown'}
     }else if(result.value&&!signal.aborted){
-     try{artifacts.push({slot:i+1,pool:r.pool,...store.save(result.value)})}
+     try{
+      artifacts.push({slot:i+1,pool:r.pool,...store.save(result.value)});
+      if(phase==='implementation'&&typeof store.saveCandidate==='function'){
+       isolatedCandidates.push(store.saveCandidate({
+        runId:planId,
+        stepId:'implementation-r'+plan.round+'-s'+(i+1),
+        filename:'candidate.'+format,
+        content:result.value
+       }));
+      }
+     }
      catch{interrupted=true;r.state='output_failed'}
     }
    }
@@ -302,7 +312,9 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
     artifacts.length!==holds.length?'paused':null;
    let next=store.append(running.revision,reason?{type:'stop',planId,artifacts,reason}:{type:'finish',planId,artifacts});
    if(next.state==='awaiting_verdict')next=store.grade(next.revision);
-   return {state:next.state,phase:next.phase,planId,receipts,artifacts,unaccountedCalls,confirmedTokens,
+   return {state:next.state,phase:next.phase,planId,receipts,artifacts,
+    ...(isolatedCandidates.length?{isolatedCandidates}:{}),
+    unaccountedCalls,confirmedTokens,
     tokens:unaccountedCalls?null:confirmedTokens,workflow:ledger.view(q.scope).workflow};
   }finally{busy=false}
  }
