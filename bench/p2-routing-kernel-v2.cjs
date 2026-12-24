@@ -751,6 +751,165 @@ function testFactProposalProtocolAndRollback(base) {
   assert(!Object.hasOwn(MF.loadModelRegistry(regPath).families, 'deepseek-v5'));
 }
 
+async function testWeeklyExhaustionDisablesPoolSnapshot() {
+  const nowMs = OFF_PEAK_MS;
+  const tel = fullTelemetry({
+    codexWin: [
+      { minutes: 300, remaining: 60, reset: new Date(nowMs + 180 * 60000).toISOString() },
+      { minutes: 10080, remaining: 0, reset: new Date(nowMs + 5000 * 60000).toISOString() }
+    ],
+    agyWin: [
+      { group: 'Gemini Models', minutes: 300, remaining: 60, reset: new Date(nowMs + 180 * 60000).toISOString() },
+      { group: 'Gemini Models', minutes: 10080, remaining: 0, reset: new Date(nowMs + 5000 * 60000).toISOString() }
+    ]
+  }, nowMs);
+  const snap = MF.buildRoutingSnapshot({ telemetry: tel, nowMs });
+  assert.equal(snap.pools.codex.enabled, false, 'codex should be disabled when weekly quota is 0%');
+  assert.equal(snap.pools.agy.enabled, false, 'agy should be disabled when weekly quota is 0%');
+  assert.equal(snap.pools.dsh.enabled, true, 'dsh ledger pool should remain enabled');
+}
+
+async function testWorkflowAcceptanceRecordsQualityFeedback(base) {
+  const { reviewBody } = require('./quality.cjs');
+  const { consume } = require('../ledger.cjs');
+  const reqText = '编写一个去重纯函数';
+  const reqHash = s => createHash('sha256').update(s).digest('hex');
+
+  const runScenario = async (invalidAcceptance) => {
+    const wfId = randomUUID();
+    const wfBase = path.join(base, 'wf-p3fb-' + wfId.slice(0, 8));
+    const store = openWorkflowStore({ base: wfBase, workflowId: wfId });
+    const ledger = openLedger({
+      dir: path.join(wfBase, 'ledger'),
+      env: { ROUTELAB_POOL_CALLS: '12', ROUTELAB_POOL_TOKENS: '500000' }
+    });
+    const tel = fullTelemetry({}, Date.now());
+    const prevPartner = process.env.ROUTELAB_AGY_PARTNER;
+    process.env.ROUTELAB_AGY_PARTNER = '0';
+    try {
+      store.append(0, {
+        type: 'create',
+        workflowId: wfId,
+        workflowLimits: { calls: 12, tokens: 300000 },
+        requestHash: store.save(reqText).sha256,
+        level: 'normal',
+        privacy: 'any',
+        highRisk: false,
+        zeroDependencies: true
+      });
+      let implModel = null;
+      const work = async args => {
+        assert(consume(args.grant, args));
+        args.onSubmission(true);
+        const sNow = store.snapshot();
+        if (sNow.phase === 'implementation') {
+          implModel = args.model;
+          return { content: 'module.exports = a => [...new Set(a)];', usage: { input: 100, output: 40, total: 140 } };
+        }
+        if (sNow.phase === 'acceptance' && invalidAcceptance) {
+          return { content: 'NOT_VALID_JSON', usage: { input: 100, output: 20, total: 120 } };
+        }
+        return { content: reviewBody(args.task) ?? 'blind proposal', usage: { input: 100, output: 30, total: 130 } };
+      };
+      const wave = createWave({
+        store, ledger, scan: async () => tel, work,
+        authorize: plan => ({ batchId: plan.batchId, consents: plan.decisions.map(d => ({ workflowId: plan.workflowId, branchId: d.branchId, grant: d.grant })) }),
+        limits: E.policy({ maxCalls: 8, stopAfterTokens: 300000 })
+      });
+      const go = async () => {
+        const p = await wave.preview(reqText, { format: 'js' });
+        assert(p.batchId, JSON.stringify(p));
+        return wave.run(p.batchId);
+      };
+      const p1 = await go();
+      assert.equal(p1.state, 'awaiting_draft');
+      store.material(store.snapshot().revision, 'draft', { plan: 'Simple dedup helper', repository: 'No external deps', packages: [] });
+      const p2 = await go();
+      assert.equal(p2.state, 'awaiting_approval');
+      const sApr = store.snapshot();
+      store.append(sApr.revision, { type: 'approve', version: sApr.version, planHash: sApr.planHash });
+      const p3 = await go();
+      assert.equal(p3.state, 'awaiting_evidence');
+      assert(implModel, 'Expected implementation call to record model');
+      store.material(store.snapshot().revision, 'evidence', {
+        candidateHash: p3.artifacts[0].sha256,
+        diff: '+module.exports = a => [...new Set(a)];',
+        dependencies: 'No changes',
+        tests: { status: 'passed', summary: 'unit test ok' },
+        packages: []
+      });
+      const p4 = await go();
+      return { p4, ledger, implFamily: MF.parseAgyModelId(implModel).familyId, reqHash: reqHash(reqText) };
+    } finally {
+      if (prevPartner === undefined) delete process.env.ROUTELAB_AGY_PARTNER;
+      else process.env.ROUTELAB_AGY_PARTNER = prevPartner;
+    }
+  };
+
+  // Case A: valid acceptance ('verify') records positive p3_acceptance quality feedback
+  const okRun = await runScenario(false);
+  assert.equal(okRun.p4.state, 'awaiting_verification');
+  const okKey = okRun.implFamily + '|coding_exec';
+  const okView = okRun.ledger.view();
+  assert(Object.hasOwn(okView.abilityResiduals, okKey), 'Expected abilityResiduals for ' + okKey);
+  assert.equal(okView.abilityResidualDetails[okKey].samples, 1);
+  assert.equal(okView.abilityResidualDetails[okKey].passRate, 1);
+
+  // Case B: reviewer invalid JSON ('invalid_report') MUST NOT penalize the coding model
+  const badRevRun = await runScenario(true);
+  assert.equal(badRevRun.p4.state, 'ready');
+  const badKey = badRevRun.implFamily + '|coding_exec';
+  const badView = badRevRun.ledger.view();
+  assert.equal(badView.abilityResidualDetails[badKey], undefined, 'invalid_report must not record quality_feedback for coding model');
+}
+
+async function testLocalServerPreservesPartnerOfficialReset(base) {
+  const { start } = require('../local-server.cjs');
+  const prevPartner = process.env.ROUTELAB_AGY_PARTNER;
+  process.env.ROUTELAB_AGY_PARTNER = '1';
+  const srvBase = path.join(base, 'srv-partner-reset');
+  const nowMs = Date.now();
+  const gemReset = new Date(nowMs + 120 * 60000).toISOString();
+  const partnerReset = new Date(nowMs + 180 * 60000).toISOString();
+  const tel = fullTelemetry({
+    agyWin: [
+      { group: 'Gemini Models', minutes: 300, remaining: 60, reset: gemReset },
+      { group: 'Gemini Models', minutes: 10080, remaining: 60, reset: new Date(nowMs + 5000 * 60000).toISOString() }
+    ],
+    partnerWin: [
+      { group: 'Claude and GPT models', minutes: 300, remaining: 80, reset: partnerReset },
+      { group: 'Claude and GPT models', minutes: 10080, remaining: 50, reset: new Date(nowMs + 4000 * 60000).toISOString() }
+    ]
+  }, nowMs);
+  const ledger = openLedger({ dir: path.join(srvBase, 'ledger'), env: {} });
+  let service;
+  try {
+    service = await start({ base: srvBase, ledger, scan: async () => tel, work: async () => ({ error: 'not_used' }) });
+    const auth = service.operatorUrl.split('#')[1];
+    const callOp = async (action) => {
+      const r = await fetch(service.origin + '/operator', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + auth, Origin: service.origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action })
+      });
+      const json = await r.json();
+      assert.equal(r.status, 200, JSON.stringify(json));
+      return json;
+    };
+    const scanned = await callOp('scan');
+    assert.equal(scanned.agyPartner, undefined, 'HTTP latest must stay redacted via safeStatus');
+    const st = await callOp('state');
+    assert.equal(st.budget.pools.agyPartner.resetSource, 'official');
+    assert.equal(st.budget.pools.agyPartner.until, partnerReset);
+    assert.equal(st.budget.pools.agy.resetSource, 'official');
+    assert.equal(st.budget.pools.agy.until, gemReset);
+  } finally {
+    if (service) await service.close();
+    if (prevPartner === undefined) delete process.env.ROUTELAB_AGY_PARTNER;
+    else process.env.ROUTELAB_AGY_PARTNER = prevPartner;
+  }
+}
+
 async function main() {
   const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'rl-p2-v2-'));
   try {
@@ -767,7 +926,10 @@ async function main() {
     testDriftBreakerAndAutoRecovery(base);
     testMonotonicCascadeEscalation();
     testFactProposalProtocolAndRollback(base);
-    console.log('v0.9.2 · Routing Kernel v2.0 Phase 1+2（缺陷修复、事实注册表、四重准入筛选、ECP×影子价格、抗噪账本、衰退熔断、单调级联升级、只读事实提案与快照回滚）全部通过。');
+    await testWeeklyExhaustionDisablesPoolSnapshot();
+    await testWorkflowAcceptanceRecordsQualityFeedback(base);
+    await testLocalServerPreservesPartnerOfficialReset(base);
+    console.log('v0.9.2 · Routing Kernel v2.0 Phase 1+2（缺陷修复、事实注册表、四重准入筛选、ECP×影子价格、抗噪账本、衰退熔断、单调级联升级、只读事实提案与快照回滚、P3 质量反馈接线、周配额守卫与 agyPartner 重置对齐）全部通过。');
   } finally {
     fs.rmSync(base, { recursive: true, force: true, maxRetries: 3 });
   }

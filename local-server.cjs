@@ -47,14 +47,14 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
  const plans=new Map(),clients=new Set(),runners=new Set();
  const collect=T.collector(async signal=>{
   const t=await scan(signal);
-  if(!signal?.aborted&&(!latest||Date.parse(t.at)>=Date.parse(latest.at)))latest=safeStatus(t);
+  if(!signal?.aborted&&(!latest||Date.parse(t.at)>=Date.parse(latest.at))){rawLatest=t;latest=safeStatus(t);}
   return t;
  });
  const operatorApprovalToken=randomBytes(32).toString('hex');
  let hostToken=randomBytes(32).toString('hex');
  while(sameSecret(hostToken,operatorApprovalToken))hostToken=randomBytes(32).toString('hex');
  const workflows=require('./workflow-control.cjs').createWorkflowControl({base,limits,profile,ledger,scan:collect.fresh,work,mode,hostToken,operatorApprovalToken});
- let origin,closed=false,latest=null;
+ let origin,closed=false,latest=null,rawLatest=null;
  function remove(id,x){
   if(x.job?.decision)x.runner.cancel(id);
   plans.delete(id);
@@ -185,7 +185,7 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
     job:x.job?.state==='running'?x.runner.status(x.preview.planId):x.job
    }));
    const adapters=A.all().filter(a=>!a.legacy).map(({id,name,quotaMode,cli})=>({id,name,quotaMode,cli}));
-   return {runMode:mode,non_human_verified:mode==='replay_benchmark',workflows:workflows.list(),dir,limits,formats:require('./execution.cjs').formats,budget:ledger.view({resets:latest?resetsOf(latest):{}}),latest,list,adapters,names:{...A.names(),stop:'暂停'},roles:R.roleNames(B.resources(profile?{profile}:{demo:true}).s)};
+   return {runMode:mode,non_human_verified:mode==='replay_benchmark',workflows:workflows.list(),dir,limits,formats:require('./execution.cjs').formats,budget:ledger.view({resets:rawLatest?resetsOf(rawLatest):{}}),latest,list,adapters,names:{...A.names(),stop:'暂停'},roles:R.roleNames(B.resources(profile?{profile}:{demo:true}).s)};
   }
   if(['workflow_inspect','workflow_confirm','workflow_cancel'].includes(action))
    return workflows.operator(body,{token:operatorApprovalToken,role:'operator'});

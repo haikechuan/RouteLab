@@ -590,7 +590,7 @@ function buildRoutingSnapshot({
 
     const poolWindowOk = spec.quotaMode === 'ledger'
       ? tel?.state === 'ok'
-      : (tel?.state === 'ok' && windows.length > 0 && !windows.some(w => w.minutes === 300 && w.remaining <= 0));
+      : (tel?.state === 'ok' && windows.length > 0 && !windows.some(w => (w.minutes === 300 || w.minutes === 10080) && w.remaining <= 0));
     const userEnabled = enabledPools
       ? (enabledPools instanceof Set ? enabledPools.has(spec.poolId) : Array.isArray(enabledPools) ? enabledPools.includes(spec.poolId) : enabledPools[spec.poolId] !== false)
       : true;
