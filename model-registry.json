@@ -1033,9 +1033,13 @@
         "adapterFingerprint": "8913102bb61ade1722d5e4fb62ff32f25692717407480d672a3dfb2106b50f2b",
         "verifiedAt": "2026-12-25",
         "probeSummary": {
-          "mode": "live_human_gated",
+          "mode": "verify_model_1shot",
           "usageSource": "completed_responses",
-          "usageRedacted": true
+          "usageBounds": {
+            "outputMin": 1,
+            "outputMax": 128,
+            "totalMin": 128
+          }
         }
       }
     },
