@@ -86,6 +86,54 @@ function listRegistrySnapshots({ snapshotDir = defaultSnapshotDir() } = {}) {
     .reverse();
 }
 
+function loadValidatedRegistry(registryPath) {
+  const resolvedReg = path.resolve(registryPath);
+  const regStat = assertNotSymlinkIfExists(resolvedReg);
+  if (!regStat || !regStat.isFile()) throw codedError('找不到模型注册表文件。', 'REGISTRY_MISSING');
+  const currentRaw = fs.readFileSync(resolvedReg, 'utf8');
+  const currentRegistry = JSON.parse(currentRaw);
+  MF.validateRegistry(currentRegistry);
+  return { resolvedReg, currentRaw, currentRegistry };
+}
+
+function commitRegistryUpdate({
+  resolvedReg,
+  currentRaw,
+  currentRegistry,
+  nextRegistry,
+  snapshotDir,
+  diffDigest,
+  diff,
+  nowMs
+}) {
+  const resolvedSnapDir = ensureSnapshotDir(snapshotDir);
+  const beforeSha256 = sha256Hex(currentRaw);
+  const nextRaw = JSON.stringify(nextRegistry, null, 2) + '\n';
+  const afterSha256 = sha256Hex(nextRaw);
+  const stamp = new Date(nowMs).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  const snapshotName = `${stamp}-${beforeSha256.slice(0, 8)}-${crypto.randomUUID().slice(0, 8)}.json`;
+  const snapshotPath = path.join(resolvedSnapDir, snapshotName);
+  const snapshotPayload = JSON.stringify({
+    snapshotSchemaVersion: 1,
+    createdAt: new Date(nowMs).toISOString(),
+    beforeSha256,
+    afterSha256,
+    diffDigest: diffDigest || sha256Hex(JSON.stringify({ diff, afterSha256 })),
+    diff,
+    registry: currentRegistry,
+    rawRegistry: currentRaw
+  }, null, 2) + '\n';
+  const fd = fs.openSync(snapshotPath, 'wx', 0o600);
+  try {
+    fs.writeFileSync(fd, snapshotPayload, 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  atomicWriteFile(resolvedReg, nextRaw);
+  return { snapshotFile: snapshotName, snapshotPath, beforeSha256, afterSha256 };
+}
+
 function applyFactProposal({
   proposal,
   registryPath = defaultRegistryPath(),
@@ -94,15 +142,7 @@ function applyFactProposal({
   ackAnomaly = false,
   nowMs = Date.now()
 } = {}) {
-  const resolvedReg = path.resolve(registryPath);
-  const regStat = assertNotSymlinkIfExists(resolvedReg);
-  if (!regStat || !regStat.isFile()) {
-    throw codedError('找不到模型注册表文件。', 'REGISTRY_MISSING');
-  }
-  const currentRaw = fs.readFileSync(resolvedReg, 'utf8');
-  const currentRegistry = JSON.parse(currentRaw);
-  MF.validateRegistry(currentRegistry);
-
+  const { resolvedReg, currentRaw, currentRegistry } = loadValidatedRegistry(registryPath);
   const plan = MF.planFactProposalApply(proposal, currentRegistry, { ackAnomaly });
   if (!plan.ok) {
     return {
@@ -132,36 +172,16 @@ function applyFactProposal({
   if (!sameHex(confirmDiff, plan.diffDigest)) {
     throw codedError('confirmDiff 与当前待应用差异摘要不匹配，已拒绝落盘。', 'CONFIRM_DIFF_MISMATCH');
   }
-
-  const resolvedSnapDir = ensureSnapshotDir(snapshotDir);
-  const beforeSha256 = sha256Hex(currentRaw);
-  const nextRaw = JSON.stringify(plan.nextRegistry, null, 2) + '\n';
-  const afterSha256 = sha256Hex(nextRaw);
-  const stamp = new Date(nowMs).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
-  const snapshotName = `${stamp}-${beforeSha256.slice(0, 8)}-${crypto.randomUUID().slice(0, 8)}.json`;
-  const snapshotPath = path.join(resolvedSnapDir, snapshotName);
-
-  const snapshotPayload = JSON.stringify({
-    snapshotSchemaVersion: 1,
-    createdAt: new Date(nowMs).toISOString(),
-    beforeSha256,
-    afterSha256,
+  const saved = commitRegistryUpdate({
+    resolvedReg,
+    currentRaw,
+    currentRegistry,
+    nextRegistry: plan.nextRegistry,
+    snapshotDir,
     diffDigest: plan.diffDigest,
     diff: plan.diff,
-    registry: currentRegistry,
-    rawRegistry: currentRaw
-  }, null, 2) + '\n';
-
-  const fd = fs.openSync(snapshotPath, 'wx', 0o600);
-  try {
-    fs.writeFileSync(fd, snapshotPayload, 'utf8');
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
-  }
-
-  atomicWriteFile(resolvedReg, nextRaw);
-
+    nowMs
+  });
   return {
     ok: true,
     applied: true,
@@ -170,10 +190,7 @@ function applyFactProposal({
     protocolOk: true,
     diff: plan.diff,
     diffDigest: plan.diffDigest,
-    beforeSha256,
-    afterSha256,
-    snapshotFile: snapshotName,
-    snapshotPath
+    ...saved
   };
 }
 
@@ -230,54 +247,30 @@ function recordModelVerification({
   snapshotDir = defaultSnapshotDir(),
   nowMs = Date.now()
 } = {}) {
-  const resolvedReg = path.resolve(registryPath);
-  const regStat = assertNotSymlinkIfExists(resolvedReg);
-  if (!regStat || !regStat.isFile()) throw codedError('找不到模型注册表文件。', 'REGISTRY_MISSING');
-  const currentRaw = fs.readFileSync(resolvedReg, 'utf8');
-  const currentRegistry = JSON.parse(currentRaw);
-  MF.validateRegistry(currentRegistry);
+  const { resolvedReg, currentRaw, currentRegistry } = loadValidatedRegistry(registryPath);
   if (!currentRegistry.families || !Object.hasOwn(currentRegistry.families, familyId)) {
     throw codedError('注册表中未找到模型族: ' + familyId, 'FAMILY_MISSING');
   }
   const nextRegistry = JSON.parse(currentRaw);
   const fam = nextRegistry.families[familyId];
-  const prevStage = fam.verification?.stage;
   fam.verification = {
     status: 'verified',
-    stage: prevStage === 'graduated' ? 'graduated' : 'canary',
+    stage: fam.verification?.stage === 'graduated' ? 'graduated' : 'canary',
     adapterFingerprint,
     verifiedAt: new Date(nowMs).toISOString().slice(0, 10),
     probeSummary: probeSummary || null
   };
   MF.validateRegistry(nextRegistry);
-
-  const resolvedSnapDir = ensureSnapshotDir(snapshotDir);
-  const beforeSha256 = sha256Hex(currentRaw);
-  const nextRaw = JSON.stringify(nextRegistry, null, 2) + '\n';
-  const afterSha256 = sha256Hex(nextRaw);
-  const stamp = new Date(nowMs).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
-  const snapshotName = `${stamp}-${beforeSha256.slice(0, 8)}-${crypto.randomUUID().slice(0, 8)}.json`;
-  const snapshotPath = path.join(resolvedSnapDir, snapshotName);
-  const diffDigest = sha256Hex(JSON.stringify({ poolId, familyId, adapterFingerprint, afterSha256 }));
-  const snapshotPayload = JSON.stringify({
-    snapshotSchemaVersion: 1,
-    createdAt: new Date(nowMs).toISOString(),
-    beforeSha256,
-    afterSha256,
-    diffDigest,
+  const saved = commitRegistryUpdate({
+    resolvedReg,
+    currentRaw,
+    currentRegistry,
+    nextRegistry,
+    snapshotDir,
     diff: { verified: [{ poolId, familyId, adapterFingerprint }] },
-    registry: currentRegistry,
-    rawRegistry: currentRaw
-  }, null, 2) + '\n';
-  const fd = fs.openSync(snapshotPath, 'wx', 0o600);
-  try {
-    fs.writeFileSync(fd, snapshotPayload, 'utf8');
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
-  }
-  atomicWriteFile(resolvedReg, nextRaw);
-  return { snapshotFile: snapshotName, snapshotPath, beforeSha256, afterSha256, verification: fam.verification };
+    nowMs
+  });
+  return { ...saved, verification: fam.verification };
 }
 
 async function verifyModelLive({
@@ -293,45 +286,27 @@ async function verifyModelLive({
   nowMs = Date.now()
 } = {}) {
   const A = require('./adapters.cjs');
+  const fail = (stage, extra) => ({ ok: false, verified: false, stage, poolId, modelId, ...extra });
   const contract = A.validateAdapterContract(poolId, modelId, effort);
-  if (!contract.ok) {
-    return { ok: false, verified: false, stage: 'contract_spec', poolId, modelId, errors: contract.errors, contract };
-  }
+  if (!contract.ok) return fail('contract_spec', { errors: contract.errors, contract });
   const familyId = (poolId === 'agy' || poolId === 'agyPartner') ? MF.parseAgyModelId(modelId).familyId : modelId;
   const reg = MF.loadModelRegistry(registryPath);
   if (!reg || !Object.hasOwn(reg.families || {}, familyId)) {
-    return { ok: false, verified: false, stage: 'registry', poolId, modelId, familyId, errors: ['注册表中未找到模型族: ' + familyId] };
+    return fail('registry', { familyId, errors: ['注册表中未找到模型族: ' + familyId] });
   }
-  if (dryRun) {
-    return { ok: true, verified: false, dryRun: true, stage: 'contract_spec', poolId, modelId, familyId, contract };
-  }
+  if (dryRun) return { ok: true, verified: false, dryRun: true, stage: 'contract_spec', poolId, modelId, familyId, contract };
   const W = require('./workers.cjs');
-  const probeExec = runner || (args => W.probeOnce(args));
-  const res = await probeExec({ id: poolId, model: modelId, effort, timeoutSeconds });
+  const res = await (runner || (args => W.probeOnce(args)))({ id: poolId, model: modelId, effort, timeoutSeconds });
   if (res?.error) {
-    return {
-      ok: false,
-      verified: false,
-      stage: 'live_probe',
-      poolId,
-      modelId,
-      familyId,
-      error: res.error,
-      usage: res.usage ?? null,
-      diagnostic: res.diagnostic ?? null
-    };
+    return fail('live_probe', { familyId, error: res.error, usage: res.usage ?? null, diagnostic: res.diagnostic ?? null });
   }
   const usage = W.normalizeUsage(res?.usage ?? {});
-  if (!usage || usage.total <= 0) {
-    return { ok: false, verified: false, stage: 'live_probe', poolId, modelId, familyId, error: 'missing_usage', usage: res?.usage ?? null };
-  }
+  if (!usage || usage.total <= 0) return fail('live_probe', { familyId, error: 'missing_usage', usage: res?.usage ?? null });
   if (usage.output !== null && usage.output > maxOutputTokens) {
-    return { ok: false, verified: false, stage: 'live_probe', poolId, modelId, familyId, error: 'probe_output_budget_exceeded', usage, maxOutputTokens };
+    return fail('live_probe', { familyId, error: 'probe_output_budget_exceeded', usage, maxOutputTokens });
   }
   const content = typeof res?.content === 'string' ? res.content.trim() : '';
-  if (!content.includes('ROUTELAB_PROBE_OK')) {
-    return { ok: false, verified: false, stage: 'live_probe', poolId, modelId, familyId, error: 'probe_echo_mismatch', usage };
-  }
+  if (!content.includes('ROUTELAB_PROBE_OK')) return fail('live_probe', { familyId, error: 'probe_echo_mismatch', usage });
   const probeSummary = {
     mode: 'verify_model_1shot',
     outputTokens: usage.output,

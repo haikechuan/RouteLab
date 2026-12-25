@@ -666,16 +666,17 @@ $('export').onclick=()=>{
 build();renderHistory();render();
 if(boardView){
  liveReadings();
+ const resetView=msg=>()=>{stopClock();s=fresh();logs=[];$('brief').value=s.brief;cards();renderHistory();update(msg)};
  document.title='RouteLab · 项目分工台';
  $('reset').lastChild.textContent='恢复本次分工';
- $('reset').onclick=()=>{stopClock();s=fresh();logs=[];$('brief').value=s.brief;cards();renderHistory();update('已恢复本次分工')};
+ $('reset').onclick=resetView('已恢复本次分工');
  document.querySelector('.subtitle').textContent='分工快照生成于 '+boardView.time+' · 刷新可读取最新分工，页面调整只用于本次模拟。';
  document.querySelector('footer').textContent='本地分工预览 · 消耗按模拟参数预测 · 页面调整不影响真实账户或插件配置';
  if(boardView.local){
    document.title='RouteLab · 本机调度台';
    document.querySelector('.subtitle').textContent='重新运行本机匹配可刷新采集数据，页面改动仅供试算。';
    $('reset').lastChild.textContent='恢复本机快照';
-   $('reset').onclick=()=>{stopClock();s=fresh();logs=[];$('brief').value=s.brief;cards();renderHistory();update('已恢复本机快照')};
+   $('reset').onclick=resetView('已恢复本机快照');
  }
  if(s.telemetry){
   setInterval(freshness,1000);

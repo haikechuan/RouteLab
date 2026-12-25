@@ -28,6 +28,32 @@ const DRIFT_RESIDUAL_THRESHOLD=-0.18;
 const DRIFT_COOLDOWN_MS=24*60*60*1000;
 const ALL_EFFORTS_V2=Object.freeze(['off','minimal','low','medium','high','xhigh','max','ultra']);
 const round4=n=>Math.round(n*10000)/10000;
+const envSlug=id=>id.toUpperCase().replace(/[^A-Z0-9]/g,'_');
+const getOrSet=(map,key,make)=>{if(!map.has(key))map.set(key,make());return map.get(key)};
+function assertCallId(id,msg){
+ if(typeof id!=='string'||A.isForbiddenKey(id)||!validId.test(id))
+  throw codedError(msg,A.isForbiddenKey(id)?'FORBIDDEN_KEY':'INVALID_CALL_ID');
+}
+function assertPool(pool,optional=false){
+ if(optional&&pool===undefined)return;
+ if(typeof pool!=='string'||A.isForbiddenKey(pool)||!validPool(pool))
+  throw codedError('无效逻辑池编号。',A.isForbiddenKey(pool)?'FORBIDDEN_KEY':'INVALID_POOL');
+}
+function assertFamily(familyId,model){
+ const norm=normalizeFamilyId(familyId??model);
+ if(!norm)throw codedError('无效模型族编号。',A.isForbiddenKey(familyId??model)?'FORBIDDEN_KEY':'INVALID_FAMILY_ID');
+ return norm;
+}
+function bucketQualityEvents(qualityEvents,keyFn){
+ const buckets=new Map();
+ for(const ev of qualityEvents){
+  if(!QUALITY_SIGNAL_SET.has(ev.signalSource)||ev.faultKind==='adapter_fault')continue;
+  const key=keyFn(ev);
+  if(key===null)continue;
+  getOrSet(buckets,key,()=>[]).push(ev);
+ }
+ return buckets;
+}
 function roleToGroup(role){
  if(['architecture','review','proposal','acceptance'].includes(role))return 'arch_review';
  if(role==='docs')return 'docs_light';
@@ -51,16 +77,8 @@ function trimmedMedian7(values){
  return round4(med);
 }
 function buildAbilityResiduals(qualityEvents){
- const buckets=new Map();
- for(const ev of qualityEvents){
-  if(!QUALITY_SIGNAL_SET.has(ev.signalSource))continue;
-  if(ev.faultKind==='adapter_fault')continue;
-  if(A.isForbiddenKey(ev.familyId)||!ROLE_GROUPS.includes(ev.roleGroup))continue;
-  const key=ev.familyId+'|'+ev.roleGroup;
-  let list=buckets.get(key);
-  if(!list)buckets.set(key,list=[]);
-  list.push(ev);
- }
+ const buckets=bucketQualityEvents(qualityEvents,ev=>
+  (A.isForbiddenKey(ev.familyId)||!ROLE_GROUPS.includes(ev.roleGroup))?null:ev.familyId+'|'+ev.roleGroup);
  const abilityResidualsMap=new Map();
  const detailsMap=new Map();
  for(const [key,all] of buckets){
@@ -91,15 +109,7 @@ function buildAbilityResiduals(qualityEvents){
  };
 }
 function buildDriftBreaker(qualityEvents,now){
- const buckets=new Map();
- for(const ev of qualityEvents){
-  if(!QUALITY_SIGNAL_SET.has(ev.signalSource))continue;
-  if(ev.faultKind==='adapter_fault')continue;
-  if(A.isForbiddenKey(ev.familyId))continue;
-  let list=buckets.get(ev.familyId);
-  if(!list)buckets.set(ev.familyId,list=[]);
-  list.push(ev);
- }
+ const buckets=bucketQualityEvents(qualityEvents,ev=>A.isForbiddenKey(ev.familyId)?null:ev.familyId);
  const degradedFamilies=[];
  const breakerMap=new Map();
  for(const [familyId,all] of buckets){
@@ -126,13 +136,11 @@ function buildDriftBreaker(qualityEvents,now){
 function buildCanaryStats(records,qualityEvents){
  const counts=new Map();
  const faults=new Map();
- const ensureKey=(m,k,init)=>{let v=m.get(k);if(v===undefined){v=init;m.set(k,v);}return v};
  for(const r of records.values()){
   if(r.state!=='confirmed'||!LEARNABLE_SOURCES.has(r.usageSource))continue;
   const fid=normalizeFamilyId(r.familyId??r.model);
   if(!fid||A.isForbiddenKey(fid))continue;
-  ensureKey(counts,fid,0);
-  counts.set(fid,counts.get(fid)+1);
+  counts.set(fid,getOrSet(counts,fid,()=>0)+1);
  }
  const sorted=[...qualityEvents].sort((a,b)=>a.at-b.at);
  for(const ev of sorted){
@@ -140,14 +148,13 @@ function buildCanaryStats(records,qualityEvents){
   const fid=ev.familyId;
   if(ev.passed){
    faults.set(fid,0);
-   if(ev.faultKind!=='adapter_fault')counts.set(fid,ensureKey(counts,fid,0)+1);
+   if(ev.faultKind!=='adapter_fault')counts.set(fid,getOrSet(counts,fid,()=>0)+1);
   }else{
-   faults.set(fid,ensureKey(faults,fid,0)+1);
+   faults.set(fid,getOrSet(faults,fid,()=>0)+1);
   }
  }
- const allFids=new Set([...counts.keys(),...faults.keys()]);
  const out=new Map();
- for(const fid of allFids){
+ for(const fid of new Set([...counts.keys(),...faults.keys()])){
   const confirmedCalls=counts.get(fid)||0;
   const consecutiveFaults=faults.get(fid)||0;
   const canaryTripped=consecutiveFaults>=CANARY_TRIP_FAULTS&&confirmedCalls<CANARY_GRADUATION_CALLS;
@@ -160,9 +167,7 @@ function buildQuotaBurnMedians(quotaSamples){
  for(const sp of quotaSamples){
   if(sp.isolatedCalls!==1||sp.crossedReset!==false)continue;
   if(A.isForbiddenKey(sp.pool)||A.isForbiddenKey(sp.familyId))continue;
-  const key=sp.pool+'|'+sp.familyId;
-  let b=buckets.get(key);
-  if(!b)buckets.set(key,b={s5:[],s7:[]});
+  const b=getOrSet(buckets,sp.pool+'|'+sp.familyId,()=>({s5:[],s7:[]}));
   if(typeof sp.pct5hPer10k==='number'&&Number.isFinite(sp.pct5hPer10k)&&sp.pct5hPer10k>=0)b.s5.push(sp.pct5hPer10k);
   if(typeof sp.pct7dPer10k==='number'&&Number.isFinite(sp.pct7dPer10k)&&sp.pct7dPer10k>=0)b.s7.push(sp.pct7dPer10k);
  }
@@ -251,7 +256,7 @@ function totalCaps(a,b){
 }
 function poolCap(id,baseLimits,env=process.env){
  if(typeof id!=='string'||A.isForbiddenKey(id))throw codedError('无效逻辑池编号。','FORBIDDEN_KEY');
- const slug=id.toUpperCase().replace(/[^A-Z0-9]/g,'_');
+ const slug=envSlug(id);
  const rawCalls=env['ROUTELAB_'+slug+'_CALLS']??env.ROUTELAB_POOL_CALLS;
  const parsedCalls=rawCalls!==undefined?Number(rawCalls):baseLimits.calls;
  const calls=Number.isSafeInteger(parsedCalls)&&parsedCalls>=0&&parsedCalls<=10000?parsedCalls:baseLimits.calls;
@@ -283,10 +288,7 @@ function buildMemory(records){
   .sort((a,b)=>(a.settledAt??a.at)-(b.settledAt??b.at));
  for(const r of settled){
   if(A.isForbiddenKey(r.pool))continue;
-  const key=r.pool+':'+inferLevel(r);
-  let list=buckets.get(key);
-  if(!list)buckets.set(key,list=[]);
-  list.push(r.tokens);
+  getOrSet(buckets,r.pool+':'+inferLevel(r),()=>[]).push(r.tokens);
  }
  const outMap=new Map();
  for(const [key,allVals] of buckets){
@@ -319,11 +321,7 @@ const EFFORT_5D=['off','low','medium','high','xhigh'];
 const EWMA_ALPHA=0.35;
 function buildMemory5D(records){
  const buckets=new Map();
- const push=(key,inp,out,tot)=>{
-  let list=buckets.get(key);
-  if(!list)buckets.set(key,list=[]);
-  list.push({inp,out,tot});
- };
+ const push=(key,inp,out,tot)=>getOrSet(buckets,key,()=>[]).push({inp,out,tot});
  const settled=[...records.values()]
   .filter(r=>r.state==='confirmed'&&r.tokens>0&&LEARNABLE_SOURCES.has(r.usageSource)&&
    r.model&&r.role&&r.difficulty&&r.reasoningEffort)
@@ -526,7 +524,6 @@ function apply(s,e){
   if(d.faultKind!==undefined&&!FAULT_KIND_SET.has(d.faultKind))corrupt();
   if(d.pool!==undefined&&!validPool(d.pool))corrupt();
   if(d.model!==undefined&&!SAFE_META_VAL(d.model))corrupt();
-  if(d.familyId!==undefined&&!SAFE_META_VAL(d.familyId))corrupt();
   if(d.difficulty!==undefined&&!LEVELS.includes(d.difficulty)&&!DIFF_5D.includes(d.difficulty))corrupt();
   if(d.effort!==undefined&&!ALL_EFFORTS_V2.includes(d.effort))corrupt();
   if(d.blockerCount!==undefined&&!integer(d.blockerCount))corrupt();
@@ -622,21 +619,12 @@ function summary(s,limits,now,{resets={},poolIsolated,totals,env,poolGroupMap=ne
   poolStateMap.set(pool,{limits:pCap,spent:zero(),held:zero(),remaining:zero(),from,until:until?new Date(until).toISOString():null,resetSource,active:pActive,overrun:[]});
   const gid=recordGroup(pool);
   poolGroupResolved.set(pool,gid);
-  let members=groupMembers.get(gid);
-  if(!members)groupMembers.set(gid,members=new Set());
-  members.add(pool);
+  getOrSet(groupMembers,gid,()=>new Set()).add(pool);
  }
- for(const gid of groupConfigs.keys()){
-  if(!groupMembers.has(gid))groupMembers.set(gid,new Set());
- }
- for(const gid of s.groupWindows.keys()){
-  if(!groupMembers.has(gid))groupMembers.set(gid,new Set());
- }
+ for(const gid of [...groupConfigs.keys(),...s.groupWindows.keys()])getOrSet(groupMembers,gid,()=>new Set());
  for(const r of s.records.values()){
   const gid=r.budgetGroupId??poolGroupResolved.get(r.pool)??recordGroup(r.pool);
-  let members=groupMembers.get(gid);
-  if(!members)groupMembers.set(gid,members=new Set());
-  members.add(r.pool);
+  getOrSet(groupMembers,gid,()=>new Set()).add(r.pool);
  }
  const groupStateMap=new Map();
  for(const [gid,members] of groupMembers){
@@ -669,8 +657,7 @@ function summary(s,limits,now,{resets={},poolIsolated,totals,env,poolGroupMap=ne
   const gs=groupStateMap.get(gid);
   if(!paid){
    held.calls++;held.tokens+=r.tokens;held.apiCents+=r.apiCents;
-   let h=heldByPoolMap.get(r.pool);
-   if(!h)heldByPoolMap.set(r.pool,h=zero());
+   const h=getOrSet(heldByPoolMap,r.pool,zero);
    h.calls++;h.tokens+=r.tokens;h.apiCents+=r.apiCents;
    if(ps){ps.held.calls++;ps.held.tokens+=r.tokens;ps.held.apiCents+=r.apiCents}
    if(gs){gs.held.calls++;gs.held.tokens+=r.tokens}
@@ -693,8 +680,7 @@ function summary(s,limits,now,{resets={},poolIsolated,totals,env,poolGroupMap=ne
   }
   if(r.settledAt<(active?s.from:s.until))continue;
   spent.calls++;spent.tokens+=r.tokens;spent.apiCents+=r.apiCents;
-  let p=byPoolMap.get(r.pool);
-  if(!p)byPoolMap.set(r.pool,p=zero());
+  const p=getOrSet(byPoolMap,r.pool,zero);
   p.calls++;p.tokens+=r.tokens;p.apiCents+=r.apiCents;
  }
  // Propagate unknown_frozen from a budget group to every sibling pool in that group.
@@ -759,7 +745,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   tokens:supplied||env.ROUTELAB_SHARED_TOKENS!==undefined?baseLimits.tokens:null};
  const poolGroupMap=new Map();
  for(const pool of A.ids()){
-  const envGroup=env?.['ROUTELAB_'+pool.toUpperCase().replace(/[^A-Z0-9]/g,'_')+'_GROUP'];
+  const envGroup=env?.['ROUTELAB_'+envSlug(pool)+'_GROUP'];
   if(envGroup!==undefined){
    if(!A.validGroupId(envGroup))throw Error('无效共享预算组编号。');
    poolGroupMap.set(pool,envGroup);
@@ -777,7 +763,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
  }
  const knownGroupIds=new Set([...groupConfigs.keys(),...poolGroupMap.values(),...A.all().map(a=>a.budgetGroupId)]);
  for(const gid of knownGroupIds){
-  const slug=gid.toUpperCase().replace(/[^A-Z0-9]/g,'_');
+  const slug=envSlug(gid);
   const envCalls=parseGroupEnvVal(env?.['ROUTELAB_GROUP_'+slug+'_CALLS'],10000);
   const envTokens=parseGroupEnvVal(env?.['ROUTELAB_GROUP_'+slug+'_TOKENS'],1e9);
   if(envCalls!==undefined||envTokens!==undefined){
@@ -965,7 +951,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   return token;
  }
  function settle(id,state,tokens=0,apiCents=0,manual=false,opts={}){
-  if(typeof id!=='string'||A.isForbiddenKey(id)||!validId.test(id))throw codedError('无效调用编号。',A.isForbiddenKey(id)?'FORBIDDEN_KEY':'INVALID_CALL_ID');
+  assertCallId(id,'无效调用编号。');
   const normalized=state==='unknown_frozen'?'unknown':state;
   if(!['unknown','not_submitted','confirmed'].includes(normalized))throw codedError('无效结算类型。','INVALID_TRANSITION');
   if(!integer(tokens)||!integer(apiCents))throw codedError('结算数值必须为安全非负整数。','INVALID_SAFE_INTEGER');
@@ -1041,8 +1027,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   return changed;
  }
  function recordQualityFeedback({id,familyId,model,pool,role,roleGroup,difficulty,effort,passed,priorPassProb,signalSource,blockerCount=0,faultKind}={}){
-  if(typeof id!=='string'||A.isForbiddenKey(id)||!validId.test(id))
-   throw codedError('无效质量反馈编号。',A.isForbiddenKey(id)?'FORBIDDEN_KEY':'INVALID_CALL_ID');
+  assertCallId(id,'无效质量反馈编号。');
   if(!QUALITY_SIGNAL_SET.has(signalSource))
    throw codedError('仅接收明确的 P2/P3 或显式质量信号。','INVALID_QUALITY_SIGNAL');
   if(faultKind!==undefined&&!FAULT_KIND_SET.has(faultKind))
@@ -1051,12 +1036,10 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   if(typeof priorPassProb!=='number'||!Number.isFinite(priorPassProb)||priorPassProb<0.01||priorPassProb>0.99)
    throw codedError('无效先验通过率。','INVALID_QUALITY_OUTCOME');
   if(!integer(blockerCount))throw codedError('blockerCount 必须为安全非负整数。','INVALID_SAFE_INTEGER');
-  const normFamily=normalizeFamilyId(familyId??model);
-  if(!normFamily)throw codedError('无效模型族编号。',A.isForbiddenKey(familyId??model)?'FORBIDDEN_KEY':'INVALID_FAMILY_ID');
+  const normFamily=assertFamily(familyId,model);
   const resolvedGroup=roleGroup!==undefined?roleGroup:roleToGroup(role);
   if(!ROLE_GROUPS.includes(resolvedGroup))throw codedError('无效统计族。','INVALID_ROLE_GROUP');
-  if(pool!==undefined&&(typeof pool!=='string'||A.isForbiddenKey(pool)||!validPool(pool)))
-   throw codedError('无效逻辑池编号。',A.isForbiddenKey(pool)?'FORBIDDEN_KEY':'INVALID_POOL');
+  assertPool(pool,true);
   if(model!==undefined&&!SAFE_META_VAL(model))
    throw codedError('无效模型编号。',A.isForbiddenKey(model)?'FORBIDDEN_KEY':'INVALID_MODEL');
   if(difficulty!==undefined&&!LEVELS.includes(difficulty)&&!DIFF_5D.includes(difficulty))
@@ -1077,12 +1060,9 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   }));
  }
  function recordQuotaSample({id,pool,familyId,model,tokens,delta5h=null,delta7d=null,isolatedCalls=1,crossedReset=false}={}){
-  if(typeof id!=='string'||A.isForbiddenKey(id)||!validId.test(id))
-   throw codedError('无效配额样本编号。',A.isForbiddenKey(id)?'FORBIDDEN_KEY':'INVALID_CALL_ID');
-  if(typeof pool!=='string'||A.isForbiddenKey(pool)||!validPool(pool))
-   throw codedError('无效逻辑池编号。',A.isForbiddenKey(pool)?'FORBIDDEN_KEY':'INVALID_POOL');
-  const normFamily=normalizeFamilyId(familyId??model);
-  if(!normFamily)throw codedError('无效模型族编号。',A.isForbiddenKey(familyId??model)?'FORBIDDEN_KEY':'INVALID_FAMILY_ID');
+  assertCallId(id,'无效配额样本编号。');
+  assertPool(pool);
+  const normFamily=assertFamily(familyId,model);
   if(!integer(tokens)||tokens<=0)throw codedError('tokens 必须为安全正整数。','INVALID_SAFE_INTEGER');
   if(isolatedCalls!==1)return {ok:false,recorded:false,reason:'not_isolated'};
   if(crossedReset===true||(delta5h!==null&&(!Number.isFinite(delta5h)||delta5h<0))||(delta7d!==null&&(!Number.isFinite(delta7d)||delta7d<0)))

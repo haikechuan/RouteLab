@@ -46,21 +46,13 @@ function options(args){
  const modes=['config','codex','dsh','scan','desktop','stdin','fact-requests','apply-fact-proposal','verify-model','rollback-registry'].filter(name=>v[name]!==undefined&&v[name]!==false);
  if(modes.length>1)throw Error('请只选一个输出或输入模式。');
  if([v.demo,v.live,v['verified-only']].filter(Boolean).length>1)throw Error('资源来源选项互斥。');
- if(v.profile!==undefined){
-  if(!v.profile.trim()||/[\x00-\x1f\x7f]/.test(v.profile))throw Error('请提供有效的配置路径。');
-  v.profile=path.resolve(v.profile);
- }
- if(v['apply-fact-proposal']!==undefined){
-  if(!v['apply-fact-proposal'].trim()||/[\x00-\x1f\x7f]/.test(v['apply-fact-proposal']))throw Error('请提供有效的提案文件路径。');
-  v['apply-fact-proposal']=path.resolve(v['apply-fact-proposal']);
- }
- if(v.registry!==undefined){
-  if(!v.registry.trim()||/[\x00-\x1f\x7f]/.test(v.registry))throw Error('请提供有效的注册表路径。');
-  v.registry=path.resolve(v.registry);
- }
- if(v['snapshot-dir']!==undefined){
-  if(!v['snapshot-dir'].trim()||/[\x00-\x1f\x7f]/.test(v['snapshot-dir']))throw Error('请提供有效的快照目录。');
-  v['snapshot-dir']=path.resolve(v['snapshot-dir']);
+ for(const [key,label] of [
+  ['profile','配置路径'],['apply-fact-proposal','提案文件路径'],['registry','注册表路径'],['snapshot-dir','快照目录']
+ ]){
+  if(v[key]!==undefined){
+   if(!v[key].trim()||/[\x00-\x1f\x7f]/.test(v[key]))throw Error('请提供有效的'+label+'。');
+   v[key]=path.resolve(v[key]);
+  }
  }
  if(v.demo&&(v.profile||v.scan||v.desktop||v.alma||v['fact-requests']||v['apply-fact-proposal']||v['verify-model']||v['rollback-registry']))throw Error('模拟模式与本机采集、配置文件互斥。');
  if(v.gateway&&(!(v.config||v.codex||v.dsh)||names.length!==2))throw Error('--gateway 仅与一种宿主配置输出选项搭配。');
@@ -151,6 +143,7 @@ async function plan(v){
  const telemetry=!demo&&(v.alma||v.live||strict||!profile)?await scan():null;
  return JSON.stringify(B.advise({parts},{profile,demo,strict,telemetry}),null,2);
 }
+const regOpts=v=>({...(v.registry?{registryPath:v.registry}:{}),...(v['snapshot-dir']?{snapshotDir:v['snapshot-dir']}:{})});
 async function main(args){
  const v=options(args);
  if(v.help)return help;
@@ -164,25 +157,14 @@ async function main(args){
  if(v['apply-fact-proposal']){
   const ops=require('./registry-ops.cjs');
   const proposal=JSON.parse(fs.readFileSync(v['apply-fact-proposal'],'utf8'));
-  const res=ops.applyFactProposal({
-   proposal,
-   ...(v.registry?{registryPath:v.registry}:{}),
-   ...(v['snapshot-dir']?{snapshotDir:v['snapshot-dir']}:{}),
-   confirmDiff:v['confirm-diff']||null,
-   ackAnomaly:v['ack-anomaly']===true
-  });
+  const opts=regOpts(v);
+  const res=ops.applyFactProposal({proposal,...opts,confirmDiff:v['confirm-diff']||null,ackAnomaly:v['ack-anomaly']===true});
   if(v.verify&&res.applied){
    const verifications=[];
    for(const m of proposal.models||[]){
-    const poolId=m.pool||proposal.cli;
-    const eff=v.effort||m.defaultEffort||null;
-    const vRes=await ops.verifyModelLive({
-     poolId,modelId:m.familyId,effort:eff,
-     ...(v.registry?{registryPath:v.registry}:{}),
-     ...(v['snapshot-dir']?{snapshotDir:v['snapshot-dir']}:{}),
-     dryRun:v['dry-run']===true
-    });
-    verifications.push(vRes);
+    verifications.push(await ops.verifyModelLive({
+     poolId:m.pool||proposal.cli,modelId:m.familyId,effort:v.effort||m.defaultEffort||null,...opts,dryRun:v['dry-run']===true
+    }));
    }
    return JSON.stringify({apply:res,verifications},null,2);
   }
@@ -191,30 +173,17 @@ async function main(args){
  if(v['verify-model']){
   const ops=require('./registry-ops.cjs');
   const spec=v['verify-model'].trim();
-  let poolId=spec,modelId=v.model||null;
-  if(!modelId&&spec.includes(':')){
-   const idx=spec.indexOf(':');
-   poolId=spec.slice(0,idx).trim();
-   modelId=spec.slice(idx+1).trim();
-  }
+  const idx=spec.indexOf(':');
+  const poolId=!v.model&&idx>=0?spec.slice(0,idx).trim():spec;
+  const modelId=v.model||(idx>=0?spec.slice(idx+1).trim():null);
   if(!poolId||!modelId)throw Error('用法：--verify-model <poolId:modelId> 或 --verify-model <poolId> --model <modelId>');
-  const res=await ops.verifyModelLive({
-   poolId,modelId,effort:v.effort||null,
-   ...(v.registry?{registryPath:v.registry}:{}),
-   ...(v['snapshot-dir']?{snapshotDir:v['snapshot-dir']}:{}),
-   dryRun:v['dry-run']===true
-  });
+  const res=await ops.verifyModelLive({poolId,modelId,effort:v.effort||null,...regOpts(v),dryRun:v['dry-run']===true});
   if(!res.ok)process.exitCode=1;
   return JSON.stringify(res,null,2);
  }
  if(v['rollback-registry']){
   const ops=require('./registry-ops.cjs');
-  const res=ops.rollbackModelRegistry({
-   ...(v.registry?{registryPath:v.registry}:{}),
-   ...(v['snapshot-dir']?{snapshotDir:v['snapshot-dir']}:{}),
-   ...(v.snapshot?{snapshotFile:v.snapshot}:{})
-  });
-  return JSON.stringify(res,null,2);
+  return JSON.stringify(ops.rollbackModelRegistry({...regOpts(v),...(v.snapshot?{snapshotFile:v.snapshot}:{})}),null,2);
  }
  if(v.config||v.codex||v.dsh)return config(v);
  return plan(v);

@@ -71,16 +71,10 @@ function parseAgyModelCatalog(rawOut){
 const PENDING_STALE_MS=7*86400000;
 const defaultPendingTracker=new Map();
 function touchPending(tracker,key,nowMs){
- let entry=tracker.get(key);
- if(!entry){
-  entry={firstSeenAt:new Date(nowMs).toISOString(),seenCount:1};
-  tracker.set(key,entry);
- }else{
-  entry={firstSeenAt:entry.firstSeenAt,seenCount:entry.seenCount+1};
-  tracker.set(key,entry);
- }
- const ageMs=Math.max(0,nowMs-Date.parse(entry.firstSeenAt));
- return {firstSeenAt:entry.firstSeenAt,seenCount:entry.seenCount,stale:ageMs>PENDING_STALE_MS};
+ const prev=tracker.get(key);
+ const entry={firstSeenAt:prev?prev.firstSeenAt:new Date(nowMs).toISOString(),seenCount:prev?prev.seenCount+1:1};
+ tracker.set(key,entry);
+ return {...entry,stale:Math.max(0,nowMs-Date.parse(entry.firstSeenAt))>PENDING_STALE_MS};
 }
 function detectPendingEvaluation({codex,agy,dsh,mcode,agentRoot=process.env.ROUTELAB_AGENT_ROOT||'',scanAgentRoot=Boolean((agentRoot||process.env.ROUTELAB_AGENT_ROOT)&&!process.env.ROUTELAB_IN_PROBE),seenMap=defaultPendingTracker,nowMs=Date.now()}={}){
  let reg=null;
@@ -435,6 +429,12 @@ function dshIdentity(env){
   key?.trim()&&env.ROUTELAB_DSH_WALLET_KEY_SHA256===require('node:crypto').createHash('sha256').update(key).digest('hex');
  return {loginState,walletBinding:bound?'operator_confirmed':'unbound'};
 }
+function activeAdapterModels(adapter){
+ let retired=new Set();
+ try{retired=new Set(MF.loadModelRegistry()?.retired||[])}catch{}
+ return [...adapter.models].filter(m=>!retired.has(m));
+}
+const probeAuthError=results=>results.find(r=>r.auth||r.error==='login');
 async function readDsh(file,runCli=run,env=process.env){
  const adapter=A.get('dsh');
  const info={state:'missing',models:[],quotaMode:'ledger',capabilities:{},source:'dsh CLI',
@@ -454,12 +454,9 @@ async function readDsh(file,runCli=run,env=process.env){
   model:true,
   structured:/headless/i.test(hText)&&/--json\b/.test(hText)&&/--patch\b/.test(hText)
  };
- const probeError=[ver,rootHelp,headlessHelp].find(r=>r.auth||r.error==='login');
- if(probeError)return {...info,cliReady:caps.structured,loginState:'login_required',state:'login'};
+ if(probeAuthError([ver,rootHelp,headlessHelp]))return {...info,cliReady:caps.structured,loginState:'login_required',state:'login'};
  if(!caps.structured||!headlessHelp.ok)return {...info,state:headlessHelp.error||rootHelp.error||'unsupported'};
- let retired=new Set();
- try{retired=new Set(MF.loadModelRegistry()?.retired||[])}catch{}
- info.models=[...adapter.models].filter(m=>!retired.has(m));
+ info.models=activeAdapterModels(adapter);
  info.protocolCheck={headless:Boolean(caps.headless),disableToolsVerified:Boolean(caps.patch),officialUsageReceipt:Boolean(caps.json)};
  const identity=dshIdentity(env);
  return {...info,...identity,cliReady:true,state:identity.loginState==='operator_confirmed'?'ok':'login'};
@@ -489,12 +486,9 @@ async function readMcode(file,runCli=run,env=process.env){
   model:/--model\b/.test(hText)
  };
  caps.structured=Boolean(caps.headless&&caps.lightweight&&caps.noPtc&&caps.schema&&caps.model);
- const probeError=[ver,execHelp].find(r=>r.auth||r.error==='login');
- if(probeError)return {...info,cliReady:caps.structured,loginState:'login_required',state:'login'};
+ if(probeAuthError([ver,execHelp]))return {...info,cliReady:caps.structured,loginState:'login_required',state:'login'};
  if(!caps.structured||!execHelp.ok)return {...info,state:execHelp.error||'unsupported'};
- let retired=new Set();
- try{retired=new Set(MF.loadModelRegistry()?.retired||[])}catch{}
- info.models=[...adapter.models].filter(m=>!retired.has(m));
+ info.models=activeAdapterModels(adapter);
  info.protocolCheck={
   headless:Boolean(caps.headless),
   disableToolsVerified:Boolean(caps.lightweight&&caps.noPtc),
