@@ -19,6 +19,10 @@ const validId=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{
 const ROLE_GROUPS=Object.freeze(['coding_exec','arch_review','docs_light']);
 const QUALITY_SIGNAL_SOURCES=Object.freeze(['p2_review','p3_acceptance','explicit_quality']);
 const QUALITY_SIGNAL_SET=new Set(QUALITY_SIGNAL_SOURCES);
+const FAULT_KINDS=Object.freeze(['model_quality','adapter_fault']);
+const FAULT_KIND_SET=new Set(FAULT_KINDS);
+const CANARY_GRADUATION_CALLS=3;
+const CANARY_TRIP_FAULTS=2;
 const DRIFT_WINDOW_SIZE=8;
 const DRIFT_RESIDUAL_THRESHOLD=-0.18;
 const DRIFT_COOLDOWN_MS=24*60*60*1000;
@@ -50,6 +54,7 @@ function buildAbilityResiduals(qualityEvents){
  const buckets=new Map();
  for(const ev of qualityEvents){
   if(!QUALITY_SIGNAL_SET.has(ev.signalSource))continue;
+  if(ev.faultKind==='adapter_fault')continue;
   if(A.isForbiddenKey(ev.familyId)||!ROLE_GROUPS.includes(ev.roleGroup))continue;
   const key=ev.familyId+'|'+ev.roleGroup;
   let list=buckets.get(key);
@@ -89,6 +94,7 @@ function buildDriftBreaker(qualityEvents,now){
  const buckets=new Map();
  for(const ev of qualityEvents){
   if(!QUALITY_SIGNAL_SET.has(ev.signalSource))continue;
+  if(ev.faultKind==='adapter_fault')continue;
   if(A.isForbiddenKey(ev.familyId))continue;
   let list=buckets.get(ev.familyId);
   if(!list)buckets.set(ev.familyId,list=[]);
@@ -116,6 +122,38 @@ function buildDriftBreaker(qualityEvents,now){
   });
  }
  return {degradedFamilies,driftBreaker:Object.fromEntries(breakerMap)};
+}
+function buildCanaryStats(records,qualityEvents){
+ const counts=new Map();
+ const faults=new Map();
+ const ensureKey=(m,k,init)=>{let v=m.get(k);if(v===undefined){v=init;m.set(k,v);}return v};
+ for(const r of records.values()){
+  if(r.state!=='confirmed'||!LEARNABLE_SOURCES.has(r.usageSource))continue;
+  const fid=normalizeFamilyId(r.familyId??r.model);
+  if(!fid||A.isForbiddenKey(fid))continue;
+  ensureKey(counts,fid,0);
+  counts.set(fid,counts.get(fid)+1);
+ }
+ const sorted=[...qualityEvents].sort((a,b)=>a.at-b.at);
+ for(const ev of sorted){
+  if(A.isForbiddenKey(ev.familyId))continue;
+  const fid=ev.familyId;
+  if(ev.passed){
+   faults.set(fid,0);
+   if(ev.faultKind!=='adapter_fault')counts.set(fid,ensureKey(counts,fid,0)+1);
+  }else{
+   faults.set(fid,ensureKey(faults,fid,0)+1);
+  }
+ }
+ const allFids=new Set([...counts.keys(),...faults.keys()]);
+ const out=new Map();
+ for(const fid of allFids){
+  const confirmedCalls=counts.get(fid)||0;
+  const consecutiveFaults=faults.get(fid)||0;
+  const canaryTripped=consecutiveFaults>=CANARY_TRIP_FAULTS&&confirmedCalls<CANARY_GRADUATION_CALLS;
+  out.set(fid,{confirmedCalls,consecutiveFaults,canaryTripped,graduated:confirmedCalls>=CANARY_GRADUATION_CALLS});
+ }
+ return Object.fromEntries(out);
 }
 function buildQuotaBurnMedians(quotaSamples){
  const buckets=new Map();
@@ -422,7 +460,7 @@ function apply(s,e){
  if(type==='reserve'){
   // v1: base fields; v2: +estimate; v3: +optional level, override, windowUntil; v4: +poolLimits; v5: +totalLimits; v6: +identity/budgetGroup; v7: +5D metadata.
   const fields=['pool','tokens','apiCents','pid','limits'];
-  const opt=['estimate','level','override','windowUntil','poolLimits','totalLimits','workflowId','workflowLimits','adapterId','budgetGroupId','budgetGroupLimits','model','role','difficulty','reasoningEffort'];
+  const opt=['estimate','level','override','windowUntil','poolLimits','totalLimits','workflowId','workflowLimits','adapterId','budgetGroupId','budgetGroupLimits','model','familyId','role','difficulty','reasoningEffort'];
   if(r||!allowedKeys(d,fields,opt)||!validPool(d.pool)||
    !integer(d.tokens)||!d.tokens||!integer(d.apiCents)||d.pool!=='ds'&&d.apiCents||
    !integer(d.pid,4294967295)||!d.pid||!validCaps(d.limits))corrupt();
@@ -433,6 +471,7 @@ function apply(s,e){
   if(d.adapterId!==undefined&&!A.validSlug(d.adapterId))corrupt();
   if(d.budgetGroupId!==undefined&&!A.validGroupId(d.budgetGroupId))corrupt();
   if(d.model!==undefined&&!SAFE_META_VAL(d.model))corrupt();
+  if(d.familyId!==undefined&&!SAFE_META_VAL(d.familyId))corrupt();
   if(d.role!==undefined&&!ROLE_5D.includes(d.role))corrupt();
   if(d.difficulty!==undefined&&!DIFF_5D.includes(d.difficulty))corrupt();
   if(d.reasoningEffort!==undefined&&!EFFORT_5D.includes(d.reasoningEffort))corrupt();
@@ -480,12 +519,14 @@ function apply(s,e){
   recordHold(s,id,d);
   s.records.set(id,{id,...d,estimate:d.estimate??d.tokens,state:'reserved',at});
  }else if(type==='quality_feedback'){
-  if(!allowedKeys(d,['familyId','roleGroup','passed','priorPassProb','signalSource'],['pool','model','difficulty','effort','blockerCount'])||
+  if(!allowedKeys(d,['familyId','roleGroup','passed','priorPassProb','signalSource'],['pool','model','difficulty','effort','blockerCount','faultKind'])||
     !SAFE_META_VAL(d.familyId)||!ROLE_GROUPS.includes(d.roleGroup)||typeof d.passed!=='boolean'||
     typeof d.priorPassProb!=='number'||!Number.isFinite(d.priorPassProb)||d.priorPassProb<0.01||d.priorPassProb>0.99||
     !QUALITY_SIGNAL_SET.has(d.signalSource))corrupt();
+  if(d.faultKind!==undefined&&!FAULT_KIND_SET.has(d.faultKind))corrupt();
   if(d.pool!==undefined&&!validPool(d.pool))corrupt();
   if(d.model!==undefined&&!SAFE_META_VAL(d.model))corrupt();
+  if(d.familyId!==undefined&&!SAFE_META_VAL(d.familyId))corrupt();
   if(d.difficulty!==undefined&&!LEVELS.includes(d.difficulty)&&!DIFF_5D.includes(d.difficulty))corrupt();
   if(d.effort!==undefined&&!ALL_EFFORTS_V2.includes(d.effort))corrupt();
   if(d.blockerCount!==undefined&&!integer(d.blockerCount))corrupt();
@@ -555,6 +596,7 @@ function summary(s,limits,now,{resets={},poolIsolated,totals,env,poolGroupMap=ne
  const memory5d=buildMemory5D(s.records);
  const {abilityResiduals,abilityResidualDetails}=buildAbilityResiduals(s.qualityEvents);
  const {degradedFamilies,driftBreaker}=buildDriftBreaker(s.qualityEvents,now);
+ const canaryStats=buildCanaryStats(s.records,s.qualityEvents);
  const quotaBurnMedians=buildQuotaBurnMedians(s.quotaSamples);
  // Per-pool independent windows aligned to official 5h resets when provided.
  const poolStateMap=new Map();
@@ -695,7 +737,7 @@ function summary(s,limits,now,{resets={},poolIsolated,totals,env,poolGroupMap=ne
   remaining:Object.fromEntries(totalUnits.map(k=>[k,totalLimits[k]==null?null:remaining[k]]))};
  return {revision:s.seq,limits:cap,spent,held,remaining,byPool,heldByPool,pools,poolIsolated,global,
   budgetGroups,poolGroups,blockedGroups:[...blockedGroups],memory,memory5d,
-  abilityResiduals,abilityResidualDetails,degradedFamilies,driftBreaker,quotaBurnMedians,
+  abilityResiduals,abilityResidualDetails,degradedFamilies,driftBreaker,canaryStats,quotaBurnMedians,
   floors,until,
   pending,blocked:[...blocked],inFlight:[...inFlight],overrun:units.filter(k=>(k==='apiCents'||totalLimits[k]!=null)&&held[k]+spent[k]>cap[k])};
 }
@@ -802,7 +844,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   if(opts?.workflowId!==undefined||opts?.workflowLimits!==undefined)v.workflow=workflowView(s,opts);
   return v;
  }
- function reserve({id,pool,tokens,estimate=tokens,apiCents=0,revision,level,override,windowUntil,resets,dependencyTokens,workflowId,workflowLimits,model,role,difficulty,reasoningEffort}){
+ function reserve({id,pool,tokens,estimate=tokens,apiCents=0,revision,level,override,windowUntil,resets,dependencyTokens,workflowId,workflowLimits,model,familyId,role,difficulty,reasoningEffort}){
   const safeResets=new Map();
   if(resets&&typeof resets==='object'&&!Array.isArray(resets)){
    for(const [k,val] of entriesOf(resets)){
@@ -861,6 +903,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    if(override&&OVERRIDES.includes(override))data.override=override;
    if(ps.resetSource==='official')data.windowUntil=Date.parse(ps.until);
    if(model!==undefined&&SAFE_META_VAL(model))data.model=model;
+   if(familyId!==undefined&&SAFE_META_VAL(familyId))data.familyId=familyId;
    if(role!==undefined&&ROLE_5D.includes(role))data.role=role;
    if(difficulty!==undefined&&DIFF_5D.includes(difficulty))data.difficulty=difficulty;
    if(reasoningEffort!==undefined&&EFFORT_5D.includes(reasoningEffort))data.reasoningEffort=reasoningEffort;
@@ -997,11 +1040,13 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   }
   return changed;
  }
- function recordQualityFeedback({id,familyId,model,pool,role,roleGroup,difficulty,effort,passed,priorPassProb,signalSource,blockerCount=0}={}){
+ function recordQualityFeedback({id,familyId,model,pool,role,roleGroup,difficulty,effort,passed,priorPassProb,signalSource,blockerCount=0,faultKind}={}){
   if(typeof id!=='string'||A.isForbiddenKey(id)||!validId.test(id))
    throw codedError('无效质量反馈编号。',A.isForbiddenKey(id)?'FORBIDDEN_KEY':'INVALID_CALL_ID');
   if(!QUALITY_SIGNAL_SET.has(signalSource))
    throw codedError('仅接收明确的 P2/P3 或显式质量信号。','INVALID_QUALITY_SIGNAL');
+  if(faultKind!==undefined&&!FAULT_KIND_SET.has(faultKind))
+   throw codedError('无效故障分类。','INVALID_FAULT_KIND');
   if(typeof passed!=='boolean')throw codedError('passed 必须为布尔值。','INVALID_QUALITY_OUTCOME');
   if(typeof priorPassProb!=='number'||!Number.isFinite(priorPassProb)||priorPassProb<0.01||priorPassProb>0.99)
    throw codedError('无效先验通过率。','INVALID_QUALITY_OUTCOME');
@@ -1023,6 +1068,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    ...(model!==undefined?{model}:{}),
    ...(difficulty!==undefined?{difficulty}:{}),
    ...(effort!==undefined?{effort}:{}),
+   ...(faultKind!==undefined?{faultKind}:{}),
    ...(blockerCount>0?{blockerCount}:{})
   };
   return change(()=>({
@@ -1058,4 +1104,4 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
  return {reserve,reserveCall,reserveWave,closeInterrupted,submit,settle,settleCall,recordQualityFeedback,recordQuotaSample,view,recover,poolIsolated:isolated};
 }
 module.exports={openLedger,checkWorkflow,consume,home,ensure,PERIOD,estimateBand,taskBand,outputPrior,poolCap,validateGroupLimits,USAGE_SOURCES,LEARNABLE_SOURCES,
- ROLE_GROUPS,QUALITY_SIGNAL_SOURCES,DRIFT_WINDOW_SIZE,DRIFT_RESIDUAL_THRESHOLD,DRIFT_COOLDOWN_MS,trimmedMedian7,roleToGroup,normalizeFamilyId};
+ ROLE_GROUPS,QUALITY_SIGNAL_SOURCES,FAULT_KINDS,CANARY_GRADUATION_CALLS,CANARY_TRIP_FAULTS,DRIFT_WINDOW_SIZE,DRIFT_RESIDUAL_THRESHOLD,DRIFT_COOLDOWN_MS,trimmedMedian7,roleToGroup,normalizeFamilyId};

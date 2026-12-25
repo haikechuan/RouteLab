@@ -3,6 +3,7 @@
 // Each adapter defines how RouteLab probes, invokes, sandboxes and decodes one CLI agent.
 // Legacy metered HTTP API (`ds`) remains available for backward compatibility with v0.6/v0.7 profiles.
 const path=require('node:path');
+const {createHash}=require('node:crypto');
 const {defaultRoles,roleScores}=require('./router.js');
 const schema={type:'object',properties:{content:{type:'string'}},required:['content'],additionalProperties:false};
 const count=n=>Number.isSafeInteger(n)&&n>=0&&n<1e10?n:null;
@@ -189,8 +190,12 @@ function register(spec){
  const entry=Object.freeze({
   // Fresh one-shot input is required for blind branches. Same-author review
   // also requires explicit isolation of session/config state.
-  freshContext:false,isolatedReview:false,models:[],efforts:null,legacy:false,
+  freshContext:false,isolatedReview:false,models:[],efforts:null,legacy:false,contractSpec:null,
   ...spec,poolId,adapterId,budgetGroupId,paramCapabilities,startupTokens,
+  contractSpec:spec.contractSpec?Object.freeze({...spec.contractSpec,
+   ...(Array.isArray(spec.contractSpec.requiredFlags)?{requiredFlags:Object.freeze([...spec.contractSpec.requiredFlags])}:{}),
+   ...(Array.isArray(spec.contractSpec.forbiddenDefaultPrefixes)?{forbiddenDefaultPrefixes:Object.freeze([...spec.contractSpec.forbiddenDefaultPrefixes])}:{})
+  }):null,
   abilities:Object.freeze(roleScores(spec.id,spec.abilities)),
   models:Object.freeze([...(spec.models||[])])
  });
@@ -202,6 +207,11 @@ register({
  id:'codex',name:'Codex',freshContext:true,isolatedReview:true,startupTokens:13200,cli:'codex',kind:'subscription',quotaMode:'live',abilities:roleScores('codex'),
  efforts:['low','medium','high','xhigh'],
  paramCapabilities:{reasoningEffort:'native_param',maxOutputTokens:'prompt_guard'},
+ contractSpec:{
+  modelPrefixPattern:'^[a-z0-9][a-z0-9_.-]{0,90}$',
+  requiredFlags:['exec','--ephemeral','--sandbox','--json','--model','--output-schema'],
+  outputFormat:'ndjson'
+ },
  invocation(model,message,effort='low'){
   if(effort!==null){
    const okBasic=['low','medium','high'].includes(effort);
@@ -236,6 +246,11 @@ register({
  id:'agy',name:'Antigravity',freshContext:true,cli:'agy',kind:'subscription',quotaMode:'live',abilities:roleScores('agy'),
  efforts:['low','medium','high'],
  paramCapabilities:{reasoningEffort:'native_param',maxOutputTokens:'prompt_guard'},
+ contractSpec:{
+  modelPrefixPattern:'^(?:gemini|claude|gpt)[- .][a-z0-9_.-]{1,80}$',
+  requiredFlags:['--input-format','--output-format','--sandbox','--model','--json-schema'],
+  outputFormat:'stream-json'
+ },
  invocation(model,message,effort=null){
   if(/orchestrator/i.test(String(model||'')))throw Error('invalid non-atomic model');
   if(effort!==null&&!['low','medium','high'].includes(effort)&&!(effort==='xhigh'&&/-xhigh$/i.test(model)))throw Error('invalid effort');
@@ -295,6 +310,11 @@ register({
  abilities:roleScores('agyPartner',[94,93,94,94,93,93,91]),
  efforts:['low','medium','high'],
  paramCapabilities:{reasoningEffort:'native_param',maxOutputTokens:'prompt_guard'},
+ contractSpec:{
+  modelPrefixPattern:'^(?:gemini|claude|gpt)[- .][a-z0-9_.-]{1,80}$',
+  requiredFlags:['--input-format','--output-format','--sandbox','--model','--json-schema'],
+  outputFormat:'stream-json'
+ },
  invocation(model,message,effort=null){
   return registry.get('agy').invocation(model,message,effort);
  },
@@ -311,6 +331,11 @@ register({
  models:['deepseek-flash','deepseek-v4-pro'],
  efforts:['off','low','high'],
  paramCapabilities:{reasoningEffort:'native_param',maxOutputTokens:'prompt_guard'},
+ contractSpec:{
+  modelPrefixPattern:'^deepseek-[a-z0-9_.-]{1,60}$',
+  requiredFlags:['--profile','headless','--patch','--json'],
+  outputFormat:'ndjson'
+ },
  invocation(model,message,effort=null,cwd){
   if(effort!==null&&!['off','low','high','max'].includes(effort))throw Error('invalid effort');
   return {
@@ -349,6 +374,13 @@ register({
  models:['MiniMax-M3.1-Flash','MiniMax-M4'],
  efforts:['low','medium','high','xhigh'],
  paramCapabilities:{reasoningEffort:'native_param',maxOutputTokens:'prompt_guard'},
+ contractSpec:{
+  modelPrefixPattern:'^[a-z0-9_.:-]+/[a-z0-9_.:-]+$',
+  defaultProvider:'minimax',
+  forbiddenDefaultPrefixes:['minimax_api/'],
+  requiredFlags:['exec','--input','--mode','lightweight','--no-ptc','--max-steps','--output-format','--output-schema','--model'],
+  outputFormat:'stream-json'
+ },
  invocation(model,message,effort=null,cwd){
   const rawModel=String(model||'').trim();
   if(!rawModel||rawModel.includes('#')||rawModel.includes('..')||!/^[a-z0-9][a-z0-9_.:/-]{0,120}$/i.test(rawModel))
@@ -413,6 +445,11 @@ register({
  id:'qoder',name:'Qoder CLI',cli:'qoder',kind:'subscription',quotaMode:'ledger',abilities:roleScores('qoder'),
  models:['qoder-default'],
  paramCapabilities:{reasoningEffort:'prompt_guard',maxOutputTokens:'prompt_guard'},
+ contractSpec:{
+  modelPrefixPattern:'^[a-z0-9][a-z0-9_.-]{0,90}$',
+  requiredFlags:['-p','--output-format'],
+  outputFormat:'stream-json'
+ },
  invocation(model,message){
   if(model&&!/^[a-z0-9][a-z0-9_.-]{0,90}$/i.test(model))throw Error('invalid model');
   return {
@@ -437,6 +474,11 @@ register({
  id:'opencode',name:'OpenCode',cli:'opencode',kind:'subscription',quotaMode:'ledger',abilities:roleScores('opencode'),
  models:['opencode-default'],
  paramCapabilities:{reasoningEffort:'prompt_guard',maxOutputTokens:'prompt_guard'},
+ contractSpec:{
+  modelPrefixPattern:'^[a-z0-9][a-z0-9_./:-]{0,90}$',
+  requiredFlags:['run','--format'],
+  outputFormat:'json'
+ },
  invocation(model,message){
   if(model&&!/^[a-z0-9][a-z0-9_.\/:-]{0,90}$/i.test(model))throw Error('invalid model');
   return {
@@ -512,9 +554,80 @@ const ledgerIds=()=>all().filter(a=>a.quotaMode==='ledger').map(a=>a.id);
 const liveIds=()=>all().filter(a=>a.quotaMode==='live').map(a=>a.id);
 const names=()=>Object.fromEntries(all().map(a=>[a.id,a.name]));
 
+function computeAdapterFingerprint(id){
+ if(typeof id!=='string'||isForbiddenKey(id)||!validPoolId(id))return null;
+ const entry=registry.get(id);
+ if(!entry||!entry.cli)return null;
+ const base=registry.get(entry.adapterId||entry.id)||entry;
+ if(!base||!base.cli)return null;
+ const payload=JSON.stringify({
+  id:base.id,
+  cli:base.cli,
+  efforts:base.efforts||null,
+  paramCapabilities:base.paramCapabilities||null,
+  contractSpec:base.contractSpec||null,
+  invocation:typeof base.invocation==='function'?base.invocation.toString():null,
+  decode:typeof base.decode==='function'?base.decode.toString():null
+ });
+ return createHash('sha256').update(payload).digest('hex');
+}
+function allAdapterFingerprints(){
+ const out=new Map();
+ for(const entry of registry.values()){
+  if(!entry.cli)continue;
+  const fp=computeAdapterFingerprint(entry.id);
+  if(fp)out.set(entry.id,fp);
+ }
+ return Object.fromEntries(out);
+}
+function validateAdapterContract(poolId,modelId,effort=null){
+ const errors=[];
+ if(typeof poolId!=='string'||isForbiddenKey(poolId)||!validPoolId(poolId)){
+  return {ok:false,poolId,adapterId:null,modelId,qualifiedModel:null,adapterFingerprint:null,errors:['无效逻辑池编号']};
+ }
+ const entry=registry.get(poolId);
+ if(!entry||!entry.cli||typeof entry.invocation!=='function'){
+  return {ok:false,poolId,adapterId:null,modelId,qualifiedModel:null,adapterFingerprint:null,errors:['适配器不存在或不支持 CLI 调用']};
+ }
+ const adapterId=entry.adapterId||entry.id;
+ const base=registry.get(adapterId)||entry;
+ const spec=entry.contractSpec||base.contractSpec||null;
+ const fp=computeAdapterFingerprint(poolId);
+ if(typeof modelId!=='string'||!modelId.trim()||isForbiddenKey(modelId)){
+  return {ok:false,poolId,adapterId,modelId,qualifiedModel:null,adapterFingerprint:fp,errors:['无效模型编号']};
+ }
+ let req=null;
+ try{
+  req=entry.invocation(modelId,'ROUTELAB_CONTRACT_PROBE',effort,'/tmp/routelab-probe');
+ }catch(err){
+  return {ok:false,poolId,adapterId,modelId,qualifiedModel:null,adapterFingerprint:fp,errors:['invocation dry-run 失败: '+err.message]};
+ }
+ const args=Array.isArray(req?.args)?req.args:[];
+ if(spec?.requiredFlags){
+  for(const flag of spec.requiredFlags){
+   if(!args.includes(flag))errors.push('缺少必需参数: '+flag);
+  }
+ }
+ let qualifiedModel=modelId;
+ const modelIdx=args.indexOf('--model');
+ if(modelIdx>=0&&typeof args[modelIdx+1]==='string')qualifiedModel=args[modelIdx+1];
+ if(spec?.modelPrefixPattern){
+  const re=new RegExp(spec.modelPrefixPattern,'i');
+  if(!re.test(qualifiedModel))errors.push('模型标识不符合契约正则 '+spec.modelPrefixPattern+': '+qualifiedModel);
+ }
+ if(Array.isArray(spec?.forbiddenDefaultPrefixes)&&!modelId.includes('/')&&!process.env.ROUTELAB_MCODE_PROVIDER){
+  for(const bad of spec.forbiddenDefaultPrefixes){
+   if(qualifiedModel.toLowerCase().startsWith(String(bad).toLowerCase())){
+    errors.push('检测到禁止的默认模型前缀 '+bad+': '+qualifiedModel);
+   }
+  }
+ }
+ return {ok:errors.length===0,poolId,adapterId,modelId,qualifiedModel,adapterFingerprint:fp,errors};
+}
 const isEnabled=entry=>!entry?.optInEnv||process.env[entry.optInEnv]==='1';
 module.exports={
  register,all,ids,get,has,cliIds,ledgerIds,liveIds,names,identityOf,collaborationKind,paramCapabilitiesOf,isEnabled,
+ computeAdapterFingerprint,allAdapterFingerprints,validateAdapterContract,
  FORBIDDEN_KEYS,isForbiddenKey,validGroupId,validPoolId,PARAM_DELIVERY_MODES,
  normalizeUsage,tokens,dshTokens,agyTokens,mcodeTokens,sumUsages,parseContent,dshPatch,quotaCap,validSlug,schema
 };

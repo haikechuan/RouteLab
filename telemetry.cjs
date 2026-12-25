@@ -68,7 +68,21 @@ function parseAgyModelCatalog(rawOut){
  }
  return {models,modelCatalog};
 }
-function detectPendingEvaluation({codex,agy,dsh,mcode,agentRoot=process.env.ROUTELAB_AGENT_ROOT||'',scanAgentRoot=Boolean((agentRoot||process.env.ROUTELAB_AGENT_ROOT)&&!process.env.ROUTELAB_IN_PROBE)}={}){
+const PENDING_STALE_MS=7*86400000;
+const defaultPendingTracker=new Map();
+function touchPending(tracker,key,nowMs){
+ let entry=tracker.get(key);
+ if(!entry){
+  entry={firstSeenAt:new Date(nowMs).toISOString(),seenCount:1};
+  tracker.set(key,entry);
+ }else{
+  entry={firstSeenAt:entry.firstSeenAt,seenCount:entry.seenCount+1};
+  tracker.set(key,entry);
+ }
+ const ageMs=Math.max(0,nowMs-Date.parse(entry.firstSeenAt));
+ return {firstSeenAt:entry.firstSeenAt,seenCount:entry.seenCount,stale:ageMs>PENDING_STALE_MS};
+}
+function detectPendingEvaluation({codex,agy,dsh,mcode,agentRoot=process.env.ROUTELAB_AGENT_ROOT||'',scanAgentRoot=Boolean((agentRoot||process.env.ROUTELAB_AGENT_ROOT)&&!process.env.ROUTELAB_IN_PROBE),seenMap=defaultPendingTracker,nowMs=Date.now()}={}){
  let reg=null;
  try{reg=MF.loadModelRegistry()}catch{}
  const retiredSet=new Set(reg?.retired||[]);
@@ -84,7 +98,11 @@ function detectPendingEvaluation({codex,agy,dsh,mcode,agentRoot=process.env.ROUT
    if(retiredSet.has(rawId)||retiredSet.has(famId)||isNonAtomic(rawId))continue;
    if(!familyMap.has(famId)){
     const key=poolId+':'+famId;
-    if(!seenModel.has(key)){seenModel.add(key);pendingModels.push({poolId,modelId:rawId,familyId:famId})}
+    if(!seenModel.has(key)){
+     seenModel.add(key);
+     const meta=seenMap?touchPending(seenMap,'model:'+key,nowMs):{};
+     pendingModels.push({poolId,modelId:rawId,familyId:famId,...meta});
+    }
    }
   }
  }
@@ -100,7 +118,8 @@ function detectPendingEvaluation({codex,agy,dsh,mcode,agentRoot=process.env.ROUT
      const name=entry.name.toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/i,'');
      if(!name||knownTokens.has(name)||name.startsWith('.'))continue;
      if(entry.isDirectory()||/\.(exe|cmd|bat)$/i.test(entry.name)){
-      pendingClis.push({name:entry.name,source:'local_agent_dir',disposition:'pending_evaluation'});
+      const meta=seenMap?touchPending(seenMap,'cli:'+entry.name,nowMs):{};
+      pendingClis.push({name:entry.name,source:'local_agent_dir',disposition:'pending_evaluation',...meta});
      }
     }
    }

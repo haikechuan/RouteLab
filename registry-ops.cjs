@@ -91,6 +91,7 @@ function applyFactProposal({
   registryPath = defaultRegistryPath(),
   snapshotDir = defaultSnapshotDir(),
   confirmDiff = null,
+  ackAnomaly = false,
   nowMs = Date.now()
 } = {}) {
   const resolvedReg = path.resolve(registryPath);
@@ -102,12 +103,13 @@ function applyFactProposal({
   const currentRegistry = JSON.parse(currentRaw);
   MF.validateRegistry(currentRegistry);
 
-  const plan = MF.planFactProposalApply(proposal, currentRegistry);
+  const plan = MF.planFactProposalApply(proposal, currentRegistry, { ackAnomaly });
   if (!plan.ok) {
     return {
       ok: false,
       applied: false,
-      confirmationRequired: false,
+      confirmationRequired: Boolean(plan.anomalyBlocked),
+      anomalyBlocked: Boolean(plan.anomalyBlocked),
       errors: plan.errors,
       protocolOk: plan.protocolOk,
       diff: plan.diff,
@@ -219,11 +221,153 @@ function rollbackModelRegistry({
   };
 }
 
+function recordModelVerification({
+  poolId,
+  familyId,
+  adapterFingerprint,
+  probeSummary,
+  registryPath = defaultRegistryPath(),
+  snapshotDir = defaultSnapshotDir(),
+  nowMs = Date.now()
+} = {}) {
+  const resolvedReg = path.resolve(registryPath);
+  const regStat = assertNotSymlinkIfExists(resolvedReg);
+  if (!regStat || !regStat.isFile()) throw codedError('找不到模型注册表文件。', 'REGISTRY_MISSING');
+  const currentRaw = fs.readFileSync(resolvedReg, 'utf8');
+  const currentRegistry = JSON.parse(currentRaw);
+  MF.validateRegistry(currentRegistry);
+  if (!currentRegistry.families || !Object.hasOwn(currentRegistry.families, familyId)) {
+    throw codedError('注册表中未找到模型族: ' + familyId, 'FAMILY_MISSING');
+  }
+  const nextRegistry = JSON.parse(currentRaw);
+  const fam = nextRegistry.families[familyId];
+  const prevStage = fam.verification?.stage;
+  fam.verification = {
+    status: 'verified',
+    stage: prevStage === 'graduated' ? 'graduated' : 'canary',
+    adapterFingerprint,
+    verifiedAt: new Date(nowMs).toISOString().slice(0, 10),
+    probeSummary: probeSummary || null
+  };
+  MF.validateRegistry(nextRegistry);
+
+  const resolvedSnapDir = ensureSnapshotDir(snapshotDir);
+  const beforeSha256 = sha256Hex(currentRaw);
+  const nextRaw = JSON.stringify(nextRegistry, null, 2) + '\n';
+  const afterSha256 = sha256Hex(nextRaw);
+  const stamp = new Date(nowMs).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  const snapshotName = `${stamp}-${beforeSha256.slice(0, 8)}-${crypto.randomUUID().slice(0, 8)}.json`;
+  const snapshotPath = path.join(resolvedSnapDir, snapshotName);
+  const diffDigest = sha256Hex(JSON.stringify({ poolId, familyId, adapterFingerprint, afterSha256 }));
+  const snapshotPayload = JSON.stringify({
+    snapshotSchemaVersion: 1,
+    createdAt: new Date(nowMs).toISOString(),
+    beforeSha256,
+    afterSha256,
+    diffDigest,
+    diff: { verified: [{ poolId, familyId, adapterFingerprint }] },
+    registry: currentRegistry,
+    rawRegistry: currentRaw
+  }, null, 2) + '\n';
+  const fd = fs.openSync(snapshotPath, 'wx', 0o600);
+  try {
+    fs.writeFileSync(fd, snapshotPayload, 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  atomicWriteFile(resolvedReg, nextRaw);
+  return { snapshotFile: snapshotName, snapshotPath, beforeSha256, afterSha256, verification: fam.verification };
+}
+
+async function verifyModelLive({
+  poolId,
+  modelId,
+  effort = null,
+  registryPath = defaultRegistryPath(),
+  snapshotDir = defaultSnapshotDir(),
+  runner = null,
+  timeoutSeconds = 35,
+  maxOutputTokens = 128,
+  dryRun = false,
+  nowMs = Date.now()
+} = {}) {
+  const A = require('./adapters.cjs');
+  const contract = A.validateAdapterContract(poolId, modelId, effort);
+  if (!contract.ok) {
+    return { ok: false, verified: false, stage: 'contract_spec', poolId, modelId, errors: contract.errors, contract };
+  }
+  const familyId = (poolId === 'agy' || poolId === 'agyPartner') ? MF.parseAgyModelId(modelId).familyId : modelId;
+  const reg = MF.loadModelRegistry(registryPath);
+  if (!reg || !Object.hasOwn(reg.families || {}, familyId)) {
+    return { ok: false, verified: false, stage: 'registry', poolId, modelId, familyId, errors: ['注册表中未找到模型族: ' + familyId] };
+  }
+  if (dryRun) {
+    return { ok: true, verified: false, dryRun: true, stage: 'contract_spec', poolId, modelId, familyId, contract };
+  }
+  const W = require('./workers.cjs');
+  const probeExec = runner || (args => W.probeOnce(args));
+  const res = await probeExec({ id: poolId, model: modelId, effort, timeoutSeconds });
+  if (res?.error) {
+    return {
+      ok: false,
+      verified: false,
+      stage: 'live_probe',
+      poolId,
+      modelId,
+      familyId,
+      error: res.error,
+      usage: res.usage ?? null,
+      diagnostic: res.diagnostic ?? null
+    };
+  }
+  const usage = W.normalizeUsage(res?.usage ?? {});
+  if (!usage || usage.total <= 0) {
+    return { ok: false, verified: false, stage: 'live_probe', poolId, modelId, familyId, error: 'missing_usage', usage: res?.usage ?? null };
+  }
+  if (usage.output !== null && usage.output > maxOutputTokens) {
+    return { ok: false, verified: false, stage: 'live_probe', poolId, modelId, familyId, error: 'probe_output_budget_exceeded', usage, maxOutputTokens };
+  }
+  const content = typeof res?.content === 'string' ? res.content.trim() : '';
+  if (!content.includes('ROUTELAB_PROBE_OK')) {
+    return { ok: false, verified: false, stage: 'live_probe', poolId, modelId, familyId, error: 'probe_echo_mismatch', usage };
+  }
+  const probeSummary = {
+    mode: 'verify_model_1shot',
+    outputTokens: usage.output,
+    totalTokens: usage.total,
+    durationMs: Number.isSafeInteger(res?.durationMs) ? res.durationMs : null,
+    usageSource: res?.stream?.usageSource || 'official_receipt'
+  };
+  const saved = recordModelVerification({
+    poolId,
+    familyId,
+    adapterFingerprint: contract.adapterFingerprint,
+    probeSummary,
+    registryPath,
+    snapshotDir,
+    nowMs
+  });
+  return {
+    ok: true,
+    verified: true,
+    poolId,
+    modelId,
+    familyId,
+    qualifiedModel: contract.qualifiedModel,
+    adapterFingerprint: contract.adapterFingerprint,
+    probeSummary,
+    snapshotFile: saved.snapshotFile
+  };
+}
+
 module.exports = {
   SNAPSHOT_FILE_RE,
   defaultRegistryPath,
   defaultSnapshotDir,
   listRegistrySnapshots,
   applyFactProposal,
+  recordModelVerification,
+  verifyModelLive,
   rollbackModelRegistry
 };

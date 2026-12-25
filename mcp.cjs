@@ -122,12 +122,14 @@ function session(opts={}){
   if(name==='routelab_status'){
    if(!fields(args??{},['refresh'])||(args?.refresh!==undefined&&typeof args.refresh!=='boolean'))throw Error('只能设置 refresh 布尔值。');
    const {s}=B.resources(current);
-   let factInfo={registryVerifiedAt:null,staleAfterDays:14,registryStale:false,requests:[]};
+   let factInfo={registryVerifiedAt:null,staleAfterDays:14,registryStale:false,hasActionablePending:false,stalePending:{models:[],clis:[]},requests:[]};
    try{factInfo=MF.buildFactRequests({telemetry})}catch{}
    return typed({
     ...telemetry,
     notes:s.resourceNotes,
     shared:opts.runner?opts.runner.budget(telemetry):E.budgetOf(telemetry),
+    hasActionablePending:Boolean(factInfo.hasActionablePending),
+    stalePending:factInfo.stalePending||{models:[],clis:[]},
     registry:{verifiedAt:factInfo.registryVerifiedAt,staleAfterDays:factInfo.staleAfterDays,stale:factInfo.registryStale},
     factRequests:factInfo.requests
    });

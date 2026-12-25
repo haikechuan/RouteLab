@@ -965,6 +965,11 @@
     const lambda=windowPhis.length?Math.max(...windowPhis):1.0;
     return {blocked:false,lambda,anchor,effectiveMultiplier:anchor*lambda,peakMultiplier:1.0,windowPhis};
   }
+  function v2BenchScore(val){
+    if(typeof val==='number'&&Number.isFinite(val))return val;
+    if(val&&typeof val==='object'&&!Array.isArray(val)&&typeof val.score==='number'&&Number.isFinite(val.score))return val.score;
+    return null;
+  }
   function priorPassRate(family,difficulty,effort,task={},taskRisk=null,residual=0){
     const d=v2NormalizeLevel(difficulty);
     const slotTable=Object.hasOwn(v2SlotPrior,family?.slot)?v2SlotPrior[family.slot]:v2SlotPrior.balanced;
@@ -972,17 +977,20 @@
     const role=taskRisk?.role||v2RoleKey(task.role);
     const b=family?.rawBenchmarks||{};
     let benchDelta=0;
-    if(typeof b.terminalBench==='number'&&['coding','testing','backend'].includes(role)){
-      if(b.terminalBench>=70)benchDelta+=0.22;
-      else if(b.terminalBench>=65)benchDelta+=0.10;
-      else if(b.terminalBench<55)benchDelta-=0.12;
+    const tb=v2BenchScore(b.terminalBench);
+    if(tb!==null&&['coding','testing','backend'].includes(role)){
+      if(tb>=70)benchDelta+=0.22;
+      else if(tb>=65)benchDelta+=0.10;
+      else if(tb<55)benchDelta-=0.12;
     }
-    if(typeof b.cweBench==='number'&&(role==='review'||taskRisk?.reasons?.includes('security_or_migration'))){
-      if(b.cweBench>=70)benchDelta+=0.18;
+    const cb=v2BenchScore(b.cweBench);
+    if(cb!==null&&(role==='review'||taskRisk?.reasons?.includes('security_or_migration'))){
+      if(cb>=70)benchDelta+=0.18;
     }
-    if(typeof b.valsCodeMigration==='number'&&(role==='architecture'||d==='hard')){
-      if(b.valsCodeMigration>=80)benchDelta+=0.20;
-      else if(b.valsCodeMigration>=75)benchDelta+=0.08;
+    const vm=v2BenchScore(b.valsCodeMigration);
+    if(vm!==null&&(role==='architecture'||d==='hard')){
+      if(vm>=80)benchDelta+=0.20;
+      else if(vm>=75)benchDelta+=0.08;
     }
     z+=v2Clamp(benchDelta,-0.25,0.25);
     const effMap=v2EffortLogOdds[d]||v2EffortLogOdds.normal;
@@ -1038,8 +1046,29 @@
     const resKey=family.familyId+'|'+taskRisk.roleGroup;
     const residual=Object.hasOwn(resMap,resKey)&&Number.isFinite(resMap[resKey])?resMap[resKey]:0;
     const isDegraded=Boolean(family.degraded);
+    const isCanary=family.stage==='canary';
+    if(isCanary&&(d==='hard'||taskRisk.allowCascade===false||task.highRisk===true)){
+      return {blocked:true,reason:'canary_low_risk_only',poolId:poolSnap.poolId,familyId:family.familyId,modelId,effort};
+    }
     const rawPassProb=priorPassRate(family,d,effort,task,taskRisk,residual);
-    const passProb=isDegraded?Math.round(v2Clamp(rawPassProb-0.15,0.05,0.99)*10000)/10000:rawPassProb;
+    let passProb=isDegraded?Math.round(v2Clamp(rawPassProb-0.15,0.05,0.99)*10000)/10000:rawPassProb;
+    if(isCanary){
+      const peerProbs=[];
+      for(const pObj of Object.values(snapshot?.pools||{})){
+        for(const pf of pObj?.activeFamilies||[]){
+          if(pf.familyId===family.familyId||pf.slot!==family.slot||pf.stage==='canary'||pf.degraded)continue;
+          peerProbs.push(priorPassRate(pf,d,effort,task,taskRisk,0));
+        }
+      }
+      let capPass=0.85;
+      if(peerProbs.length){
+        peerProbs.sort((a,b)=>a-b);
+        const mid=Math.floor(peerProbs.length/2);
+        const med=peerProbs.length%2===1?peerProbs[mid]:(peerProbs[mid-1]+peerProbs[mid])/2;
+        capPass=Math.min(med,0.85);
+      }
+      passProb=Math.round(Math.min(passProb,capPass)*10000)/10000;
+    }
     const minPassAdj=v2Clamp(taskRisk.minPassProb+(mode==='quality'?0.02:mode==='value'?-0.03:0),0.5,0.98);
     const cacheRatio=Number.isFinite(policy.cacheRatio)?policy.cacheRatio:(poolSnap.quotaMode==='ledger'?0.65:0.50);
     const tok=v2EstimateRawTokens(family,effort,task,taskRisk);
@@ -1057,6 +1086,7 @@
       blocked:false,
       meetsMinPass,
       degraded:isDegraded,
+      stage:isCanary?'canary':'active_eligible',
       activatedFromStandby:Boolean(family.activatedFromStandby),
       poolId:poolSnap.poolId,
       adapterId:family.adapterId||poolSnap.adapterId,
@@ -1159,6 +1189,7 @@
     const shadowTrace=[];
     const unassignable=[];
     const usedPools=new Set();
+    const usedCanaryFamilies=new Set();
     for(const idx of order){
       const task=list[idx]||{};
       const risk=risks[idx];
@@ -1169,6 +1200,7 @@
         if(task.preferredPool&&poolId!==task.preferredPool)continue;
         if(policy.distinctPoolsInWave&&usedPools.has(poolId))continue;
         for(const fam of poolSnap.activeFamilies||[]){
+          if(fam.stage==='canary'&&usedCanaryFamilies.has(fam.familyId))continue;
           for(const eff of fam.efforts||[fam.defaultEffort||'medium']){
             if(task.previousRoute&&task.previousRoute.model===(fam.slugByEffort?.[eff]||fam.defaultSlug)&&task.previousRoute.effort===eff)continue;
             const modelId=fam.slugByEffort?.[eff]||fam.defaultSlug||fam.familyId;
@@ -1204,6 +1236,7 @@
       const win=ranked[0];
       assignments[idx]={taskIndex:idx,...win.s,risk,usedFallbackFloor:meeting.length===0};
       usedPools.add(win.s.poolId);
+      if(win.s.stage==='canary')usedCanaryFamilies.add(win.s.familyId);
       v2DebitShadow(shadowSnap,win.s,win.c.family);
       shadowTrace.push({
         taskIndex:idx,

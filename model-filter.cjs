@@ -13,11 +13,19 @@ const DISPOSITIONS = Object.freeze([
   'active',
   'standby_dominated',
   'excluded_protocol',
+  'excluded_unverified_adapter',
   'excluded_retired',
   'excluded_non_atomic',
   'excluded_below_bar',
   'pending_evaluation'
 ]);
+const HARD_CAPABILITY_SPECIALTIES = Object.freeze(['vision', 'long_ctx', 'json_strict', 'multimodal_av', 'local_only']);
+const HARD_CAPABILITY_SET = new Set(HARD_CAPABILITY_SPECIALTIES);
+const CANONICAL_BENCHMARKS = Object.freeze(['terminalBench', 'valsCodeMigration', 'cweBench', 'aaIntelligence']);
+const CANONICAL_BENCHMARK_SET = new Set(CANONICAL_BENCHMARKS);
+const PENDING_STALE_DAYS = 7;
+const PROTOCOL_IMPACT_FIELDS = Object.freeze(['pool', 'adapterId', 'efforts', 'slugEncodedEffort']);
+const HEX64_RE = /^[a-f0-9]{64}$/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SHELL_INJECT_RE = /(?:[;&|`$<>]|\b(?:rm|del|powershell|pwsh|cmd\.exe|bash|sh|curl|wget|node\s+-e|eval)\b)/i;
 const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,90}$/;
@@ -105,6 +113,47 @@ function validateFamily(familyId, entry) {
       throw new Error('无效 peakSchedule: ' + familyId);
     }
   }
+  if (entry.rawBenchmarks !== undefined) {
+    if (!entry.rawBenchmarks || typeof entry.rawBenchmarks !== 'object' || Array.isArray(entry.rawBenchmarks)) {
+      throw new Error('无效 rawBenchmarks: ' + familyId);
+    }
+    for (const [bk, bv] of Object.entries(entry.rawBenchmarks)) {
+      if (bv === null || bv === undefined) continue;
+      if (!CANONICAL_BENCHMARK_SET.has(bk)) {
+        throw new Error('未在白名单内的基准键 ' + bk + ': ' + familyId);
+      }
+      if (typeof bv === 'number') {
+        if (!Number.isFinite(bv) || bv < 0 || bv > 100) throw new Error('无效基准分数 ' + bk + ': ' + familyId);
+      } else if (bv && typeof bv === 'object' && !Array.isArray(bv)) {
+        if (typeof bv.score !== 'number' || !Number.isFinite(bv.score) || bv.score < 0 || bv.score > 100 ||
+            typeof bv.version !== 'string' || !bv.version.trim()) {
+          throw new Error('无效带版本基准 ' + bk + ': ' + familyId);
+        }
+      } else {
+        throw new Error('无效基准条目 ' + bk + ': ' + familyId);
+      }
+    }
+  }
+  if (entry.verification !== undefined) {
+    const v = entry.verification;
+    if (!v || typeof v !== 'object' || Array.isArray(v)) {
+      throw new Error('无效 verification 元数据: ' + familyId);
+    }
+    if (!['unverified', 'verified'].includes(v.status)) {
+      throw new Error('无效 verification.status: ' + familyId);
+    }
+    if (v.stage !== undefined && !['canary', 'graduated'].includes(v.stage)) {
+      throw new Error('无效 verification.stage: ' + familyId);
+    }
+    if (v.adapterFingerprint !== null && v.adapterFingerprint !== undefined &&
+        (typeof v.adapterFingerprint !== 'string' || !HEX64_RE.test(v.adapterFingerprint))) {
+      throw new Error('无效 verification.adapterFingerprint: ' + familyId);
+    }
+    if (v.verifiedAt !== null && v.verifiedAt !== undefined &&
+        (typeof v.verifiedAt !== 'string' || !Number.isFinite(Date.parse(v.verifiedAt)))) {
+      throw new Error('无效 verification.verifiedAt: ' + familyId);
+    }
+  }
 }
 
 function validateRegistry(reg) {
@@ -161,9 +210,50 @@ function parseAgyModelId(modelId) {
   };
 }
 
+function medianOf(nums) {
+  const arr = nums.filter(v => typeof v === 'number' && Number.isFinite(v) && v > 0).sort((a, b) => a - b);
+  if (!arr.length) return null;
+  const mid = Math.floor(arr.length / 2);
+  return arr.length % 2 === 1 ? arr[mid] : (arr[mid - 1] + arr[mid]) / 2;
+}
+
+function detectPriceAnomalies(m, proposal, existingMap) {
+  const anomalies = [];
+  const pool = m.pool || proposal.cli || null;
+  const peers = [];
+  for (const [fid, fam] of existingMap) {
+    if (fid === m.familyId || !fam || fam.status === 'retired' || fam.slot !== m.slot) continue;
+    peers.push(fam);
+  }
+  const samePoolPeers = pool ? peers.filter(f => f.pool === pool) : [];
+  const refPeers = samePoolPeers.length ? samePoolPeers : peers;
+  if (!refPeers.length) return anomalies;
+  for (const field of ['output', 'input']) {
+    const proposed = m.costPer1M?.[field];
+    if (typeof proposed !== 'number' || !Number.isFinite(proposed) || proposed <= 0) continue;
+    const med = medianOf(refPeers.map(f => f.costPer1M?.[field]));
+    if (med === null || med <= 0) continue;
+    const ratio = proposed / med;
+    if (ratio > 3.0 || ratio < 0.1) {
+      anomalies.push({
+        familyId: m.familyId,
+        pool,
+        slot: m.slot,
+        field,
+        proposed,
+        peerMedian: Math.round(med * 10000) / 10000,
+        ratio: Math.round(ratio * 100) / 100,
+        scope: samePoolPeers.length ? 'same_pool_slot' : 'cross_pool_slot',
+        severity: 'high'
+      });
+    }
+  }
+  return anomalies;
+}
+
 function validateFactProposal(proposal, currentRegistry = null) {
   const errors = [];
-  const diff = { added: [], updated: [], deprecated: [], unchanged: [], blockedByProtocol: [] };
+  const diff = { added: [], updated: [], deprecated: [], unchanged: [], blockedByProtocol: [], anomalies: [] };
   try {
     assertNoForbiddenKeys(proposal);
   } catch (err) {
@@ -206,9 +296,31 @@ function validateFactProposal(proposal, currentRegistry = null) {
         errors.push('模型提案禁止主观 roleScores: ' + fid);
         continue;
       }
+      if (m.verification?.status === 'verified') {
+        errors.push('事实提案禁止直接写入 verified 状态: ' + fid);
+        continue;
+      }
       if (typeof m.description === 'string' && SHELL_INJECT_RE.test(m.description)) {
         errors.push('模型描述含可疑命令片段: ' + fid);
         continue;
+      }
+      if (m.rawBenchmarks && typeof m.rawBenchmarks === 'object' && !Array.isArray(m.rawBenchmarks)) {
+        let benchErr = false;
+        for (const [bk, bv] of Object.entries(m.rawBenchmarks)) {
+          if (bv === null || bv === undefined) continue;
+          if (!CANONICAL_BENCHMARK_SET.has(bk)) {
+            errors.push('提案含非白名单基准键 ' + bk + ': ' + fid);
+            benchErr = true;
+            continue;
+          }
+          if (!bv || typeof bv !== 'object' || Array.isArray(bv) ||
+              typeof bv.score !== 'number' || !Number.isFinite(bv.score) || bv.score < 0 || bv.score > 100 ||
+              typeof bv.version !== 'string' || !bv.version.trim()) {
+            errors.push('提案基准 ' + bk + ' 必须包含 { score, version }: ' + fid);
+            benchErr = true;
+          }
+        }
+        if (benchErr) continue;
       }
       try {
         validateFamily(fid, m);
@@ -220,9 +332,11 @@ function validateFactProposal(proposal, currentRegistry = null) {
         diff.blockedByProtocol.push({ familyId: fid, reason: 'excluded_protocol' });
         continue;
       }
+      const anomalies = detectPriceAnomalies(m, proposal, existingMap);
+      if (anomalies.length) diff.anomalies.push(...anomalies);
       const prev = existingMap.get(fid);
       if (!prev) {
-        diff.added.push({ familyId: fid, slot: m.slot, status: m.status });
+        diff.added.push({ familyId: fid, slot: m.slot, status: m.status, verificationStatus: 'unverified' });
       } else if (m.status === 'retired' && prev.status !== 'retired') {
         diff.deprecated.push({ familyId: fid, from: prev.status, to: m.status });
       } else if (
@@ -255,12 +369,23 @@ function matchesNonAtomic(modelId, registry) {
   return patterns.some(p => lower.includes(String(p).toLowerCase()));
 }
 
+function benchmarkScoreOf(val) {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (val && typeof val === 'object' && !Array.isArray(val) && typeof val.score === 'number' && Number.isFinite(val.score)) {
+    return val.score;
+  }
+  return null;
+}
+
 function bestBenchmarkScore(family) {
   const b = family?.rawBenchmarks;
   if (!b || typeof b !== 'object') return null;
-  const vals = [b.terminalBench, b.valsCodeMigration, b.cweBench, b.aaIntelligence]
-    .filter(v => typeof v === 'number' && Number.isFinite(v));
+  const vals = CANONICAL_BENCHMARKS.map(k => benchmarkScoreOf(b[k])).filter(v => v !== null);
   return vals.length ? Math.max(...vals) : null;
+}
+
+function hardCapabilitiesOf(family) {
+  return new Set((family?.specialties || []).filter(s => HARD_CAPABILITY_SET.has(s)));
 }
 
 function strictlyDominates(better, candidate) {
@@ -271,8 +396,9 @@ function strictlyDominates(better, candidate) {
     if (!candidate.supersededBy || candidate.supersededBy === better.familyId) return true;
     return true;
   }
-  const candSpecs = new Set(candidate.specialties || []);
-  const betterSpecs = new Set(better.specialties || []);
+  // Only hard capability enums protect a model from Pareto dominance in Gate 4.
+  const candSpecs = hardCapabilitiesOf(candidate);
+  const betterSpecs = hardCapabilitiesOf(better);
   for (const s of candSpecs) {
     if (!betterSpecs.has(s)) return false;
   }
@@ -295,7 +421,10 @@ function filterPoolModels({
   modelCatalog = [],
   protocolCheck = null,
   registry = loadModelRegistry(),
-  degradedFamilies = new Set()
+  degradedFamilies = new Set(),
+  adapterFingerprints = null,
+  enforceVerification = Boolean(adapterFingerprints),
+  canaryStats = null
 } = {}) {
   const degraded = degradedFamilies instanceof Set ? degradedFamilies : new Set(degradedFamilies || []);
   const retiredSet = new Set(registry?.retired || []);
@@ -385,6 +514,35 @@ function filterPoolModels({
     // Filter cross-bucket families on agy / agyPartner
     if (fam.pool && fam.pool !== poolId) continue;
 
+    // Gate 1b: runtime adapter verification & per-CLI fingerprint lock
+    if (enforceVerification) {
+      const targetAdapter = fam.adapterId || adapterId;
+      const expectedFp = adapterFingerprints && Object.hasOwn(adapterFingerprints, targetAdapter)
+        ? adapterFingerprints[targetAdapter]
+        : null;
+      const ver = fam.verification;
+      if (!ver || ver.status !== 'verified') {
+        const item = { id: rawId, familyId: parsed.familyId, poolId, disposition: 'excluded_unverified_adapter', reason: 'adapter_unverified' };
+        excluded.push(item);
+        decisions.push(item);
+        continue;
+      }
+      if (expectedFp && ver.adapterFingerprint !== expectedFp) {
+        const item = { id: rawId, familyId: parsed.familyId, poolId, disposition: 'excluded_unverified_adapter', reason: 'adapter_fingerprint_mismatch' };
+        excluded.push(item);
+        decisions.push(item);
+        continue;
+      }
+    }
+
+    const cStat = canaryStats && Object.hasOwn(canaryStats, parsed.familyId) ? canaryStats[parsed.familyId] : null;
+    if (fam.verification?.stage === 'canary' && cStat?.canaryTripped === true) {
+      const item = { id: rawId, familyId: parsed.familyId, poolId, disposition: 'excluded_unverified_adapter', reason: 'canary_tripped' };
+      excluded.push(item);
+      decisions.push(item);
+      continue;
+    }
+
     // Gate 3: minimum bar
     if (!SLOTS.includes(fam.slot) || fam.belowBar === true) {
       const item = { id: rawId, familyId: parsed.familyId, disposition: 'excluded_below_bar', reason: 'below_bar' };
@@ -448,7 +606,10 @@ function filterPoolModels({
       slugByEffort,
       defaultSlug: slugByEffort[defaultEffort] || grp.rawIds[0],
       rawIds: [...grp.rawIds],
-      degraded: degraded.has(familyId)
+      degraded: degraded.has(familyId),
+      verificationStage: fam.verification?.stage || 'graduated',
+      canaryCalls: canaryStats && Object.hasOwn(canaryStats, familyId) ? (canaryStats[familyId].confirmedCalls ?? 0) : 0,
+      stage: (fam.verification?.stage === 'canary' && (canaryStats?.[familyId]?.confirmedCalls ?? 0) < 3) ? 'canary' : 'active_eligible'
     });
   }
 
@@ -505,7 +666,10 @@ function buildRoutingSnapshot({
   degradedFamilies = new Set(),
   abilityResiduals = null,
   quotaBurnMedians = null,
-  enabledPools = null
+  enabledPools = null,
+  adapterFingerprints = undefined,
+  enforceVerification = true,
+  canaryStats = null
 } = {}) {
   const reg = registry || { schemaVersion: 2, verifiedAt: new Date(nowMs).toISOString().slice(0, 10), staleAfterDays: 14, retired: [], nonAtomicPatterns: ['orchestrator'], families: {} };
   const verifiedMs = Date.parse(reg.verifiedAt);
@@ -519,6 +683,11 @@ function buildRoutingSnapshot({
   }
   const resolvedResiduals = abilityResiduals ?? ledgerView?.abilityResiduals ?? {};
   const resolvedBurnMedians = quotaBurnMedians ?? ledgerView?.quotaBurnMedians ?? {};
+  const resolvedCanaryStats = canaryStats ?? ledgerView?.canaryStats ?? {};
+  let resolvedFingerprints = adapterFingerprints;
+  if (resolvedFingerprints === undefined) {
+    try { resolvedFingerprints = require('./adapters.cjs').allAdapterFingerprints(); } catch { resolvedFingerprints = null; }
+  }
   const allowPartner = enabledPools
     ? (enabledPools instanceof Set ? enabledPools.has('agyPartner') : Array.isArray(enabledPools) ? enabledPools.includes('agyPartner') : Boolean(enabledPools.agyPartner))
     : process.env.ROUTELAB_AGY_PARTNER === '1';
@@ -578,7 +747,10 @@ function buildRoutingSnapshot({
       modelCatalog,
       protocolCheck: tel ? protocolCheck : null,
       registry: reg,
-      degradedFamilies: degraded
+      degradedFamilies: degraded,
+      adapterFingerprints: resolvedFingerprints,
+      enforceVerification,
+      canaryStats: resolvedCanaryStats
     });
 
     const bgId = ledgerView?.poolGroups?.[spec.poolId] || spec.budgetGroupId;
@@ -643,11 +815,57 @@ function buildRoutingSnapshot({
       : { calls: null, tokens: null },
     abilityResiduals: resolvedResiduals ? JSON.parse(JSON.stringify(resolvedResiduals)) : {},
     quotaBurnMedians: resolvedBurnMedians ? JSON.parse(JSON.stringify(resolvedBurnMedians)) : {},
+    canaryStats: resolvedCanaryStats ? JSON.parse(JSON.stringify(resolvedCanaryStats)) : {},
+    adapterFingerprints: resolvedFingerprints ? { ...resolvedFingerprints } : null,
     pendingEvaluation: {
       models: allPendingModels,
       clis: Array.isArray(telemetry?.pendingEvaluation?.clis) ? [...telemetry.pendingEvaluation.clis] : []
     }
   };
+}
+
+// Recompute Gate 1-4 for only a single (poolId, slot) partition and merge back into a cloned snapshot.
+function recalculatePartition({
+  prevSnapshot,
+  poolId,
+  slot,
+  telemetry = null,
+  ledgerView = null,
+  registry = loadModelRegistry(),
+  nowMs = Date.now(),
+  adapterFingerprints = undefined,
+  enforceVerification = true,
+  canaryStats = null
+} = {}) {
+  if (!prevSnapshot || !prevSnapshot.pools || !Object.hasOwn(prevSnapshot.pools, poolId)) {
+    return buildRoutingSnapshot({ telemetry, ledgerView, registry, nowMs, adapterFingerprints, enforceVerification, canaryStats });
+  }
+  const next = JSON.parse(JSON.stringify(prevSnapshot));
+  const full = buildRoutingSnapshot({
+    telemetry,
+    ledgerView,
+    registry,
+    nowMs,
+    anchorPolicy: prevSnapshot.anchorPolicy || 'prefer_subscription',
+    adapterFingerprints,
+    enforceVerification,
+    canaryStats
+  });
+  const targetPool = next.pools[poolId];
+  const freshPool = full.pools[poolId];
+  if (!targetPool || !freshPool) return next;
+  const keepOtherSlot = x => x.slot !== slot;
+  const isTargetSlot = x => x.slot === slot;
+  targetPool.activeFamilies = [...(targetPool.activeFamilies || []).filter(keepOtherSlot), ...(freshPool.activeFamilies || []).filter(isTargetSlot)];
+  targetPool.standbyFamilies = [...(targetPool.standbyFamilies || []).filter(keepOtherSlot), ...(freshPool.standbyFamilies || []).filter(isTargetSlot)];
+  const freshSlotFamilyIds = new Set(Object.entries(registry?.families || {}).filter(([, f]) => f.slot === slot).map(([k]) => k));
+  targetPool.excluded = [
+    ...(targetPool.excluded || []).filter(e => !freshSlotFamilyIds.has(e.familyId || e.id)),
+    ...(freshPool.excluded || []).filter(e => freshSlotFamilyIds.has(e.familyId || e.id))
+  ];
+  targetPool.enabled = Boolean(!targetPool.frozen && targetPool.activeFamilies.length > 0 && freshPool.enabled !== false);
+  next.recalculatedPartition = { poolId, slot, at: new Date(nowMs).toISOString() };
+  return next;
 }
 
 const crypto = require('node:crypto');
@@ -674,29 +892,45 @@ function buildFactRequests({ telemetry = null, registry = loadModelRegistry(), n
   const registryStale = !Number.isFinite(verifiedMs) || (nowMs - verifiedMs) > staleAfterDays * 86400000;
 
   const pendingModels = [];
+  const staleModels = [];
   const seenModel = new Set();
   for (const pm of Array.isArray(telemetry?.pendingEvaluation?.models) ? telemetry.pendingEvaluation.models : []) {
     if (!pm || typeof pm !== 'object' || isForbiddenKey(pm.familyId) || isForbiddenKey(pm.poolId)) continue;
     const key = String(pm.poolId || '') + ':' + String(pm.familyId || pm.modelId || '');
     if (seenModel.has(key)) continue;
     seenModel.add(key);
-    pendingModels.push({
+    const firstSeenMs = typeof pm.firstSeenAt === 'string' ? Date.parse(pm.firstSeenAt) : NaN;
+    const isStale = Boolean(pm.stale === true || (Number.isFinite(firstSeenMs) && (nowMs - firstSeenMs) > PENDING_STALE_DAYS * 86400000));
+    const item = {
       poolId: pm.poolId,
       modelId: pm.modelId,
-      familyId: pm.familyId
-    });
+      familyId: pm.familyId,
+      ...(pm.firstSeenAt ? { firstSeenAt: pm.firstSeenAt } : {}),
+      ...(Number.isSafeInteger(pm.seenCount) ? { seenCount: pm.seenCount } : {}),
+      ...(isStale ? { stale: true } : {})
+    };
+    if (isStale) staleModels.push(item);
+    else pendingModels.push(item);
   }
   const pendingClis = [];
+  const staleClis = [];
   const seenCli = new Set();
   for (const pc of Array.isArray(telemetry?.pendingEvaluation?.clis) ? telemetry.pendingEvaluation.clis : []) {
     if (!pc || typeof pc !== 'object' || typeof pc.name !== 'string' || isForbiddenKey(pc.name)) continue;
     if (seenCli.has(pc.name)) continue;
     seenCli.add(pc.name);
-    pendingClis.push({
+    const firstSeenMs = typeof pc.firstSeenAt === 'string' ? Date.parse(pc.firstSeenAt) : NaN;
+    const isStale = Boolean(pc.stale === true || (Number.isFinite(firstSeenMs) && (nowMs - firstSeenMs) > PENDING_STALE_DAYS * 86400000));
+    const item = {
       name: pc.name,
       source: pc.source || 'local',
-      disposition: 'pending_evaluation'
-    });
+      disposition: 'pending_evaluation',
+      ...(pc.firstSeenAt ? { firstSeenAt: pc.firstSeenAt } : {}),
+      ...(Number.isSafeInteger(pc.seenCount) ? { seenCount: pc.seenCount } : {}),
+      ...(isStale ? { stale: true } : {})
+    };
+    if (isStale) staleClis.push(item);
+    else pendingClis.push(item);
   }
 
   const requests = [];
@@ -723,15 +957,18 @@ function buildFactRequests({ telemetry = null, registry = loadModelRegistry(), n
       humanApplyCommand: 'node cli.cjs --apply-fact-proposal <proposal.json> --confirm-diff <diffDigest>'
     });
   }
+  const hasActionablePending = Boolean(registryStale || pendingModels.length > 0 || pendingClis.length > 0);
   return {
     registryVerifiedAt: reg.verifiedAt,
     staleAfterDays,
     registryStale,
+    hasActionablePending,
+    stalePending: { models: staleModels, clis: staleClis },
     requests
   };
 }
 
-function planFactProposalApply(proposal, currentRegistry = loadModelRegistry()) {
+function planFactProposalApply(proposal, currentRegistry = loadModelRegistry(), { ackAnomaly = false } = {}) {
   const baseReg = currentRegistry || {
     schemaVersion: 2,
     verifiedAt: '1970-01-01',
@@ -746,6 +983,17 @@ function planFactProposalApply(proposal, currentRegistry = loadModelRegistry()) 
       ok: false,
       errors: res.errors.length ? res.errors : ['protocol_check_failed'],
       protocolOk: Boolean(res.protocolOk),
+      diff: res.diff,
+      diffDigest: null,
+      nextRegistry: null
+    };
+  }
+  if (res.diff.anomalies.length > 0 && !ackAnomaly) {
+    return {
+      ok: false,
+      anomalyBlocked: true,
+      errors: ['检测到价格异常（偏离同槽位中位数 >3x 或 <0.1x），请核实后加 --ack-anomaly 显式确认。'],
+      protocolOk: true,
       diff: res.diff,
       diffDigest: null,
       nextRegistry: null
@@ -766,6 +1014,16 @@ function planFactProposalApply(proposal, currentRegistry = loadModelRegistry()) 
     if (!merged.vendor && typeof proposal.brand === 'string') merged.vendor = proposal.brand;
     if (!merged.adapterId && typeof proposal.cli === 'string') merged.adapterId = proposal.cli;
     if (!merged.pool && typeof proposal.cli === 'string') merged.pool = proposal.cli;
+    const protocolChanged = !prev || PROTOCOL_IMPACT_FIELDS.some(k => JSON.stringify(prev[k]) !== JSON.stringify(merged[k]));
+    if (protocolChanged || !merged.verification) {
+      merged.verification = {
+        status: 'unverified',
+        stage: 'canary',
+        adapterFingerprint: null,
+        verifiedAt: null,
+        probeSummary: null
+      };
+    }
     familyMap.set(fid, merged);
     if (merged.status === 'retired') retiredSet.add(fid);
   }
@@ -797,6 +1055,10 @@ module.exports = {
   THINKING_MODES,
   ALLOWED_EFFORTS,
   DISPOSITIONS,
+  HARD_CAPABILITY_SPECIALTIES,
+  CANONICAL_BENCHMARKS,
+  PENDING_STALE_DAYS,
+  benchmarkScoreOf,
   isForbiddenKey,
   validateRegistry,
   loadModelRegistry,
@@ -805,5 +1067,6 @@ module.exports = {
   buildFactRequests,
   planFactProposalApply,
   filterPoolModels,
-  buildRoutingSnapshot
+  buildRoutingSnapshot,
+  recalculatePartition
 };
