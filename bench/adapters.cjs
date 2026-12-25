@@ -72,7 +72,7 @@ async function testCodecs(){
  // MiniMax Code (mcode) sandboxed invocation, stream-json / json decoding, split-cache usage & probes
  const mReq=W.invocation('mcode','MiniMax-M4','PRIVATE PROMPT','medium',dir);
  assert.deepEqual(mReq.args,['exec','--input','-','--mode','lightweight','--no-ptc','--max-steps','1',
-  '--output-format','stream-json','--output-schema','answer.json','--model','minimax_api/MiniMax-M4','--effort','medium','--cwd',dir]);
+  '--output-format','stream-json','--output-schema','answer.json','--model','minimax/MiniMax-M4','--effort','medium','--cwd',dir]);
  assert.equal(mReq.stdin,'PRIVATE PROMPT');
  assert(mReq.files['answer.json'].includes('"content"'));
  const prevMcodeProvider=process.env.ROUTELAB_MCODE_PROVIDER;

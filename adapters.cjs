@@ -353,7 +353,7 @@ register({
   const rawModel=String(model||'').trim();
   if(!rawModel||rawModel.includes('#')||rawModel.includes('..')||!/^[a-z0-9][a-z0-9_.:/-]{0,120}$/i.test(rawModel))
    throw Error('invalid mcode model');
-  const provider=String(process.env.ROUTELAB_MCODE_PROVIDER||'minimax_api').trim();
+  const provider=String(process.env.ROUTELAB_MCODE_PROVIDER||'minimax').trim();
   if(!/^[a-z0-9][a-z0-9_.:-]{0,60}$/i.test(provider))throw Error('invalid mcode provider');
   const qualified=rawModel.includes('/')?rawModel:(provider+'/'+rawModel);
   const modelLeaf=rawModel.includes('/')?rawModel.slice(rawModel.lastIndexOf('/')+1):rawModel;
