@@ -4,6 +4,7 @@
 // Zero external dependencies. Never writes to disk.
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 
 const SLOTS = Object.freeze(['frontier', 'balanced', 'workhorse', 'economy', 'specialist']);
 const STATUSES = Object.freeze(['active', 'legacy', 'retired']);
@@ -65,6 +66,42 @@ function validCost(c) {
   return true;
 }
 
+function defaultRegistry(nowMs = Date.now()) {
+  return {
+    schemaVersion: 2,
+    verifiedAt: new Date(nowMs).toISOString().slice(0, 10),
+    staleAfterDays: 14,
+    retired: [],
+    nonAtomicPatterns: ['orchestrator'],
+    families: {}
+  };
+}
+
+function validateRawBenchmarks(raw, familyId, { requireVersion = false } = {}) {
+  const errors = [];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return ['无效 rawBenchmarks: ' + familyId];
+  }
+  for (const [bk, bv] of Object.entries(raw)) {
+    if (bv === null || bv === undefined) continue;
+    if (!CANONICAL_BENCHMARK_SET.has(bk)) {
+      errors.push((requireVersion ? '提案含非白名单基准键 ' : '未在白名单内的基准键 ') + bk + ': ' + familyId);
+      continue;
+    }
+    if (!requireVersion && typeof bv === 'number') {
+      if (!Number.isFinite(bv) || bv < 0 || bv > 100) errors.push('无效基准分数 ' + bk + ': ' + familyId);
+    } else if (bv && typeof bv === 'object' && !Array.isArray(bv)) {
+      if (typeof bv.score !== 'number' || !Number.isFinite(bv.score) || bv.score < 0 || bv.score > 100 ||
+          typeof bv.version !== 'string' || !bv.version.trim()) {
+        errors.push((requireVersion ? '提案基准 ' + bk + ' 必须包含 { score, version }: ' : '无效带版本基准 ' + bk + ': ') + familyId);
+      }
+    } else {
+      errors.push((requireVersion ? '提案基准 ' + bk + ' 必须包含 { score, version }: ' : '无效基准条目 ' + bk + ': ') + familyId);
+    }
+  }
+  return errors;
+}
+
 function validateFamily(familyId, entry) {
   if (!SAFE_ID_RE.test(familyId) || isForbiddenKey(familyId)) {
     throw new Error('无效模型族编号: ' + familyId);
@@ -114,25 +151,8 @@ function validateFamily(familyId, entry) {
     }
   }
   if (entry.rawBenchmarks !== undefined) {
-    if (!entry.rawBenchmarks || typeof entry.rawBenchmarks !== 'object' || Array.isArray(entry.rawBenchmarks)) {
-      throw new Error('无效 rawBenchmarks: ' + familyId);
-    }
-    for (const [bk, bv] of Object.entries(entry.rawBenchmarks)) {
-      if (bv === null || bv === undefined) continue;
-      if (!CANONICAL_BENCHMARK_SET.has(bk)) {
-        throw new Error('未在白名单内的基准键 ' + bk + ': ' + familyId);
-      }
-      if (typeof bv === 'number') {
-        if (!Number.isFinite(bv) || bv < 0 || bv > 100) throw new Error('无效基准分数 ' + bk + ': ' + familyId);
-      } else if (bv && typeof bv === 'object' && !Array.isArray(bv)) {
-        if (typeof bv.score !== 'number' || !Number.isFinite(bv.score) || bv.score < 0 || bv.score > 100 ||
-            typeof bv.version !== 'string' || !bv.version.trim()) {
-          throw new Error('无效带版本基准 ' + bk + ': ' + familyId);
-        }
-      } else {
-        throw new Error('无效基准条目 ' + bk + ': ' + familyId);
-      }
-    }
+    const benchErrs = validateRawBenchmarks(entry.rawBenchmarks, familyId, { requireVersion: false });
+    if (benchErrs.length) throw new Error(benchErrs[0]);
   }
   if (entry.verification !== undefined) {
     const v = entry.verification;
@@ -304,23 +324,12 @@ function validateFactProposal(proposal, currentRegistry = null) {
         errors.push('模型描述含可疑命令片段: ' + fid);
         continue;
       }
-      if (m.rawBenchmarks && typeof m.rawBenchmarks === 'object' && !Array.isArray(m.rawBenchmarks)) {
-        let benchErr = false;
-        for (const [bk, bv] of Object.entries(m.rawBenchmarks)) {
-          if (bv === null || bv === undefined) continue;
-          if (!CANONICAL_BENCHMARK_SET.has(bk)) {
-            errors.push('提案含非白名单基准键 ' + bk + ': ' + fid);
-            benchErr = true;
-            continue;
-          }
-          if (!bv || typeof bv !== 'object' || Array.isArray(bv) ||
-              typeof bv.score !== 'number' || !Number.isFinite(bv.score) || bv.score < 0 || bv.score > 100 ||
-              typeof bv.version !== 'string' || !bv.version.trim()) {
-            errors.push('提案基准 ' + bk + ' 必须包含 { score, version }: ' + fid);
-            benchErr = true;
-          }
+      if (m.rawBenchmarks !== undefined) {
+        const benchErrs = validateRawBenchmarks(m.rawBenchmarks, fid, { requireVersion: true });
+        if (benchErrs.length) {
+          errors.push(...benchErrs);
+          continue;
         }
-        if (benchErr) continue;
       }
       try {
         validateFamily(fid, m);
@@ -440,6 +449,7 @@ function filterPoolModels({
   const excluded = [];
   const pendingEvaluation = [];
   const standby = [];
+  const reject = item => { excluded.push(item); decisions.push(item); };
 
   // Gate 1: protocol & safety redline
   if (protocolCheck !== null && protocolCheck !== undefined) {
@@ -449,9 +459,7 @@ function filterPoolModels({
     if (!ok) {
       for (const rawId of rawModels) {
         if (typeof rawId !== 'string' || !rawId.trim()) continue;
-        const item = { id: rawId, disposition: 'excluded_protocol', reason: 'protocol_check_failed' };
-        excluded.push(item);
-        decisions.push(item);
+        reject({ id: rawId, disposition: 'excluded_protocol', reason: 'protocol_check_failed' });
       }
       return { poolId, active: [], standby, excluded, pendingEvaluation, decisions };
     }
@@ -475,25 +483,19 @@ function filterPoolModels({
 
     // Gate 2a: retired / hidden
     if (retiredSet.has(rawId) || retiredSet.has(parsed.familyId) || cat?.hidden === true) {
-      const item = { id: rawId, familyId: parsed.familyId, disposition: 'excluded_retired', reason: cat?.hidden ? 'hidden' : 'retired' };
-      excluded.push(item);
-      decisions.push(item);
+      reject({ id: rawId, familyId: parsed.familyId, disposition: 'excluded_retired', reason: cat?.hidden ? 'hidden' : 'retired' });
       continue;
     }
 
     // Gate 2b: non-atomic mode (e.g. orchestrator)
     if (parsed.isOrchestrator || matchesNonAtomic(rawId, registry) || cat?.workerEligible === false) {
-      const item = { id: rawId, familyId: parsed.familyId, disposition: 'excluded_non_atomic', reason: 'non_atomic' };
-      excluded.push(item);
-      decisions.push(item);
+      reject({ id: rawId, familyId: parsed.familyId, disposition: 'excluded_non_atomic', reason: 'non_atomic' });
       continue;
     }
 
     const fam = familyMap.get(parsed.familyId);
     if (fam && fam.status === 'retired') {
-      const item = { id: rawId, familyId: parsed.familyId, disposition: 'excluded_retired', reason: 'family_retired' };
-      excluded.push(item);
-      decisions.push(item);
+      reject({ id: rawId, familyId: parsed.familyId, disposition: 'excluded_retired', reason: 'family_retired' });
       continue;
     }
 
@@ -522,32 +524,24 @@ function filterPoolModels({
         : null;
       const ver = fam.verification;
       if (!ver || ver.status !== 'verified') {
-        const item = { id: rawId, familyId: parsed.familyId, poolId, disposition: 'excluded_unverified_adapter', reason: 'adapter_unverified' };
-        excluded.push(item);
-        decisions.push(item);
+        reject({ id: rawId, familyId: parsed.familyId, poolId, disposition: 'excluded_unverified_adapter', reason: 'adapter_unverified' });
         continue;
       }
       if (expectedFp && ver.adapterFingerprint !== expectedFp) {
-        const item = { id: rawId, familyId: parsed.familyId, poolId, disposition: 'excluded_unverified_adapter', reason: 'adapter_fingerprint_mismatch' };
-        excluded.push(item);
-        decisions.push(item);
+        reject({ id: rawId, familyId: parsed.familyId, poolId, disposition: 'excluded_unverified_adapter', reason: 'adapter_fingerprint_mismatch' });
         continue;
       }
     }
 
     const cStat = canaryStats && Object.hasOwn(canaryStats, parsed.familyId) ? canaryStats[parsed.familyId] : null;
     if (fam.verification?.stage === 'canary' && cStat?.canaryTripped === true) {
-      const item = { id: rawId, familyId: parsed.familyId, poolId, disposition: 'excluded_unverified_adapter', reason: 'canary_tripped' };
-      excluded.push(item);
-      decisions.push(item);
+      reject({ id: rawId, familyId: parsed.familyId, poolId, disposition: 'excluded_unverified_adapter', reason: 'canary_tripped' });
       continue;
     }
 
     // Gate 3: minimum bar
     if (!SLOTS.includes(fam.slot) || fam.belowBar === true) {
-      const item = { id: rawId, familyId: parsed.familyId, disposition: 'excluded_below_bar', reason: 'below_bar' };
-      excluded.push(item);
-      decisions.push(item);
+      reject({ id: rawId, familyId: parsed.familyId, disposition: 'excluded_below_bar', reason: 'below_bar' });
       continue;
     }
 
@@ -657,6 +651,45 @@ function partnerWindowsOf(telemetry) {
   return (telemetry?.agy?.groupWindows || []).filter(w => w.group === groups[0]);
 }
 
+function isPoolEnabled(enabledPools, poolId, strictKey = false) {
+  if (!enabledPools) return !strictKey;
+  if (enabledPools instanceof Set) return enabledPools.has(poolId);
+  if (Array.isArray(enabledPools)) return enabledPools.includes(poolId);
+  return strictKey ? Boolean(enabledPools[poolId]) : enabledPools[poolId] !== false;
+}
+
+function protocolCheckOf(adapterId, tel) {
+  if (!tel) return null;
+  if (tel.protocolCheck) return tel.protocolCheck;
+  const caps = tel.capabilities || {};
+  if (adapterId === 'agy') {
+    return {
+      headless: Boolean(caps.structured),
+      disableToolsVerified: Boolean(caps.structured),
+      officialUsageReceipt: Boolean(caps.structured && caps.model)
+    };
+  }
+  if (adapterId === 'codex') {
+    const ok = tel.state === 'ok';
+    return { headless: ok, disableToolsVerified: ok, officialUsageReceipt: ok };
+  }
+  if (adapterId === 'dsh') {
+    return {
+      headless: Boolean(caps.headless ?? caps.structured),
+      disableToolsVerified: Boolean(caps.patch ?? caps.structured),
+      officialUsageReceipt: Boolean(caps.json ?? caps.structured)
+    };
+  }
+  if (adapterId === 'mcode') {
+    return {
+      headless: Boolean(caps.headless ?? caps.structured),
+      disableToolsVerified: Boolean((caps.lightweight && caps.noPtc) || caps.structured),
+      officialUsageReceipt: Boolean((caps.headless && caps.schema) || caps.structured)
+    };
+  }
+  return null;
+}
+
 function buildRoutingSnapshot({
   telemetry = null,
   ledgerView = null,
@@ -671,7 +704,7 @@ function buildRoutingSnapshot({
   enforceVerification = true,
   canaryStats = null
 } = {}) {
-  const reg = registry || { schemaVersion: 2, verifiedAt: new Date(nowMs).toISOString().slice(0, 10), staleAfterDays: 14, retired: [], nonAtomicPatterns: ['orchestrator'], families: {} };
+  const reg = registry || defaultRegistry(nowMs);
   const verifiedMs = Date.parse(reg.verifiedAt);
   const staleDays = Number.isFinite(reg.staleAfterDays) ? reg.staleAfterDays : 14;
   const registryStale = !Number.isFinite(verifiedMs) || (nowMs - verifiedMs) > staleDays * 86400000;
@@ -689,7 +722,7 @@ function buildRoutingSnapshot({
     try { resolvedFingerprints = require('./adapters.cjs').allAdapterFingerprints(); } catch { resolvedFingerprints = null; }
   }
   const allowPartner = enabledPools
-    ? (enabledPools instanceof Set ? enabledPools.has('agyPartner') : Array.isArray(enabledPools) ? enabledPools.includes('agyPartner') : Boolean(enabledPools.agyPartner))
+    ? isPoolEnabled(enabledPools, 'agyPartner', true)
     : process.env.ROUTELAB_AGY_PARTNER === '1';
 
   const poolSpecs = [
@@ -709,43 +742,12 @@ function buildRoutingSnapshot({
     const modelCatalog = Array.isArray(tel?.modelCatalog) ? tel.modelCatalog : [];
     const windows = isPartner ? partnerWindowsOf(telemetry) : (Array.isArray(tel?.windows) ? tel.windows : []);
 
-    let protocolCheck = null;
-    if (spec.adapterId === 'agy') {
-      const caps = tel?.capabilities || {};
-      protocolCheck = {
-        headless: Boolean(caps.structured),
-        disableToolsVerified: Boolean(caps.structured),
-        officialUsageReceipt: Boolean(caps.structured && caps.model)
-      };
-    } else if (spec.adapterId === 'codex') {
-      const ok = tel?.state === 'ok';
-      protocolCheck = {
-        headless: ok,
-        disableToolsVerified: ok,
-        officialUsageReceipt: ok
-      };
-    } else if (spec.adapterId === 'dsh') {
-      const caps = tel?.capabilities || {};
-      protocolCheck = tel?.protocolCheck || {
-        headless: Boolean(caps.headless ?? caps.structured),
-        disableToolsVerified: Boolean(caps.patch ?? caps.structured),
-        officialUsageReceipt: Boolean(caps.json ?? caps.structured)
-      };
-    } else if (spec.adapterId === 'mcode') {
-      const caps = tel?.capabilities || {};
-      protocolCheck = tel?.protocolCheck || {
-        headless: Boolean(caps.headless ?? caps.structured),
-        disableToolsVerified: Boolean((caps.lightweight && caps.noPtc) || caps.structured),
-        officialUsageReceipt: Boolean((caps.headless && caps.schema) || caps.structured)
-      };
-    }
-
     const filtered = filterPoolModels({
       poolId: spec.poolId,
       adapterId: spec.adapterId,
       rawModels,
       modelCatalog,
-      protocolCheck: tel ? protocolCheck : null,
+      protocolCheck: protocolCheckOf(spec.adapterId, tel),
       registry: reg,
       degradedFamilies: degraded,
       adapterFingerprints: resolvedFingerprints,
@@ -771,9 +773,7 @@ function buildRoutingSnapshot({
     const poolWindowOk = spec.quotaMode === 'ledger'
       ? tel?.state === 'ok'
       : (tel?.state === 'ok' && windows.length > 0 && !windows.some(w => (w.minutes === 300 || w.minutes === 10080) && w.remaining <= 0));
-    const userEnabled = enabledPools
-      ? (enabledPools instanceof Set ? enabledPools.has(spec.poolId) : Array.isArray(enabledPools) ? enabledPools.includes(spec.poolId) : enabledPools[spec.poolId] !== false)
-      : true;
+    const userEnabled = isPoolEnabled(enabledPools, spec.poolId, false);
     const enabled = Boolean(userEnabled && !frozen && poolWindowOk && filtered.active.length > 0);
 
     for (const pm of filtered.pendingEvaluation) {
@@ -868,7 +868,6 @@ function recalculatePartition({
   return next;
 }
 
-const crypto = require('node:crypto');
 const FACTUAL_FAMILY_FIELDS = Object.freeze([
   'vendor', 'pool', 'adapterId', 'slugEncodedEffort', 'slot', 'status',
   'supersededBy', 'releaseDate', 'contextWindow', 'contextWindowWarningAt',
@@ -877,61 +876,47 @@ const FACTUAL_FAMILY_FIELDS = Object.freeze([
   'rawBenchmarks', 'evidenceConfidence', 'sources', 'belowBar'
 ]);
 
+function partitionPending(items, keyFn, buildItem, nowMs) {
+  const active = [];
+  const stale = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(items) ? items : []) {
+    const key = keyFn(raw);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const firstSeenMs = typeof raw.firstSeenAt === 'string' ? Date.parse(raw.firstSeenAt) : NaN;
+    const isStale = Boolean(raw.stale === true || (Number.isFinite(firstSeenMs) && (nowMs - firstSeenMs) > PENDING_STALE_DAYS * 86400000));
+    const item = {
+      ...buildItem(raw),
+      ...(raw.firstSeenAt ? { firstSeenAt: raw.firstSeenAt } : {}),
+      ...(Number.isSafeInteger(raw.seenCount) ? { seenCount: raw.seenCount } : {}),
+      ...(isStale ? { stale: true } : {})
+    };
+    (isStale ? stale : active).push(item);
+  }
+  return { active, stale };
+}
+
 function buildFactRequests({ telemetry = null, registry = loadModelRegistry(), nowMs = Date.now() } = {}) {
-  const reg = registry || {
-    schemaVersion: 2,
-    verifiedAt: new Date(nowMs).toISOString().slice(0, 10),
-    staleAfterDays: 14,
-    retired: [],
-    nonAtomicPatterns: ['orchestrator'],
-    families: {}
-  };
+  const reg = registry || defaultRegistry(nowMs);
   const staleAfterDays = Number.isFinite(reg.staleAfterDays) ? reg.staleAfterDays : 14;
   const verifiedMs = Date.parse(reg.verifiedAt);
   const ageDays = Number.isFinite(verifiedMs) ? Math.floor((nowMs - verifiedMs) / 86400000) : null;
   const registryStale = !Number.isFinite(verifiedMs) || (nowMs - verifiedMs) > staleAfterDays * 86400000;
 
-  const pendingModels = [];
-  const staleModels = [];
-  const seenModel = new Set();
-  for (const pm of Array.isArray(telemetry?.pendingEvaluation?.models) ? telemetry.pendingEvaluation.models : []) {
-    if (!pm || typeof pm !== 'object' || isForbiddenKey(pm.familyId) || isForbiddenKey(pm.poolId)) continue;
-    const key = String(pm.poolId || '') + ':' + String(pm.familyId || pm.modelId || '');
-    if (seenModel.has(key)) continue;
-    seenModel.add(key);
-    const firstSeenMs = typeof pm.firstSeenAt === 'string' ? Date.parse(pm.firstSeenAt) : NaN;
-    const isStale = Boolean(pm.stale === true || (Number.isFinite(firstSeenMs) && (nowMs - firstSeenMs) > PENDING_STALE_DAYS * 86400000));
-    const item = {
-      poolId: pm.poolId,
-      modelId: pm.modelId,
-      familyId: pm.familyId,
-      ...(pm.firstSeenAt ? { firstSeenAt: pm.firstSeenAt } : {}),
-      ...(Number.isSafeInteger(pm.seenCount) ? { seenCount: pm.seenCount } : {}),
-      ...(isStale ? { stale: true } : {})
-    };
-    if (isStale) staleModels.push(item);
-    else pendingModels.push(item);
-  }
-  const pendingClis = [];
-  const staleClis = [];
-  const seenCli = new Set();
-  for (const pc of Array.isArray(telemetry?.pendingEvaluation?.clis) ? telemetry.pendingEvaluation.clis : []) {
-    if (!pc || typeof pc !== 'object' || typeof pc.name !== 'string' || isForbiddenKey(pc.name)) continue;
-    if (seenCli.has(pc.name)) continue;
-    seenCli.add(pc.name);
-    const firstSeenMs = typeof pc.firstSeenAt === 'string' ? Date.parse(pc.firstSeenAt) : NaN;
-    const isStale = Boolean(pc.stale === true || (Number.isFinite(firstSeenMs) && (nowMs - firstSeenMs) > PENDING_STALE_DAYS * 86400000));
-    const item = {
-      name: pc.name,
-      source: pc.source || 'local',
-      disposition: 'pending_evaluation',
-      ...(pc.firstSeenAt ? { firstSeenAt: pc.firstSeenAt } : {}),
-      ...(Number.isSafeInteger(pc.seenCount) ? { seenCount: pc.seenCount } : {}),
-      ...(isStale ? { stale: true } : {})
-    };
-    if (isStale) staleClis.push(item);
-    else pendingClis.push(item);
-  }
+  const { active: pendingModels, stale: staleModels } = partitionPending(
+    telemetry?.pendingEvaluation?.models,
+    pm => (pm && typeof pm === 'object' && !isForbiddenKey(pm.familyId) && !isForbiddenKey(pm.poolId))
+      ? String(pm.poolId || '') + ':' + String(pm.familyId || pm.modelId || '') : null,
+    pm => ({ poolId: pm.poolId, modelId: pm.modelId, familyId: pm.familyId }),
+    nowMs
+  );
+  const { active: pendingClis, stale: staleClis } = partitionPending(
+    telemetry?.pendingEvaluation?.clis,
+    pc => (pc && typeof pc === 'object' && typeof pc.name === 'string' && !isForbiddenKey(pc.name)) ? pc.name : null,
+    pc => ({ name: pc.name, source: pc.source || 'local', disposition: 'pending_evaluation' }),
+    nowMs
+  );
 
   const requests = [];
   if (registryStale) {
@@ -969,14 +954,7 @@ function buildFactRequests({ telemetry = null, registry = loadModelRegistry(), n
 }
 
 function planFactProposalApply(proposal, currentRegistry = loadModelRegistry(), { ackAnomaly = false } = {}) {
-  const baseReg = currentRegistry || {
-    schemaVersion: 2,
-    verifiedAt: '1970-01-01',
-    staleAfterDays: 14,
-    retired: [],
-    nonAtomicPatterns: ['orchestrator'],
-    families: {}
-  };
+  const baseReg = currentRegistry || { ...defaultRegistry(0), verifiedAt: '1970-01-01' };
   const res = validateFactProposal(proposal, baseReg);
   if (!res.ok || !res.protocolOk) {
     return {
@@ -1067,6 +1045,7 @@ module.exports = {
   buildFactRequests,
   planFactProposalApply,
   filterPoolModels,
+  partnerWindowsOf,
   buildRoutingSnapshot,
   recalculatePartition
 };

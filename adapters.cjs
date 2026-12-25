@@ -33,28 +33,26 @@ function tokens(u){
     u.completion_tokens_details?.reasoning_tokens??u.reasoning_tokens??u.reasoningTokens??u.reasoning
  });
 }
-function dshTokens(u){
+function splitTokens(u,{allowUncachedTotal=false}={}){
  if(!u||typeof u!=='object')return null;
- const rawInput=count(u.inputTokens??u.input_tokens??u.input);
- const rawOutput=count(u.outputTokens??u.output_tokens??u.output);
- const cacheRead=count(u.cacheReadTokens??u.cache_read_input_tokens??u.cache_read_tokens);
- const cacheWrite=count(u.cacheWriteTokens??u.cache_creation_input_tokens);
+ const rawInput=count(u.inputTokens??u.input_tokens??u.prompt_tokens??u.input);
+ const rawOutput=count(u.outputTokens??u.output_tokens??u.completion_tokens??u.output);
+ const cacheRead=count(u.cacheReadTokens??u.cache_read_input_tokens??u.cache_read_tokens??u.cached_input_tokens??u.cache?.read);
+ const cacheWrite=count(u.cacheWriteTokens??u.cache_creation_input_tokens??u.cache_write_tokens);
  const rawTotal=count(u.totalTokens??u.total_tokens??u.total);
- const reasoning=u.reasoningTokens??u.reasoning_tokens??u.reasoning;
+ const reasoning=u.reasoningTokens??u.reasoning_tokens??u.reasoning_output_tokens??
+  u.output_tokens_details?.reasoning_tokens??u.completion_tokens_details?.reasoning_tokens??u.thinking_tokens??u.reasoning;
  if(rawInput!==null&&rawOutput!==null&&((cacheRead??0)>0||(cacheWrite??0)>0)){
-  const splitTotal=rawInput+rawOutput+(cacheRead??0)+(cacheWrite??0);
-  if(rawTotal===splitTotal||rawTotal===null){
-   return normalizeUsage({
-    input:rawInput+(cacheRead??0)+(cacheWrite??0),
-    output:rawOutput,
-    cached:cacheRead,
-    total:splitTotal,
-    reasoning
-   });
+  const combinedInput=rawInput+(cacheRead??0)+(cacheWrite??0);
+  const splitTotal=combinedInput+rawOutput;
+  if(rawTotal===splitTotal||rawTotal===null||(allowUncachedTotal&&rawTotal===rawInput+rawOutput)){
+   return normalizeUsage({input:combinedInput,output:rawOutput,cached:cacheRead,total:splitTotal,reasoning});
   }
  }
- return tokens(u);
+ return allowUncachedTotal?null:tokens(u);
 }
+const dshTokens=u=>splitTokens(u);
+const mcodeTokens=u=>splitTokens(u);
 function agyTokens(u){
  if(!u||typeof u!=='object')return null;
  const base=tokens(u);
@@ -62,50 +60,7 @@ function agyTokens(u){
   if(base.reasoning===null&&count(u.thinking_tokens)!==null)return {...base,reasoning:count(u.thinking_tokens)};
   return base;
  }
- const rawInput=count(u.input_tokens??u.prompt_tokens??u.inputTokens??u.input);
- const rawOutput=count(u.output_tokens??u.completion_tokens??u.outputTokens??u.output);
- const cacheRead=count(u.cached_input_tokens??u.cache_read_tokens??u.cache_read_input_tokens??u.cacheReadTokens??u.cache?.read);
- const cacheWrite=count(u.cache_write_tokens??u.cache_creation_input_tokens??u.cacheWriteTokens);
- const rawTotal=count(u.total_tokens??u.totalTokens??u.total);
- const reasoning=u.reasoning_output_tokens??u.output_tokens_details?.reasoning_tokens??
-  u.completion_tokens_details?.reasoning_tokens??u.reasoning_tokens??u.thinking_tokens??u.reasoningTokens??u.reasoning;
- if(rawInput!==null&&rawOutput!==null&&((cacheRead??0)>0||(cacheWrite??0)>0)){
-  const uncachedTotal=rawInput+rawOutput;
-  const combinedInput=rawInput+(cacheRead??0)+(cacheWrite??0);
-  const combinedTotal=combinedInput+rawOutput;
-  if(rawTotal===uncachedTotal||rawTotal===combinedTotal||rawTotal===null){
-   return normalizeUsage({
-    input:combinedInput,
-    output:rawOutput,
-    cached:cacheRead,
-    total:combinedTotal,
-    reasoning
-   });
-  }
- }
- return null;
-}
-function mcodeTokens(u){
- if(!u||typeof u!=='object')return null;
- const rawInput=count(u.inputTokens??u.input_tokens??u.input);
- const rawOutput=count(u.outputTokens??u.output_tokens??u.output);
- const cacheRead=count(u.cacheReadTokens??u.cache_read_input_tokens??u.cache_read_tokens);
- const cacheWrite=count(u.cacheWriteTokens??u.cache_creation_input_tokens);
- const rawTotal=count(u.totalTokens??u.total_tokens??u.total);
- const reasoning=u.reasoningTokens??u.reasoning_tokens??u.reasoning;
- if(rawInput!==null&&rawOutput!==null&&((cacheRead??0)>0||(cacheWrite??0)>0)){
-  const splitTotal=rawInput+rawOutput+(cacheRead??0)+(cacheWrite??0);
-  if(rawTotal===splitTotal||rawTotal===null){
-   return normalizeUsage({
-    input:rawInput+(cacheRead??0)+(cacheWrite??0),
-    output:rawOutput,
-    cached:cacheRead,
-    total:splitTotal,
-    reasoning
-   });
-  }
- }
- return tokens(u);
+ return splitTokens(u,{allowUncachedTotal:true});
 }
 function sumUsages(list){
  if(!list.length||list.some(u=>!u))return null;
@@ -582,25 +537,21 @@ function allAdapterFingerprints(){
 }
 function validateAdapterContract(poolId,modelId,effort=null){
  const errors=[];
- if(typeof poolId!=='string'||isForbiddenKey(poolId)||!validPoolId(poolId)){
-  return {ok:false,poolId,adapterId:null,modelId,qualifiedModel:null,adapterFingerprint:null,errors:['无效逻辑池编号']};
- }
+ let adapterId=null,fp=null;
+ const fail=msg=>({ok:false,poolId,adapterId,modelId,qualifiedModel:null,adapterFingerprint:fp,errors:[msg]});
+ if(typeof poolId!=='string'||isForbiddenKey(poolId)||!validPoolId(poolId))return fail('无效逻辑池编号');
  const entry=registry.get(poolId);
- if(!entry||!entry.cli||typeof entry.invocation!=='function'){
-  return {ok:false,poolId,adapterId:null,modelId,qualifiedModel:null,adapterFingerprint:null,errors:['适配器不存在或不支持 CLI 调用']};
- }
- const adapterId=entry.adapterId||entry.id;
+ if(!entry||!entry.cli||typeof entry.invocation!=='function')return fail('适配器不存在或不支持 CLI 调用');
+ adapterId=entry.adapterId||entry.id;
  const base=registry.get(adapterId)||entry;
  const spec=entry.contractSpec||base.contractSpec||null;
- const fp=computeAdapterFingerprint(poolId);
- if(typeof modelId!=='string'||!modelId.trim()||isForbiddenKey(modelId)){
-  return {ok:false,poolId,adapterId,modelId,qualifiedModel:null,adapterFingerprint:fp,errors:['无效模型编号']};
- }
+ fp=computeAdapterFingerprint(poolId);
+ if(typeof modelId!=='string'||!modelId.trim()||isForbiddenKey(modelId))return fail('无效模型编号');
  let req=null;
  try{
   req=entry.invocation(modelId,'ROUTELAB_CONTRACT_PROBE',effort,'/tmp/routelab-probe');
  }catch(err){
-  return {ok:false,poolId,adapterId,modelId,qualifiedModel:null,adapterFingerprint:fp,errors:['invocation dry-run 失败: '+err.message]};
+  return fail('invocation dry-run 失败: '+err.message);
  }
  const args=Array.isArray(req?.args)?req.args:[];
  if(spec?.requiredFlags){

@@ -1,6 +1,6 @@
 'use strict';
 const fs=require('node:fs'),http=require('node:http'),net=require('node:net'),path=require('node:path');
-const {randomUUID,randomBytes,timingSafeEqual}=require('node:crypto');
+const {randomUUID,randomBytes}=require('node:crypto');
 const {session,queue}=require('./mcp.cjs');
 const {executor,environment,resetsOf}=require('./execution.cjs');
 const {openLedger,home,ensure}=require('./ledger.cjs');
@@ -8,17 +8,20 @@ const {strictGrant}=require('./approve.cjs');
 const {openOperator}=require('./probes.cjs');
 const {address,frames}=require('./gateway.cjs');
 const R=require('./router.js'),T=require('./telemetry.cjs'),B=require('./bridge.cjs'),A=require('./adapters.cjs');
-const {RUN_MODES}=require('./workflow-control.cjs');
+const {RUN_MODES,sameSecret}=require('./workflow-control.cjs');
 const now=()=>Date.now();
 const ttl=15*60000;
 const HOST_FORBIDDEN_ACTIONS=new Set(['workflow_inspect','workflow_confirm','workflow_cancel','confirm','decide','approve','attest','handoff']);
-function sameSecret(a,b){
- if(typeof a!=='string'||typeof b!=='string'||!a||!b)return false;
- const ba=Buffer.from(a,'utf8'),bb=Buffer.from(b,'utf8');
- return ba.length===bb.length&&timingSafeEqual(ba,bb);
-}
 function bearerOf(header){
  return typeof header==='string'&&header.startsWith('Bearer ')?header.slice(7):'';
+}
+async function readJsonBody(req,maxBytes=48000){
+ const data=[];let size=0;
+ for await(const chunk of req){
+  if((size+=chunk.length)>maxBytes)return null;
+  data.push(chunk);
+ }
+ return JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(Buffer.concat(data)));
 }
 const listen=(server,...args)=>new Promise((resolve,reject)=>{
  server.once('error',reject);
@@ -89,6 +92,16 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
    const owned=[...plans.values()].filter(x=>x.runner===runner&&!x.job);
    if(!prev&&owned.length>=16)plans.delete(owned[0].preview.planId);
    const tasks=data.parts.map(({text,privacy,format})=>({text,privacy:privacy||'any',format}));
+   const dispatchAuthorized=(item,consent,isContinue,errMsg)=>{
+    allowed={id,consent,isContinue};
+    try{
+     const reply=dispatch(request('execute',{planId:id}));
+     const job=reply?.result?.structuredContent;
+     if(!job||job.state!=='running')throw Error(errMsg);
+     track(id,item,job);
+     return job;
+    }finally{allowed=null}
+   };
    plans.set(id,{source,preview,tasks,runner,time:now(),nonce:randomUUID(),
     replan:async()=>{
      const telemetry=await collect(true);
@@ -101,29 +114,13 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
     if(closed||plans.get(id)?.preview!==preview)throw Error('计划已过期');
     const expected=preview.decision?.grant;
     if(!expected&&consentOptions!=null)throw Error('当前计划无可放行的风险。');
-    const consent=expected?strictGrant(consentOptions,expected):null;
-    allowed={id,consent,isContinue:false};
-    try{
-     const reply=dispatch(request('execute',{planId:id}));
-     const job=reply?.result?.structuredContent;
-     if(!job||job.state!=='running')throw Error('无法启动，请检查是否已有任务运行。');
-     track(id,plans.get(id),job);
-     return job;
-    }finally{allowed=null}
+    return dispatchAuthorized(plans.get(id),expected?strictGrant(consentOptions,expected):null,false,'无法启动，请检查是否已有任务运行。');
    },
     decide:async(consentOptions)=>{
     const item=plans.get(id);
     if(closed||!item?.job||!['confirmation_required','budget_stop'].includes(item.job.state)||!item.job.decision)
      throw Error('当前计划不在等待确认状态。');
-    const consent=strictGrant(consentOptions,item.job.decision.grant);
-    allowed={id,consent,isContinue:true};
-    try{
-     const reply=dispatch(request('execute',{planId:id}));
-     const job=reply?.result?.structuredContent;
-     if(!job||job.state!=='running')throw Error('无法继续执行，请检查状态。');
-     track(id,item,job);
-     return job;
-    }finally{allowed=null}
+    return dispatchAuthorized(item,strictGrant(consentOptions,item.job.decision.grant),true,'无法继续执行，请检查状态。');
    }});
   };
   const flow=source==='harness'?workflows.peer():null;
@@ -242,12 +239,8 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
     const token=bearerOf(req.headers.authorization);
     if(!token||sameSecret(token,operatorApprovalToken)||!sameSecret(token,hostToken))
      return respond(403,{error:'仅允许持有有效 hostToken 的宿主访问该端点。',code:'HOST_AUTH_REQUIRED'});
-    const data=[];let size=0;
-    for await(const chunk of req){
-     if((size+=chunk.length)>48000)return respond(413,{error:'请求过大'});
-     data.push(chunk);
-    }
-    const body=JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(Buffer.concat(data)));
+    const body=await readJsonBody(req);
+    if(body===null)return respond(413,{error:'请求过大'});
     if(!body||typeof body!=='object'||Array.isArray(body))return respond(400,{error:'无效宿主请求。'});
     if(HOST_FORBIDDEN_ACTIONS.has(body.action))
      return respond(403,{error:'宿主凭证不具备人工审批权限。',code:'HOST_APPROVAL_FORBIDDEN'});
@@ -262,12 +255,9 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
     return respond(403,{error:'宿主凭证禁止调用人工审批端点。',code:'HOST_TOKEN_FORBIDDEN'});
    if(!sameSecret(token,operatorApprovalToken))
     return respond(403,{error:'请从本机启动窗口打开实验台。',code:'OPERATOR_AUTH_REQUIRED'});
-   const data=[];let size=0;
-   for await(const chunk of req){
-    if((size+=chunk.length)>48000)return respond(413,{error:'请求过大'});
-    data.push(chunk);
-   }
-   const result=await action(JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(Buffer.concat(data))));
+   const body=await readJsonBody(req);
+   if(body===null)return respond(413,{error:'请求过大'});
+   const result=await action(body);
    respond(200,result);
   }catch(e){
    if(e?.statusCode===403)return respond(403,{error:e.message,...(e.code?{code:e.code}:{})});

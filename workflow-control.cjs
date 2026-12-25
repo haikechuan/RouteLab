@@ -243,4 +243,4 @@ function createWorkflowControl({base,limits,profile,ledger,scan,work,env=process
  }
  return {peer,list,hostStatus,operator,close,mode};
 }
-module.exports={createWorkflowControl,actions,formats,RUN_MODES};
+module.exports={createWorkflowControl,sameSecret,actions,formats,RUN_MODES};

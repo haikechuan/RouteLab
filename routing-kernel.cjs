@@ -102,12 +102,12 @@ function resolveSupportedEffort(target,availableEfforts){
  for(let i=idx-1;i>=0;i--)if(availableEfforts.includes(order[i]))return order[i];
  return availableEfforts[0];
 }
-function defaultParamDelivery(adapter){
- const caps=adapter?.paramCapabilities;
+function resolveParamDetails(caps,adapter){
  const re=caps?.reasoningEffort??(adapter?.efforts?'native_param':'prompt_guard');
  const mo=caps?.maxOutputTokens??'prompt_guard';
  return {mode:re==='native_param'?'native_param':'prompt_guard',reasoningEffort:re,maxOutputTokens:mo};
 }
+const defaultParamDelivery=adapter=>resolveParamDetails(adapter?.paramCapabilities,adapter);
 function computeOutputCeiling({role='general',difficulty='medium',reasoningEffort='low',estimatedOutputTokens=6000,bumpFactor=1}={}){
  if(!ROLES.includes(role))throw codedError('无效任务角色','INVALID_ROLE');
  if(!DIFFICULTIES.includes(difficulty))throw codedError('无效任务难度','INVALID_DIFFICULTY');
@@ -243,6 +243,31 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
 
  function buildCandidates(budgetContext,shared,task){
   const roleAbilityIdx=ROLE_ABILITY_INDEX[task?.role]??ROLE_ABILITY_INDEX.general;
+  const makeCand=(poolId,c,adapter)=>{
+   const ident=adapter?adapters.identityOf(poolId,shared?.poolGroups):{
+    adapterId:c.adapterId??poolId,poolId,budgetGroupId:c.budgetGroupId??poolId
+   };
+   const adapterId=c.adapterId??ident.adapterId;
+   const budgetGroupId=c.budgetGroupId??ident.budgetGroupId;
+   if(adapters.isForbiddenKey(adapterId)||adapters.isForbiddenKey(budgetGroupId))
+    throw codedError('候选身份含非法键名','FORBIDDEN_KEY');
+   const bg=c.budgetGroup??shared?.budgetGroups?.[budgetGroupId]??null;
+   const pw=c.poolWindow??shared?.pools?.[poolId]??null;
+   return {
+    adapterId,poolId,budgetGroupId,
+    model:c.model??adapter?.models?.[0]??'default',
+    ability:isSafeNonNegInt(c.ability,100)?c.ability:(adapter?.abilities?.[roleAbilityIdx]??85),
+    startupTokens:isSafeNonNegInt(c.startupTokens)?c.startupTokens:(adapter?.startupTokens??2400),
+    availableEfforts:Array.isArray(c.availableEfforts)?[...c.availableEfforts]:
+     (Array.isArray(adapter?.efforts)?[...adapter.efforts]:['low','medium','high']),
+    paramDetails:c.paramCapabilities?resolveParamDetails(c.paramCapabilities,adapter):defaultParamDelivery(adapter),
+    remaining:{
+     calls:tightest(c.remaining?.calls??pw?.remaining?.calls??null,bg?.remaining?.calls??null),
+     tokens:tightest(c.remaining?.tokens??pw?.remaining?.tokens??null,bg?.remaining?.tokens??null)
+    },
+    frozen:!!(c.frozen||bg?.frozen||shared?.blockedGroups?.includes(budgetGroupId)||shared?.blocked?.includes(poolId))
+   };
+  };
   if(Array.isArray(budgetContext?.candidates)){
    return budgetContext.candidates.map(c=>{
     if(!c||typeof c!=='object'||Array.isArray(c))throw codedError('无效候选资源','INVALID_CANDIDATE');
@@ -251,67 +276,12 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
     const okPool=typeof adapters.validPoolId==='function'?adapters.validPoolId(poolId):adapters.validSlug(poolId);
     if(typeof poolId!=='string'||adapters.isForbiddenKey(poolId)||!okPool)
      throw codedError('无效候选池编号','INVALID_CANDIDATE');
-    const adapter=adapters.get(poolId);
-    const ident=adapter?adapters.identityOf(poolId,shared?.poolGroups):{
-     adapterId:c.adapterId??poolId,
-     poolId,
-     budgetGroupId:c.budgetGroupId??poolId
-    };
-    const adapterId=c.adapterId??ident.adapterId;
-    const budgetGroupId=c.budgetGroupId??ident.budgetGroupId;
-    if(adapters.isForbiddenKey(adapterId)||adapters.isForbiddenKey(budgetGroupId))
-     throw codedError('候选身份含非法键名','FORBIDDEN_KEY');
-    const availableEfforts=Array.isArray(c.availableEfforts)?[...c.availableEfforts]:
-     (Array.isArray(adapter?.efforts)?[...adapter.efforts]:['low','medium','high']);
-    const paramDetails=c.paramCapabilities?{
-     mode:c.paramCapabilities.reasoningEffort==='native_param'?'native_param':'prompt_guard',
-     reasoningEffort:c.paramCapabilities.reasoningEffort??'prompt_guard',
-     maxOutputTokens:c.paramCapabilities.maxOutputTokens??'prompt_guard'
-    }:defaultParamDelivery(adapter);
-    const bg=c.budgetGroup??shared?.budgetGroups?.[budgetGroupId]??null;
-    const pw=c.poolWindow??shared?.pools?.[poolId]??null;
-    const frozen=!!(c.frozen||bg?.frozen||shared?.blockedGroups?.includes(budgetGroupId)||shared?.blocked?.includes(poolId));
-    return {
-     adapterId,
-     poolId,
-     budgetGroupId,
-     model:c.model??adapter?.models?.[0]??'default',
-     ability:isSafeNonNegInt(c.ability,100)?c.ability:(adapter?.abilities?.[roleAbilityIdx]??85),
-     startupTokens:isSafeNonNegInt(c.startupTokens)?c.startupTokens:(adapter?.startupTokens??2400),
-     availableEfforts,
-     paramDetails,
-     remaining:{
-      calls:tightest(c.remaining?.calls??pw?.remaining?.calls??null,bg?.remaining?.calls??null),
-      tokens:tightest(c.remaining?.tokens??pw?.remaining?.tokens??null,bg?.remaining?.tokens??null)
-     },
-     frozen
-    };
+    return makeCand(poolId,c,adapters.get(poolId));
    });
   }
-  const list=[];
-  for(const a of adapters.all()){
-   if(a.legacy||!a.cli||(typeof adapters.isEnabled==='function'&&!adapters.isEnabled(a)))continue;
-   const ident=adapters.identityOf(a.id,shared?.poolGroups);
-   const bg=shared?.budgetGroups?.[ident.budgetGroupId]??null;
-   const pw=shared?.pools?.[a.id]??null;
-   const frozen=!!(bg?.frozen||shared?.blockedGroups?.includes(ident.budgetGroupId)||shared?.blocked?.includes(a.id));
-   list.push({
-    adapterId:ident.adapterId,
-    poolId:ident.poolId,
-    budgetGroupId:ident.budgetGroupId,
-    model:a.models?.[0]??'default',
-    ability:a.abilities?.[roleAbilityIdx]??85,
-    startupTokens:a.startupTokens??2400,
-    availableEfforts:Array.isArray(a.efforts)?[...a.efforts]:['low','medium','high'],
-    paramDetails:defaultParamDelivery(a),
-    remaining:{
-     calls:tightest(pw?.remaining?.calls??null,bg?.remaining?.calls??null),
-     tokens:tightest(pw?.remaining?.tokens??null,bg?.remaining?.tokens??null)
-    },
-    frozen
-   });
-  }
-  return list;
+  return adapters.all()
+   .filter(a=>!a.legacy&&a.cli&&(typeof adapters.isEnabled!=='function'||adapters.isEnabled(a)))
+   .map(a=>makeCand(a.id,{},a));
  }
 
  function resolveShared(budgetContext){
@@ -682,28 +652,23 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
   }
 
   let ledgerState,usageSource,tokens=0,apiCents=receipt.apiCents??0,manual=!!receipt.manual;
-  if(effectiveState==='confirmed'){
+  const isConfirmed=effectiveState==='confirmed'||effectiveState==='manual_estimated';
+  if(isConfirmed){
    tokens=receipt.tokens??receipt.usage?.total;
    if(!isSafeNonNegInt(tokens)||tokens<=0)
     return {ok:false,applied:false,duplicate:false,code:'INVALID_SAFE_INTEGER',callId};
-   usageSource=receipt.usageSource??'official_receipt';
-   if(!['official_receipt','verified_bill'].includes(usageSource))
+   usageSource=effectiveState==='manual_estimated'?'manual_estimate':(receipt.usageSource??'official_receipt');
+   if(effectiveState==='confirmed'&&!['official_receipt','verified_bill'].includes(usageSource))
     return {ok:false,applied:false,duplicate:false,code:'INVALID_USAGE_SOURCE',callId};
-   ledgerState='confirmed';
-  }else if(effectiveState==='manual_estimated'){
-   tokens=receipt.tokens??receipt.usage?.total;
-   if(!isSafeNonNegInt(tokens)||tokens<=0)
-    return {ok:false,applied:false,duplicate:false,code:'INVALID_SAFE_INTEGER',callId};
-   usageSource='manual_estimate';
    ledgerState='confirmed';
   }else if(effectiveState==='unknown_frozen'||effectiveState==='unknown'){
    ledgerState='unknown';
    usageSource='unknown';
-   tokens=0;apiCents=0;
+   apiCents=0;
   }else{
    ledgerState='not_submitted';
    usageSource=null;
-   tokens=0;apiCents=0;
+   apiCents=0;
   }
 
   const inputTokens=receipt.inputTokens??receipt.usage?.input;

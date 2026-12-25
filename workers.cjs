@@ -114,22 +114,16 @@ async function command(id,model,message,signal,effort,submit){
     const durationMs=Math.max(0,Date.now()-startedAt);
     const missingUsage=!result.usage;
     const emptyOut=typeof result.content!=='string'||!result.content.trim();
+    const makeDiag=error=>buildFailureDiagnostic({
+     adapterId:id,exitCode:code,timedOut:false,durationMs,error,stdout:data,stderr:err,
+     usage:result.usage,content:result.content,decoderDiagnostic:result.diagnostic??null
+    });
     if(code||result.error){
      const classified=classifyFailure(err,data,result.error);
-     const diagnostic=buildFailureDiagnostic({
-      adapterId:id,exitCode:code,timedOut:false,durationMs,
-      error:classified,stdout:data,stderr:err,usage:result.usage,content:result.content,
-      decoderDiagnostic:result.diagnostic??null
-     });
-     return finish({error:classified,usage:result.usage,diagnostic});
+     return finish({error:classified,usage:result.usage,diagnostic:makeDiag(classified)});
     }
     if(missingUsage||emptyOut){
-     const diagnostic=buildFailureDiagnostic({
-      adapterId:id,exitCode:code,timedOut:false,durationMs,
-      error:missingUsage?'missing_usage':'empty_output',stdout:data,stderr:err,
-      usage:result.usage,content:result.content,decoderDiagnostic:result.diagnostic??null
-     });
-     return finish({...result,diagnostic});
+     return finish({...result,diagnostic:makeDiag(missingUsage?'missing_usage':'empty_output')});
     }
     finish(result);
    });

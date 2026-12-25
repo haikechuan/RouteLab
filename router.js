@@ -861,8 +861,12 @@
     hard:{input:20000,output:6000}
   };
   const v2Clamp=(x,lo,hi)=>Math.max(lo,Math.min(hi,x));
+  const v2Round4=n=>Math.round(n*10000)/10000;
+  const v2Round6=n=>Math.round(n*1e6)/1e6;
   const v2Logit=p=>{const q=v2Clamp(p,0.01,0.99);return Math.log(q/(1-q))};
   const v2Sigmoid=z=>1/(1+Math.exp(-z));
+  const v2Sub=(obj,k,d)=>{if(obj[k]!=null)obj[k]=Math.max(0,obj[k]-d)};
+  const v2Fits=(rem,need)=>rem==null||rem>=need;
   function v2NormalizeLevel(lvl){
     if(lvl==='low')return 'easy';
     if(lvl==='high')return 'hard';
@@ -960,7 +964,7 @@
       }
       const rho=tw/Math.max(rw,0.01);
       const phi=v2Clamp(rho<1?(0.15+0.85*rho):Math.pow(rho,1.8),0.15,25.0);
-      windowPhis.push(Math.round(phi*10000)/10000);
+      windowPhis.push(v2Round4(phi));
     }
     const lambda=windowPhis.length?Math.max(...windowPhis):1.0;
     return {blocked:false,lambda,anchor,effectiveMultiplier:anchor*lambda,peakMultiplier:1.0,windowPhis};
@@ -1006,7 +1010,7 @@
     }
     if(d==='easy'&&family?.slot==='workhorse')z+=0.06;
     const p=v2Sigmoid(z)+v2Clamp(Number.isFinite(residual)?residual:0,-0.25,0.15);
-    return Math.round(v2Clamp(p,0.05,0.99)*10000)/10000;
+    return v2Round4(v2Clamp(p,0.05,0.99));
   }
   function v2EstimateRawTokens(family,effort,task,risk){
     const d=risk.effectiveLevel;
@@ -1051,7 +1055,7 @@
       return {blocked:true,reason:'canary_low_risk_only',poolId:poolSnap.poolId,familyId:family.familyId,modelId,effort};
     }
     const rawPassProb=priorPassRate(family,d,effort,task,taskRisk,residual);
-    let passProb=isDegraded?Math.round(v2Clamp(rawPassProb-0.15,0.05,0.99)*10000)/10000:rawPassProb;
+    let passProb=isDegraded?v2Round4(v2Clamp(rawPassProb-0.15,0.05,0.99)):rawPassProb;
     if(isCanary){
       const peerProbs=[];
       for(const pObj of Object.values(snapshot?.pools||{})){
@@ -1067,7 +1071,7 @@
         const med=peerProbs.length%2===1?peerProbs[mid]:(peerProbs[mid-1]+peerProbs[mid])/2;
         capPass=Math.min(med,0.85);
       }
-      passProb=Math.round(Math.min(passProb,capPass)*10000)/10000;
+      passProb=v2Round4(Math.min(passProb,capPass));
     }
     const minPassAdj=v2Clamp(taskRisk.minPassProb+(mode==='quality'?0.02:mode==='value'?-0.03:0),0.5,0.98);
     const cacheRatio=Number.isFinite(policy.cacheRatio)?policy.cacheRatio:(poolSnap.quotaMode==='ledger'?0.65:0.50);
@@ -1096,16 +1100,16 @@
       modelId,
       effort,
       passProb,
-      minPassAdj:Math.round(minPassAdj*10000)/10000,
+      minPassAdj:v2Round4(minPassAdj),
       tokens:tok,
-      rawUsd:Math.round(rawUsd*1e6)/1e6,
-      cShadow:Math.round(cShadow*1e6)/1e6,
+      rawUsd:v2Round6(rawUsd),
+      cShadow:v2Round6(cShadow),
       cVerify,
       cReworkTax,
-      cEscalateTarget:Math.round(cEscalateTarget*1e6)/1e6,
-      ecp:Math.round(ecp*1e6)/1e6,
-      shadowLambda:Math.round(shadow.lambda*10000)/10000,
-      effectiveMultiplier:Math.round(shadow.effectiveMultiplier*10000)/10000,
+      cEscalateTarget:v2Round6(cEscalateTarget),
+      ecp:v2Round6(ecp),
+      shadowLambda:v2Round4(shadow.lambda),
+      effectiveMultiplier:v2Round4(shadow.effectiveMultiplier),
       peakMultiplier:shadow.peakMultiplier
     };
   }
@@ -1137,43 +1141,27 @@
   function v2PoolFits(shadowSnap,poolId,estTokens){
     const p=shadowSnap.pools[poolId];
     if(!p||!p.enabled||p.frozen)return false;
-    if(shadowSnap.workflowBudget.calls!=null&&shadowSnap.workflowBudget.calls<1)return false;
-    if(shadowSnap.workflowBudget.tokens!=null&&shadowSnap.workflowBudget.tokens<estTokens)return false;
-    if(p.remaining.calls!=null&&p.remaining.calls<1)return false;
-    if(p.remaining.tokens!=null&&p.remaining.tokens<estTokens)return false;
-    const bg=shadowSnap.budgetGroups[p.budgetGroupId];
-    if(bg){
-      if(bg.frozen)return false;
-      if(bg.remaining.calls!=null&&bg.remaining.calls<1)return false;
-      if(bg.remaining.tokens!=null&&bg.remaining.tokens<estTokens)return false;
-    }
-    return true;
+    const wf=shadowSnap.workflowBudget,bg=shadowSnap.budgetGroups[p.budgetGroupId];
+    if(bg?.frozen)return false;
+    return [wf,p,bg].every(b=>!b||(v2Fits(b.remaining?.calls??b.calls,1)&&v2Fits(b.remaining?.tokens??b.tokens,estTokens)));
   }
   function v2DebitShadow(shadowSnap,pick,family){
     const est=pick.tokens.totalTokens;
-    if(shadowSnap.workflowBudget.calls!=null)shadowSnap.workflowBudget.calls=Math.max(0,shadowSnap.workflowBudget.calls-1);
-    if(shadowSnap.workflowBudget.tokens!=null)shadowSnap.workflowBudget.tokens=Math.max(0,shadowSnap.workflowBudget.tokens-est);
+    v2Sub(shadowSnap.workflowBudget,'calls',1);v2Sub(shadowSnap.workflowBudget,'tokens',est);
     const p=shadowSnap.pools[pick.poolId];
     if(p){
-      if(p.remaining.calls!=null)p.remaining.calls=Math.max(0,p.remaining.calls-1);
-      if(p.remaining.tokens!=null)p.remaining.tokens=Math.max(0,p.remaining.tokens-est);
+      v2Sub(p.remaining,'calls',1);v2Sub(p.remaining,'tokens',est);
       if(p.kind==='subscription'&&p.quotaMode!=='ledger'){
         const medKey=pick.poolId+'|'+pick.familyId;
         const med=shadowSnap.quotaBurnMedians&&Object.hasOwn(shadowSnap.quotaBurnMedians,medKey)?shadowSnap.quotaBurnMedians[medKey]:null;
         const qw=family?.quotaWeight??1.0;
         const burn5h=Number.isFinite(med?.pct5hPer10k)?med.pct5hPer10k:(qw*0.9);
         const burn7d=Number.isFinite(med?.pct7dPer10k)?med.pct7dPer10k:(qw*0.25);
-        for(const w of p.windows){
-          const delta=(est/10000)*(w.minutes<=300?burn5h:burn7d);
-          w.remaining=Math.max(0,Math.round((w.remaining-delta)*10000)/10000);
-        }
+        for(const w of p.windows)w.remaining=Math.max(0,v2Round4(w.remaining-(est/10000)*(w.minutes<=300?burn5h:burn7d)));
       }
     }
     const bg=shadowSnap.budgetGroups[pick.budgetGroupId];
-    if(bg){
-      if(bg.remaining.calls!=null)bg.remaining.calls=Math.max(0,bg.remaining.calls-1);
-      if(bg.remaining.tokens!=null)bg.remaining.tokens=Math.max(0,bg.remaining.tokens-est);
-    }
+    if(bg){v2Sub(bg.remaining,'calls',1);v2Sub(bg.remaining,'tokens',est)}
   }
   function solveWaveV2(tasks,snapshot,policy={}){
     const list=Array.isArray(tasks)?tasks:[];
@@ -1292,7 +1280,7 @@
       return {ok:false,reason:'max_cascade_reached',cascadeStep:prevStep,compactError};
     }
     const prevPassProb=Number.isFinite(prev.passProb)?prev.passProb:0;
-    const minTargetPassProb=Math.round((prevPassProb+v2MinCascadeJump)*10000)/10000;
+    const minTargetPassProb=v2Round4(prevPassProb+v2MinCascadeJump);
     const res=solveWaveV2([{
       ...(task||{}),
       previousRoute:{model:prev.modelId||prev.model,effort:prev.effort},
@@ -1308,7 +1296,7 @@
       assignment:{
         ...picked,
         cascadeStep:nextStep,
-        passProbJump:Math.round((picked.passProb-prevPassProb)*10000)/10000,
+        passProbJump:v2Round4(picked.passProb-prevPassProb),
         compactError
       },
       cascadeStep:nextStep,
