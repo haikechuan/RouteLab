@@ -62,8 +62,11 @@
         "adapterFingerprint": "b70eceb517619cfea1fceb036383f2865f1c0749493dfec4c91b56c136a9f0d7",
         "verifiedAt": "2026-12-25",
         "probeSummary": {
-          "mode": "baseline_v092",
-          "note": "Stamped during v0.9.3 admission hardening migration"
+          "mode": "verify_model_1shot",
+          "outputTokens": 39,
+          "totalTokens": 34845,
+          "durationMs": 24807,
+          "usageSource": "official_receipt"
         }
       }
     },
@@ -114,8 +117,11 @@
         "adapterFingerprint": "b70eceb517619cfea1fceb036383f2865f1c0749493dfec4c91b56c136a9f0d7",
         "verifiedAt": "2026-12-25",
         "probeSummary": {
-          "mode": "baseline_v092",
-          "note": "Stamped during v0.9.3 admission hardening migration"
+          "mode": "verify_model_1shot",
+          "outputTokens": 111,
+          "totalTokens": 34952,
+          "durationMs": 16662,
+          "usageSource": "official_receipt"
         }
       }
     },
@@ -166,8 +172,11 @@
         "adapterFingerprint": "b70eceb517619cfea1fceb036383f2865f1c0749493dfec4c91b56c136a9f0d7",
         "verifiedAt": "2026-12-25",
         "probeSummary": {
-          "mode": "baseline_v092",
-          "note": "Stamped during v0.9.3 admission hardening migration"
+          "mode": "verify_model_1shot",
+          "outputTokens": 39,
+          "totalTokens": 34851,
+          "durationMs": 16454,
+          "usageSource": "official_receipt"
         }
       }
     },
@@ -270,8 +279,11 @@
         "adapterFingerprint": "b70eceb517619cfea1fceb036383f2865f1c0749493dfec4c91b56c136a9f0d7",
         "verifiedAt": "2026-12-25",
         "probeSummary": {
-          "mode": "baseline_v092",
-          "note": "Stamped during v0.9.3 admission hardening migration"
+          "mode": "verify_model_1shot",
+          "outputTokens": 91,
+          "totalTokens": 49134,
+          "durationMs": 14253,
+          "usageSource": "official_receipt"
         }
       }
     },
@@ -323,8 +335,11 @@
         "adapterFingerprint": "b70eceb517619cfea1fceb036383f2865f1c0749493dfec4c91b56c136a9f0d7",
         "verifiedAt": "2026-12-25",
         "probeSummary": {
-          "mode": "baseline_v092",
-          "note": "Stamped during v0.9.3 admission hardening migration"
+          "mode": "verify_model_1shot",
+          "outputTokens": 91,
+          "totalTokens": 49128,
+          "durationMs": 12294,
+          "usageSource": "official_receipt"
         }
       }
     },
@@ -862,8 +877,11 @@
         "adapterFingerprint": "765b27571546d709c489a11cbf2dca1b2077c1ff6a75ac28ec9a8bdd5fdf63a2",
         "verifiedAt": "2026-12-25",
         "probeSummary": {
-          "mode": "baseline_v092",
-          "note": "Stamped during v0.9.3 admission hardening migration"
+          "mode": "verify_model_1shot",
+          "outputTokens": 11,
+          "totalTokens": 2706,
+          "durationMs": 3571,
+          "usageSource": "official_receipt"
         }
       }
     },
@@ -927,8 +945,11 @@
         "adapterFingerprint": "765b27571546d709c489a11cbf2dca1b2077c1ff6a75ac28ec9a8bdd5fdf63a2",
         "verifiedAt": "2026-12-25",
         "probeSummary": {
-          "mode": "baseline_v092",
-          "note": "Stamped during v0.9.3 admission hardening migration"
+          "mode": "verify_model_1shot",
+          "outputTokens": 11,
+          "totalTokens": 2706,
+          "durationMs": 3016,
+          "usageSource": "official_receipt"
         }
       }
     },
@@ -980,8 +1001,11 @@
         "adapterFingerprint": "8913102bb61ade1722d5e4fb62ff32f25692717407480d672a3dfb2106b50f2b",
         "verifiedAt": "2026-12-25",
         "probeSummary": {
-          "mode": "baseline_v092",
-          "note": "Stamped during v0.9.3 admission hardening migration"
+          "mode": "verify_model_1shot",
+          "outputTokens": 19,
+          "totalTokens": 423,
+          "durationMs": 11722,
+          "usageSource": "completed_responses"
         }
       }
     },
