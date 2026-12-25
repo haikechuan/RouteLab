@@ -12,7 +12,8 @@ const help='RouteLab '+version+'\n'+
   '  node cli.cjs --config | --codex | --dsh  --gateway  （连接本机实验台）\n'+
   '  node cli.cjs --config --execute 已有输出目录 [--profile 文件]\n'+
   '  node cli.cjs --fact-requests [--registry 文件]\n'+
-  '  node cli.cjs --apply-fact-proposal 提案.json [--confirm-diff 摘要] [--registry 文件] [--snapshot-dir 目录]\n'+
+  '  node cli.cjs --apply-fact-proposal 提案.json [--confirm-diff 摘要] [--ack-anomaly] [--verify] [--registry 文件] [--snapshot-dir 目录]\n'+
+  '  node cli.cjs --verify-model <poolId:modelId> [--effort 强度] [--dry-run] [--registry 文件] [--snapshot-dir 目录]\n'+
   '  node cli.cjs --rollback-registry [--snapshot 快照名] [--registry 文件] [--snapshot-dir 目录]\n'+
   '  node cli.cjs --help | --version\n'+
   '--alma 额外读取本机 Alma 模型与月度用量，默认不访问宿主接口。\n'+
@@ -28,6 +29,7 @@ function options(args){
    profile:{type:'string'},stdin:flag,scan:flag,desktop:flag,config:flag,codex:flag,dsh:flag,
    board:flag,alma:flag,gateway:flag,execute:{type:'string'},autoloop:{type:'string'},
    'fact-requests':flag,'apply-fact-proposal':{type:'string'},'confirm-diff':{type:'string'},
+   'ack-anomaly':flag,verify:flag,'verify-model':{type:'string'},model:{type:'string'},effort:{type:'string'},'dry-run':flag,
    'rollback-registry':flag,snapshot:{type:'string'},registry:{type:'string'},'snapshot-dir':{type:'string'}
   }});
  }catch{
@@ -41,7 +43,7 @@ function options(args){
   if(names.length!==1)throw Error('帮助、版本与宿主模式必须单独使用。');
   return v;
  }
- const modes=['config','codex','dsh','scan','desktop','stdin','fact-requests','apply-fact-proposal','rollback-registry'].filter(name=>v[name]!==undefined&&v[name]!==false);
+ const modes=['config','codex','dsh','scan','desktop','stdin','fact-requests','apply-fact-proposal','verify-model','rollback-registry'].filter(name=>v[name]!==undefined&&v[name]!==false);
  if(modes.length>1)throw Error('请只选一个输出或输入模式。');
  if([v.demo,v.live,v['verified-only']].filter(Boolean).length>1)throw Error('资源来源选项互斥。');
  if(v.profile!==undefined){
@@ -60,7 +62,7 @@ function options(args){
   if(!v['snapshot-dir'].trim()||/[\x00-\x1f\x7f]/.test(v['snapshot-dir']))throw Error('请提供有效的快照目录。');
   v['snapshot-dir']=path.resolve(v['snapshot-dir']);
  }
- if(v.demo&&(v.profile||v.scan||v.desktop||v.alma||v['fact-requests']||v['apply-fact-proposal']||v['rollback-registry']))throw Error('模拟模式与本机采集、配置文件互斥。');
+ if(v.demo&&(v.profile||v.scan||v.desktop||v.alma||v['fact-requests']||v['apply-fact-proposal']||v['verify-model']||v['rollback-registry']))throw Error('模拟模式与本机采集、配置文件互斥。');
  if(v.gateway&&(!(v.config||v.codex||v.dsh)||names.length!==2))throw Error('--gateway 仅与一种宿主配置输出选项搭配。');
  if(v.execute!==undefined){
   if(!(v.config||v.codex||v.dsh)||v.demo||!v.execute.trim())throw Error('--execute 仅用于打印本机执行配置。');
@@ -166,8 +168,43 @@ async function main(args){
    proposal,
    ...(v.registry?{registryPath:v.registry}:{}),
    ...(v['snapshot-dir']?{snapshotDir:v['snapshot-dir']}:{}),
-   confirmDiff:v['confirm-diff']||null
+   confirmDiff:v['confirm-diff']||null,
+   ackAnomaly:v['ack-anomaly']===true
   });
+  if(v.verify&&res.applied){
+   const verifications=[];
+   for(const m of proposal.models||[]){
+    const poolId=m.pool||proposal.cli;
+    const eff=v.effort||m.defaultEffort||null;
+    const vRes=await ops.verifyModelLive({
+     poolId,modelId:m.familyId,effort:eff,
+     ...(v.registry?{registryPath:v.registry}:{}),
+     ...(v['snapshot-dir']?{snapshotDir:v['snapshot-dir']}:{}),
+     dryRun:v['dry-run']===true
+    });
+    verifications.push(vRes);
+   }
+   return JSON.stringify({apply:res,verifications},null,2);
+  }
+  return JSON.stringify(res,null,2);
+ }
+ if(v['verify-model']){
+  const ops=require('./registry-ops.cjs');
+  const spec=v['verify-model'].trim();
+  let poolId=spec,modelId=v.model||null;
+  if(!modelId&&spec.includes(':')){
+   const idx=spec.indexOf(':');
+   poolId=spec.slice(0,idx).trim();
+   modelId=spec.slice(idx+1).trim();
+  }
+  if(!poolId||!modelId)throw Error('用法：--verify-model <poolId:modelId> 或 --verify-model <poolId> --model <modelId>');
+  const res=await ops.verifyModelLive({
+   poolId,modelId,effort:v.effort||null,
+   ...(v.registry?{registryPath:v.registry}:{}),
+   ...(v['snapshot-dir']?{snapshotDir:v['snapshot-dir']}:{}),
+   dryRun:v['dry-run']===true
+  });
+  if(!res.ok)process.exitCode=1;
   return JSON.stringify(res,null,2);
  }
  if(v['rollback-registry']){

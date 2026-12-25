@@ -308,4 +308,17 @@ function writeDiagnosticBundle({base,runId,stepId,diagnostic}){
  }
  return {runId,stepId,relativePath:path.posix.join('diagnostics',runId,file),path:path.join(dir,file),sha256};
 }
-module.exports={fitsPrompt,classifyFailure,applyOutputGovernance,classifyOutputFailure,redactSnippet,buildFailureDiagnostic,writeDiagnosticBundle,work,tokens,normalizeUsage,decode,artifact,invocation,envForWorker};
+async function probeOnce({id,model,effort=null,signal,timeoutSeconds=35,promptText='仅输出 JSON 对象 {"content":"ROUTELAB_PROBE_OK"}，禁止解释与调用工具。'}){
+ const timeout=AbortSignal.timeout(timeoutSeconds*1000);
+ const stop=signal?AbortSignal.any([signal,timeout]):timeout;
+ const startedAt=Date.now();
+ try{
+  const r=await command(id,model,promptText,stop,effort,()=>{});
+  const durationMs=Math.max(0,Date.now()-startedAt);
+  if(!stop.aborted)return {...r,durationMs};
+  return {error:signal?.aborted?'cancelled':'timeout',usage:r.usage??null,durationMs};
+ }catch(err){
+  return {error:signal?.aborted?'cancelled':timeout.aborted?'timeout':'transport',durationMs:Math.max(0,Date.now()-startedAt)};
+ }
+}
+module.exports={fitsPrompt,classifyFailure,applyOutputGovernance,classifyOutputFailure,redactSnippet,buildFailureDiagnostic,writeDiagnosticBundle,work,probeOnce,tokens,normalizeUsage,decode,artifact,invocation,envForWorker};
