@@ -26,7 +26,7 @@
 - [x] 更新 `CHANGELOG.md`、`验证报告.md` 与 `NEXT.md` 的 `v0.9.2` 候选发布准备文档。
 - [x] Phase 3（离线接入与本机只读探测）：接入 MiniMax Code（`mcode`）沙箱适配器、`mcodeTokens()`、`readMcode()`、`MCODE_DISABLE_TELEMETRY=1`、`account_on_hold` 分类、Routing Kernel v2.0 快照与 `MiniMax-M3` 1M 上下文溢价守卫，通过 `bench/check.cjs` 31/31、全部 `p0/p1/p2` 13/13 与只读 `node cli.cjs --scan`（`5,619ms`、`cliReady: true`、`protocolCheck` 3/3 true）。
 - [ ] 待 `2026-12-27 11:43` Codex 周配额重置后补跑 `agy + codex` 跨 CLI 闭环，经维护者确认后再合入 `main` 并打 `v0.9.2` 标签。
-- [ ] 可选：经操作人显式设置 `ROUTELAB_MCODE_LOGIN_CONFIRMED=1` 后做 1 次 `mcode` 受控真机调用核验官方回执与 `usageSource`。
+- [x] 可选：经操作人显式设置 `ROUTELAB_MCODE_LOGIN_CONFIRMED=1` 完成 `mcode` 受控真机核验，修复默认 `providerId`（`minimax_api` → `minimax`），核验官方回执 `official_receipt` / `stream.usageSource: "completed_responses"`（`771` Token、产物 8/8 通过、账本干净结算）。
 
 ## v0.9.1 L1 路由内核与预算治理（已发布）
 
