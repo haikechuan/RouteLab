@@ -44,6 +44,13 @@ function options(args){
   return v;
  }
  const modes=['config','codex','dsh','scan','desktop','stdin','fact-requests','apply-fact-proposal','verify-model','rollback-registry'].filter(name=>v[name]!==undefined&&v[name]!==false);
+ if(v['dry-run']){
+  require('./registry-ops.cjs').checkDryRun({dryRun:true,confirmDiff:v['confirm-diff'],snapshotDir:v['snapshot-dir'],
+   snapshotFile:v.snapshot,verify:v.verify,rollback:v['rollback-registry'],write:v.execute!==undefined,ackAnomaly:v['ack-anomaly']});
+  if(!v['apply-fact-proposal']&&!v['verify-model'])throw Error('--dry-run 仅用于提案预览或模型契约检查。');
+ }
+ if(v.verify&&(!v['apply-fact-proposal']||!v['confirm-diff']))throw Error('--verify 需要已确认的提案。');
+ if(v['confirm-diff']!==undefined&&(!v['apply-fact-proposal']||!v['confirm-diff']))throw Error('需要有效的提案和摘要。');
  if(modes.length>1)throw Error('请只选一个输出或输入模式。');
  if([v.demo,v.live,v['verified-only']].filter(Boolean).length>1)throw Error('资源来源选项互斥。');
  for(const [key,label] of [
@@ -158,7 +165,8 @@ async function main(args){
   const ops=require('./registry-ops.cjs');
   const proposal=JSON.parse(fs.readFileSync(v['apply-fact-proposal'],'utf8'));
   const opts=regOpts(v);
-  const res=ops.applyFactProposal({proposal,...opts,confirmDiff:v['confirm-diff']||null,ackAnomaly:v['ack-anomaly']===true});
+  const res=ops.applyFactProposal({proposal,...opts,dryRun:v['dry-run']===true,confirmDiff:v['confirm-diff']||null,ackAnomaly:v['ack-anomaly']===true});
+  if(!res.ok)process.exitCode=1;
   if(v.verify&&res.applied){
    const verifications=[];
    for(const m of proposal.models||[]){
@@ -166,6 +174,7 @@ async function main(args){
      poolId:m.pool||proposal.cli,modelId:m.familyId,effort:v.effort||m.defaultEffort||null,...opts,dryRun:v['dry-run']===true
     }));
    }
+   if(verifications.some(r=>!r.ok||!r.verified))process.exitCode=1;
    return JSON.stringify({apply:res,verifications},null,2);
   }
   return JSON.stringify(res,null,2);

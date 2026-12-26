@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const MF = require('./model-filter.cjs');
 const { home } = require('./ledger.cjs');
 
-const SNAPSHOT_FILE_RE = /^\d{8}T\d{6}Z-[a-f0-9]{8}-[a-f0-9]{8}\.json$/;
+const SNAPSHOT_FILE_RE = /^(\d{8}T\d{6}\.\d{3}Z)-(\d{12})-([a-f0-9]{64})\.json$/;
 const HEX64_RE = /^[a-f0-9]{64}$/;
 
 function sha256Hex(raw) {
@@ -76,14 +76,26 @@ function atomicWriteFile(targetPath, content) {
   }
 }
 
-function listRegistrySnapshots({ snapshotDir = defaultSnapshotDir() } = {}) {
+function registryIdOf(file) {
+  const real = fs.realpathSync.native(file);
+  return sha256Hex(process.platform === 'win32' ? real.toLowerCase() : real);
+}
+
+function listRegistrySnapshots({ registryPath = defaultRegistryPath(), snapshotDir = defaultSnapshotDir() } = {}) {
   const resolved = path.resolve(snapshotDir);
   const st = assertNotSymlinkIfExists(resolved);
   if (!st || !st.isDirectory()) return [];
+  const owner = registryIdOf(registryPath);
   return fs.readdirSync(resolved)
-    .filter(name => SNAPSHOT_FILE_RE.test(name))
-    .sort()
-    .reverse();
+    .filter(name => SNAPSHOT_FILE_RE.exec(name)?.[3] === owner)
+    .sort().reverse();
+}
+
+function checkDryRun({ dryRun, confirmDiff, snapshotDir, snapshotFile, verify, write, rollback, ackAnomaly }) {
+  if (dryRun && (confirmDiff != null || snapshotDir != null || snapshotFile != null ||
+      verify || write || rollback || ackAnomaly)) {
+    throw codedError('--dry-run 与写入、确认、验活及快照参数互斥。', 'DRY_RUN_CONFLICT');
+  }
 }
 
 function loadValidatedRegistry(registryPath) {
@@ -96,52 +108,57 @@ function loadValidatedRegistry(registryPath) {
   return { resolvedReg, currentRaw, currentRegistry };
 }
 
-function commitRegistryUpdate({
-  resolvedReg,
-  currentRaw,
-  currentRegistry,
-  nextRegistry,
-  snapshotDir,
-  diffDigest,
-  diff,
-  nowMs
-}) {
-  const resolvedSnapDir = ensureSnapshotDir(snapshotDir);
-  const beforeSha256 = sha256Hex(currentRaw);
-  const nextRaw = JSON.stringify(nextRegistry, null, 2) + '\n';
-  const afterSha256 = sha256Hex(nextRaw);
-  const stamp = new Date(nowMs).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
-  const snapshotName = `${stamp}-${beforeSha256.slice(0, 8)}-${crypto.randomUUID().slice(0, 8)}.json`;
-  const snapshotPath = path.join(resolvedSnapDir, snapshotName);
-  const snapshotPayload = JSON.stringify({
-    snapshotSchemaVersion: 1,
-    createdAt: new Date(nowMs).toISOString(),
-    beforeSha256,
-    afterSha256,
-    diffDigest: diffDigest || sha256Hex(JSON.stringify({ diff, afterSha256 })),
-    diff,
-    registry: currentRegistry,
-    rawRegistry: currentRaw
-  }, null, 2) + '\n';
-  const fd = fs.openSync(snapshotPath, 'wx', 0o600);
+// Lock only the compare/backup/replace interval. A probe never holds a writer lock.
+function commitRegistryUpdate(opts) {
+  const { resolvedReg, currentRaw } = opts;
+  const lock = fs.realpathSync.native(resolvedReg) + '.lock';
+  let fd;
   try {
-    fs.writeFileSync(fd, snapshotPayload, 'utf8');
-    fs.fsyncSync(fd);
+    fd = fs.openSync(lock, 'wx', 0o600);
+  } catch (err) {
+    if (err.code === 'EEXIST') throw codedError('注册表正在写入。', 'REGISTRY_BUSY');
+    throw err;
+  }
+  try {
+    assertNotSymlinkIfExists(resolvedReg);
+    if (fs.readFileSync(resolvedReg, 'utf8') !== currentRaw) {
+      throw codedError('注册表在操作期间改变，请重新核对。', 'REGISTRY_CONFLICT');
+    }
+    return backupAndReplace(opts);
   } finally {
     fs.closeSync(fd);
+    fs.unlinkSync(lock);
   }
+}
+
+function backupAndReplace({ resolvedReg, currentRaw, currentRegistry, nextRegistry,
+  snapshotDir = defaultSnapshotDir(), diffDigest, diff, nowMs, restoredRaw }) {
+  const dir = ensureSnapshotDir(snapshotDir);
+  const registryId = registryIdOf(resolvedReg);
+  const beforeSha256 = sha256Hex(currentRaw);
+  const nextRaw = restoredRaw ?? (JSON.stringify(nextRegistry, null, 2) + '\n');
+  const afterSha256 = sha256Hex(nextRaw);
+  const createdAt = new Date(nowMs).toISOString();
+  const previous = listRegistrySnapshots({ registryPath: resolvedReg, snapshotDir: dir })[0];
+  const [, lastTime, index] = SNAPSHOT_FILE_RE.exec(previous) || [];
+  const stamp = createdAt.replace(/[-:]/g, '');
+  const sequence = String(Number(index || 0) + 1).padStart(12, '0');
+  const snapshotName = [lastTime > stamp ? lastTime : stamp, sequence, registryId].join('-') + '.json';
+  const snapshotPath = path.join(dir, snapshotName);
+  const snapshotPayload = JSON.stringify({
+    snapshotSchemaVersion: 2, registryId, createdAt, beforeSha256, afterSha256,
+    diffDigest: diffDigest || sha256Hex(JSON.stringify({ diff, afterSha256 })),
+    diff, registry: currentRegistry, rawRegistry: currentRaw
+  }, null, 2) + '\n';
+  fs.writeFileSync(snapshotPath, snapshotPayload, { flag: 'wx', mode: 0o600, flush: true });
   atomicWriteFile(resolvedReg, nextRaw);
   return { snapshotFile: snapshotName, snapshotPath, beforeSha256, afterSha256 };
 }
 
-function applyFactProposal({
-  proposal,
-  registryPath = defaultRegistryPath(),
-  snapshotDir = defaultSnapshotDir(),
-  confirmDiff = null,
-  ackAnomaly = false,
-  nowMs = Date.now()
-} = {}) {
+function applyFactProposal(options = {}) {
+  checkDryRun(options);
+  const { proposal, registryPath = defaultRegistryPath(), snapshotDir, confirmDiff = null,
+    ackAnomaly = false, nowMs = Date.now() } = options;
   const { resolvedReg, currentRaw, currentRegistry } = loadValidatedRegistry(registryPath);
   const plan = MF.planFactProposalApply(proposal, currentRegistry, { ackAnomaly });
   if (!plan.ok) {
@@ -194,60 +211,47 @@ function applyFactProposal({
   };
 }
 
-function rollbackModelRegistry({
-  registryPath = defaultRegistryPath(),
-  snapshotDir = defaultSnapshotDir(),
-  snapshotFile = null
-} = {}) {
-  const resolvedReg = path.resolve(registryPath);
-  assertNotSymlinkIfExists(resolvedReg);
-  const resolvedSnapDir = path.resolve(snapshotDir);
-  const dirStat = assertNotSymlinkIfExists(resolvedSnapDir);
-  if (!dirStat || !dirStat.isDirectory()) {
+function rollbackModelRegistry(options = {}) {
+  checkDryRun({ ...options, rollback: true });
+  const { registryPath = defaultRegistryPath(), snapshotDir = defaultSnapshotDir(),
+    snapshotFile, nowMs = Date.now() } = options;
+  const base = loadValidatedRegistry(registryPath);
+  const owner = registryIdOf(base.resolvedReg);
+  const dir = path.resolve(snapshotDir);
+  if (!assertNotSymlinkIfExists(dir)?.isDirectory()) {
     throw codedError('找不到快照目录。', 'SNAPSHOT_DIR_MISSING');
   }
-  const selected = snapshotFile || listRegistrySnapshots({ snapshotDir: resolvedSnapDir })[0];
-  if (!selected || typeof selected !== 'string' || !SNAPSHOT_FILE_RE.test(selected)) {
+  const selected = snapshotFile ?? listRegistrySnapshots({ registryPath, snapshotDir })[0];
+  if (typeof selected !== 'string' || !SNAPSHOT_FILE_RE.test(selected)) {
     throw codedError('没有可用的有效回滚快照。', 'INVALID_SNAPSHOT');
   }
-  const snapshotPath = path.join(resolvedSnapDir, selected);
-  const snapStat = assertNotSymlinkIfExists(snapshotPath);
-  if (!snapStat || !snapStat.isFile()) {
-    throw codedError('回滚快照文件不存在或无效。', 'INVALID_SNAPSHOT');
+  const snapshotPath = path.join(dir, selected);
+  if (!assertNotSymlinkIfExists(snapshotPath)?.isFile()) {
+    throw codedError('快照文件不存在或无效。', 'INVALID_SNAPSHOT');
   }
   const snap = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
-  if (!snap || snap.snapshotSchemaVersion !== 1 || !snap.registry) {
-    throw codedError('回滚快照结构无效。', 'INVALID_SNAPSHOT');
+  if (SNAPSHOT_FILE_RE.exec(selected)[3] !== owner || snap?.registryId !== owner) {
+    throw codedError('回滚快照不属于当前注册表。', 'SNAPSHOT_OWNER_MISMATCH');
   }
-  MF.validateRegistry(snap.registry);
-  const restoredRaw = typeof snap.rawRegistry === 'string'
-    ? snap.rawRegistry
-    : (JSON.stringify(snap.registry, null, 2) + '\n');
-  const restoredSha256 = sha256Hex(restoredRaw);
-  if (typeof snap.beforeSha256 === 'string' && HEX64_RE.test(snap.beforeSha256) &&
-      !sameHex(restoredSha256, snap.beforeSha256)) {
+  if (snap.snapshotSchemaVersion !== 2 || typeof snap.rawRegistry !== 'string' ||
+      !sameHex(sha256Hex(snap.rawRegistry), snap.beforeSha256)) {
     throw codedError('回滚快照哈希核验失败。', 'SNAPSHOT_HASH_MISMATCH');
   }
-  atomicWriteFile(resolvedReg, restoredRaw);
-  return {
-    ok: true,
-    rolledBack: true,
-    snapshotFile: selected,
-    restoredSha256,
-    verifiedAt: snap.registry.verifiedAt
-  };
+  const restored = JSON.parse(snap.rawRegistry);
+  MF.validateRegistry(restored);
+  if (JSON.stringify(restored) !== JSON.stringify(snap.registry)) {
+    throw codedError('回滚快照内容不一致。', 'INVALID_SNAPSHOT');
+  }
+  const backup = commitRegistryUpdate({ ...base, snapshotDir, nowMs, restoredRaw: snap.rawRegistry,
+    diff: { rollback: selected } });
+  return { ok: true, rolledBack: true, snapshotFile: selected, backupSnapshotFile: backup.snapshotFile,
+    restoredSha256: backup.afterSha256, verifiedAt: restored.verifiedAt };
 }
 
-function recordModelVerification({
-  poolId,
-  familyId,
-  adapterFingerprint,
-  probeSummary,
-  registryPath = defaultRegistryPath(),
-  snapshotDir = defaultSnapshotDir(),
-  nowMs = Date.now()
-} = {}) {
-  const { resolvedReg, currentRaw, currentRegistry } = loadValidatedRegistry(registryPath);
+function recordModelVerification(options) {
+  checkDryRun({ ...options, write: true });
+  const { poolId, familyId, adapterFingerprint, probeSummary, snapshotDir, nowMs,
+    base: { resolvedReg, currentRaw, currentRegistry } } = options;
   if (!currentRegistry.families || !Object.hasOwn(currentRegistry.families, familyId)) {
     throw codedError('注册表中未找到模型族: ' + familyId, 'FAMILY_MISSING');
   }
@@ -273,24 +277,17 @@ function recordModelVerification({
   return { ...saved, verification: fam.verification };
 }
 
-async function verifyModelLive({
-  poolId,
-  modelId,
-  effort = null,
-  registryPath = defaultRegistryPath(),
-  snapshotDir = defaultSnapshotDir(),
-  runner = null,
-  timeoutSeconds = 35,
-  maxOutputTokens = 128,
-  dryRun = false,
-  nowMs = Date.now()
-} = {}) {
+async function verifyModelLive(options = {}) {
+  checkDryRun(options);
+  const { poolId, modelId, effort = null, registryPath = defaultRegistryPath(), snapshotDir,
+    runner = null, timeoutSeconds = 35, maxOutputTokens = 128, dryRun = false, nowMs = Date.now() } = options;
   const A = require('./adapters.cjs');
   const fail = (stage, extra) => ({ ok: false, verified: false, stage, poolId, modelId, ...extra });
   const contract = A.validateAdapterContract(poolId, modelId, effort);
   if (!contract.ok) return fail('contract_spec', { errors: contract.errors, contract });
   const familyId = (poolId === 'agy' || poolId === 'agyPartner') ? MF.parseAgyModelId(modelId).familyId : modelId;
-  const reg = MF.loadModelRegistry(registryPath);
+  const base = loadValidatedRegistry(registryPath);
+  const reg = base.currentRegistry;
   if (!reg || !Object.hasOwn(reg.families || {}, familyId)) {
     return fail('registry', { familyId, errors: ['注册表中未找到模型族: ' + familyId] });
   }
@@ -319,7 +316,7 @@ async function verifyModelLive({
     familyId,
     adapterFingerprint: contract.adapterFingerprint,
     probeSummary,
-    registryPath,
+    base,
     snapshotDir,
     nowMs
   });
@@ -342,7 +339,7 @@ module.exports = {
   defaultSnapshotDir,
   listRegistrySnapshots,
   applyFactProposal,
-  recordModelVerification,
+  checkDryRun,
   verifyModelLive,
   rollbackModelRegistry
 };
