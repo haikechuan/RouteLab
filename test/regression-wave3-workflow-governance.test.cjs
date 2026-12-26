@@ -658,3 +658,69 @@ test('3.5 incremental rework context, round closure enforcement and scheduling r
   assert.equal(reportGood.roundClosure.counts.introduced, 0);
   assert.equal(reportGood.roundClosure.allClosed, true);
 });
+
+test('3.6 ROUTELAB_MODEL_PROFILE loads and validates at startup; invalid explicit profile fails fast', t => {
+  const { spawnSync } = require('node:child_process');
+  const dir = makeTemp(t);
+  const customPath = path.join(dir, 'custom-profile.json');
+  fs.writeFileSync(customPath, JSON.stringify({
+    version: '9.9',
+    abilities: { codex: [91, 92, 93, 94, 95, 96, 97] },
+    tierPatterns: { default: ['\\b(tiny)\\b', '\\b(mid)\\b', '\\b(omega)\\b'] },
+    economyRules: [{ role: 'docs', poolId: 'mcode', bonus: 40 }]
+  }));
+
+  // Valid custom profile auto-loads and applies on module startup without manual applyModelProfile().
+  const okRun = spawnSync(process.execPath, [
+    '-e',
+    "const K=require('./routing-kernel.cjs'),R=require('./router.js'); console.log(JSON.stringify({status:K.getModelProfileStatus(),codex:R.roleScores('codex')}));"
+  ], {
+    cwd: path.resolve(__dirname, '..'),
+    env: { ...process.env, ROUTELAB_MODEL_PROFILE: customPath },
+    encoding: 'utf8',
+    windowsHide: true
+  });
+  assert.equal(okRun.status, 0, okRun.stderr);
+  const out = JSON.parse(okRun.stdout.trim());
+  assert.equal(out.status.loaded, true);
+  assert.equal(out.status.explicit, true);
+  assert.equal(out.status.version, '9.9');
+  assert.deepEqual(out.codex, [91, 92, 93, 94, 95, 96, 97]);
+
+  // Missing explicit profile fails fast.
+  const missingRun = spawnSync(process.execPath, [
+    '-e', "require('./routing-kernel.cjs');"
+  ], {
+    cwd: path.resolve(__dirname, '..'),
+    env: { ...process.env, ROUTELAB_MODEL_PROFILE: path.join(dir, 'does-not-exist.json') },
+    encoding: 'utf8',
+    windowsHide: true
+  });
+  assert.notEqual(missingRun.status, 0);
+
+  // Forbidden __proto__ key in explicit profile fails fast.
+  const badKeyPath = path.join(dir, 'bad-key.json');
+  fs.writeFileSync(badKeyPath, '{"version":"1.0","abilities":{"__proto__":[1,2,3,4,5,6,7]}}');
+  const badKeyRun = spawnSync(process.execPath, [
+    '-e', "require('./routing-kernel.cjs');"
+  ], {
+    cwd: path.resolve(__dirname, '..'),
+    env: { ...process.env, ROUTELAB_MODEL_PROFILE: badKeyPath },
+    encoding: 'utf8',
+    windowsHide: true
+  });
+  assert.notEqual(badKeyRun.status, 0);
+
+  // Invalid JSON fails fast.
+  const badJsonPath = path.join(dir, 'bad-json.json');
+  fs.writeFileSync(badJsonPath, '{not json');
+  const badJsonRun = spawnSync(process.execPath, [
+    '-e', "require('./routing-kernel.cjs');"
+  ], {
+    cwd: path.resolve(__dirname, '..'),
+    env: { ...process.env, ROUTELAB_MODEL_PROFILE: badJsonPath },
+    encoding: 'utf8',
+    windowsHide: true
+  });
+  assert.notEqual(badJsonRun.status, 0);
+});

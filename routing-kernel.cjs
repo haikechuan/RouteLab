@@ -891,19 +891,48 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
  });
 }
 
+let modelProfileState={loaded:false,source:null,version:null,explicit:false,appliedAt:null};
 function loadModelProfile(filePath=process.env.ROUTELAB_MODEL_PROFILE||path.join(__dirname,'model-profiles.json')){
  if(!filePath||typeof filePath!=='string'||!fs.existsSync(filePath))return null;
  const parsed=JSON.parse(fs.readFileSync(filePath,'utf8'));
  assertNoForbiddenKeys(parsed,defaultAdapters);
  return parsed;
 }
+function applyConfiguredModelProfile(filePath=process.env.ROUTELAB_MODEL_PROFILE||path.join(__dirname,'model-profiles.json'),{explicit=Boolean(process.env.ROUTELAB_MODEL_PROFILE)}={}){
+ if(!filePath||typeof filePath!=='string'||!filePath.trim()||/[\x00-\x1f\x7f]/.test(filePath)){
+  if(explicit)throw codedError('无效模型定位画像路径','MODEL_PROFILE_INVALID');
+  return null;
+ }
+ const resolved=path.resolve(filePath);
+ if(!fs.existsSync(resolved)){
+  if(explicit)throw codedError('模型定位画像文件不存在: '+resolved,'MODEL_PROFILE_INVALID');
+  modelProfileState={loaded:false,source:null,version:null,explicit:false,appliedAt:null};
+  return null;
+ }
+ let st;
+ try{st=fs.lstatSync(resolved)}catch{throw codedError('模型定位画像无法访问: '+resolved,'MODEL_PROFILE_INVALID')}
+ if(!st.isFile()||st.size>65536)throw codedError('模型定位画像必须为不超过 64KB 的普通文件','MODEL_PROFILE_INVALID');
+ let parsed;
+ try{parsed=JSON.parse(fs.readFileSync(resolved,'utf8').replace(/^\uFEFF/,''))}
+ catch{throw codedError('模型定位画像 JSON 解析失败','MODEL_PROFILE_INVALID')}
+ assertNoForbiddenKeys(parsed,defaultAdapters);
+ if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||typeof parsed.version!=='string'||!parsed.version.trim())
+  throw codedError('模型定位画像缺少有效 version 字段','MODEL_PROFILE_INVALID');
+ R.applyModelProfile(parsed);
+ modelProfileState={loaded:true,source:resolved,version:parsed.version,explicit:Boolean(explicit),appliedAt:new Date().toISOString()};
+ return getModelProfileStatus();
+}
+function getModelProfileStatus(){
+ return {...modelProfileState};
+}
+applyConfiguredModelProfile();
 
 function loadModelRegistry(filePath){
  return require('./model-filter.cjs').loadModelRegistry(filePath);
 }
 
 module.exports={
- createRoutingKernel,loadModelProfile,loadModelRegistry,dispatchSnapshot,
+ createRoutingKernel,loadModelProfile,applyConfiguredModelProfile,getModelProfileStatus,loadModelRegistry,dispatchSnapshot,
  ROLES,DIFFICULTIES,CRITICALITIES,ADMISSION_DECISIONS,BUDGET_VIEW_MODES,
  FAILURE_TYPES,PARAM_DELIVERY_MODES,ESCALATION_OPTIONS,REASONING_EFFORTS,SETTLE_STATES,
  computeOutputCeiling,estimateBaseline,estimateCost5D,

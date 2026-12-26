@@ -8,6 +8,11 @@ function discover(dirs){
 }
 const validate=R.validateProfile;
 function resources({profile,demo=false,found,telemetry,strict}={}){
+ if(process.env.ROUTELAB_MODEL_PROFILE){
+  const K=require('./routing-kernel.cjs');
+  const resolved=require('node:path').resolve(process.env.ROUTELAB_MODEL_PROFILE);
+  if(K.getModelProfileStatus().source!==resolved)K.applyConfiguredModelProfile(resolved,{explicit:true});
+ }
  const s=R.init();
  if(profile){
   if(demo)throw Error('请只选择一种资源来源。');
