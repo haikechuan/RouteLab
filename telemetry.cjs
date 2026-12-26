@@ -461,6 +461,8 @@ function dshIdentity(env){
 // Capability flags prove argument support only. A current, fingerprint-bound
 // one-shot receipt must exist for the specific model used by the scheduler.
 function verifiedLedgerModels(adapter,env=process.env){
+ if(adapter.id==='mcode'&&(env.ROUTELAB_MCODE_PROVIDER||'minimax')!=='minimax')return new Set();
+ if(adapter.id==='dsh'&&(env.ROUTELAB_DSH_PROVIDER||'deepseek-official')!=='deepseek-official')return new Set();
  let reg;
  try{reg=MF.loadModelRegistry(env.ROUTELAB_MODEL_REGISTRY)}catch{return new Set()}
  const fp=A.computeAdapterFingerprint(adapter.id);
@@ -531,8 +533,9 @@ async function readMcode(file,runCli=run,env=process.env){
  const info={state:'missing',models:[],quotaMode:'ledger',capabilities:{},source:'mcode CLI',
   cliReady:false,loginState:'unverified'};
  if(!file||env.ROUTELAB_IN_PROBE)return {...info,state:file?'unknown':'missing'};
- const [ver,execHelp]=await Promise.all([
+ const [ver,rootHelp,execHelp]=await Promise.all([
   runCli(file,['--version'],4000),
+  runCli(file,['--help'],4000),
   runCli(file,['exec','--help'],6000)
  ]);
  info.version=ver.out.match(/\d+\.\d+\.\d+(?:-[\w.]+)?/)?.[0]||'未知';
@@ -547,9 +550,10 @@ async function readMcode(file,runCli=run,env=process.env){
   model:/--model\b/.test(hText)
  };
  caps.structured=Boolean(caps.headless&&caps.lightweight&&caps.noPtc&&caps.schema&&caps.model);
- if(probeAuthError([ver,execHelp]))return {...info,cliReady:caps.structured,loginState:'login_required',state:'login'};
+ if(probeAuthError([ver,rootHelp,execHelp]))return {...info,cliReady:caps.structured,loginState:'login_required',state:'login'};
  if(!caps.structured||!execHelp.ok)return {...info,state:execHelp.error||'unsupported'};
- const {receipt,...catalog}=await ledgerCatalog(adapter,file,runCli,hText,env);
+ const catalogHelp=(rootHelp.help||rootHelp.out||'')+'\n'+hText;
+ const {receipt,...catalog}=await ledgerCatalog(adapter,file,runCli,catalogHelp,env);
  Object.assign(info,catalog);
  if(info.catalogError==='login')return {...info,state:'login',loginState:'login_required'};
  info.protocolCheck={

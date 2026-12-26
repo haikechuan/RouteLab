@@ -181,6 +181,10 @@ function simulatedProbe(f, extra = {}) {
 for (const [name, bad, error] of [
   ['modelReplacement', { modelReplacement: { to: 'another' } }, 'model_replacement'],
   ['decoder stream replacement', { stream: { modelReplaced: true } }, 'model_replacement'],
+  ['conflicting stream identity', { stream: { actualModel: 'MiniMax-M4' } }, 'model_mismatch'],
+  ['unavailable receipt', { stream: { usageSource: 'unavailable' } }, 'invalid_usage_source'],
+  ['manual estimate', { usageSource: 'manual_estimate' }, 'invalid_usage_source'],
+  ['incomplete receipt', { usageIncomplete: true }, 'invalid_usage_source'],
   ['different actual model', { actualModel: 'MiniMax-M4' }, 'model_mismatch'],
   ['total without outputTokens', { usage: { total: 16 } }, 'missing_output_tokens'],
   ['zero outputTokens', { usage: { input: 16, output: 0, total: 16 } }, 'missing_output_tokens'],
@@ -732,3 +736,26 @@ test('#23 warn only on the successful 40000th append, never on read or 40001', t
     Object.assign(fs, { readdirSync, lstatSync, readFileSync });
   }
 });
+
+test('#12 mcode reads a directory advertised only by the root help', async t => {
+  const f = registry(t);
+  const mcode = await T.readMcode('mock-only', async (_, args) => {
+    if (args[0] === '--version') return { ok: true, out: '1.0.0' };
+    if (args[0] === '--help') return { ok: true, out: 'Commands:\n  models    List models' };
+    if (args[0] === 'models') return { ok: true, out: '["minimax/MiniMax-M4"]' };
+    return { ok: true, out: mHelp };
+  }, { ROUTELAB_MODEL_REGISTRY: f.registryPath, ROUTELAB_MCODE_LOGIN_CONFIRMED: '1' });
+  assert.deepEqual(mcode.models, ['MiniMax-M4']);
+});
+
+for (const [id, provider] of [['mcode', 'other'], ['dsh', 'custom']]) {
+  test('#14 ' + id + ' changing the provider cannot reuse an official receipt', async t => {
+    const f = registry(t);
+    const info = await (id === 'mcode' ? T.readMcode : T.readDsh)('mock-only',
+      async (_, args) => ({ ok: true, out: args[0] === '--version' ? '1.2.3' : id === 'mcode' ? mHelp : dHelp }),
+      { ROUTELAB_MODEL_REGISTRY: f.registryPath, ['ROUTELAB_' + id.toUpperCase() + '_LOGIN_CONFIRMED']: '1',
+        ['ROUTELAB_' + id.toUpperCase() + '_PROVIDER']: provider });
+    assert.equal(info.protocolCheck.officialUsageReceipt, false);
+    assert.equal(strictState({ [id]: info }).verified[id], false);
+  });
+}

@@ -312,9 +312,13 @@ async function verifyModelLive(options = {}) {
   if ([res, res?.stream, res?.diagnostic].some(r => r && (Object.hasOwn(r, 'modelReplacement') || r.modelReplaced))) {
     return reject('model_replacement');
   }
-  const actualModel = res?.actualModel ?? res?.stream?.actualModel ?? res?.model ?? null;
-  if (actualModel !== null && actualModel !== modelId && actualModel !== contract.qualifiedModel) {
-    return reject('model_mismatch');
+  const reported = [res?.actualModel, res?.stream?.actualModel, res?.model, res?.stream?.model].filter(x => x != null);
+  if (reported.some(id => id !== modelId && id !== contract.qualifiedModel)) return reject('model_mismatch');
+  const actualModel = reported[0] ?? null;
+  const sources = [res?.usageSource, res?.stream?.usageSource].filter(x => x != null);
+  if (res?.usageIncomplete || res?.stream?.usageIncomplete ||
+      sources.some(source => !['official_receipt', 'completed_responses'].includes(source))) {
+    return reject('invalid_usage_source');
   }
   const raw = res?.usage ?? {};
   const outputs = [raw.output, raw.outputTokens, raw.output_tokens, raw.completion_tokens].filter(n => n != null);
@@ -334,7 +338,7 @@ async function verifyModelLive(options = {}) {
     outputTokens: usage.output,
     totalTokens: usage.total,
     durationMs: Number.isSafeInteger(res?.durationMs) ? res.durationMs : null,
-    usageSource: res?.stream?.usageSource || 'official_receipt'
+    usageSource: sources[0] ?? 'official_receipt'
   };
   const saved = recordModelVerification({
     poolId,
