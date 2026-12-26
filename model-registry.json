@@ -391,10 +391,13 @@
         "status": "verified",
         "stage": "graduated",
         "adapterFingerprint": "88b90d027b372a217db83c1230aac0d2c24d64be317f383edba0cc839a470f29",
-        "verifiedAt": "2026-12-25",
+        "verifiedAt": "2026-12-26",
         "probeSummary": {
-          "mode": "baseline_v092",
-          "note": "Stamped during v0.9.3 admission hardening migration"
+          "mode": "verify_model_1shot",
+          "outputTokens": 21,
+          "totalTokens": 10398,
+          "durationMs": 26112,
+          "usageSource": "official_receipt"
         }
       }
     },
@@ -445,10 +448,13 @@
         "status": "verified",
         "stage": "graduated",
         "adapterFingerprint": "88b90d027b372a217db83c1230aac0d2c24d64be317f383edba0cc839a470f29",
-        "verifiedAt": "2026-12-25",
+        "verifiedAt": "2026-12-26",
         "probeSummary": {
-          "mode": "baseline_v092",
-          "note": "Stamped during v0.9.3 admission hardening migration"
+          "mode": "verify_model_1shot",
+          "outputTokens": 21,
+          "totalTokens": 14942,
+          "durationMs": 14861,
+          "usageSource": "official_receipt"
         }
       }
     },
@@ -499,10 +505,13 @@
         "status": "verified",
         "stage": "graduated",
         "adapterFingerprint": "88b90d027b372a217db83c1230aac0d2c24d64be317f383edba0cc839a470f29",
-        "verifiedAt": "2026-12-25",
+        "verifiedAt": "2026-12-26",
         "probeSummary": {
-          "mode": "baseline_v092",
-          "note": "Stamped during v0.9.3 admission hardening migration"
+          "mode": "verify_model_1shot",
+          "outputTokens": 21,
+          "totalTokens": 13519,
+          "durationMs": 10698,
+          "usageSource": "official_receipt"
         }
       }
     },
@@ -551,10 +560,13 @@
         "status": "verified",
         "stage": "graduated",
         "adapterFingerprint": "88b90d027b372a217db83c1230aac0d2c24d64be317f383edba0cc839a470f29",
-        "verifiedAt": "2026-12-25",
+        "verifiedAt": "2026-12-26",
         "probeSummary": {
-          "mode": "baseline_v092",
-          "note": "Stamped during v0.9.3 admission hardening migration"
+          "mode": "verify_model_1shot",
+          "outputTokens": 21,
+          "totalTokens": 12890,
+          "durationMs": 16470,
+          "usageSource": "official_receipt"
         }
       }
     },
