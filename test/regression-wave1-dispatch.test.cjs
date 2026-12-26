@@ -197,3 +197,206 @@ test('#13 AGY Partner at 15% pauses at the 20% guard until an exact grant',async
  assert.equal(seen.length,1);
  assert.equal(seen[0].pool,'agyPartner');
 });
+
+const baseline=()=>structuredClone(require('../model-registry.json'));
+function pointRegistry(t,registry){
+ const {dir}=fixture(t),file=path.join(dir,'registry.json');
+ const original=process.env.ROUTELAB_MODEL_REGISTRY;
+ const save=()=>fs.writeFileSync(file,JSON.stringify(registry));
+ save();
+ process.env.ROUTELAB_MODEL_REGISTRY=file;
+ t.after(()=>{
+  if(original===undefined)delete process.env.ROUTELAB_MODEL_REGISTRY;
+  else process.env.ROUTELAB_MODEL_REGISTRY=original;
+ });
+ return save;
+}
+const failures={
+ unverified:(_,f)=>{f.verification.status='unverified'},
+ fingerprint:(_,f)=>{f.verification.adapterFingerprint='0'.repeat(64)},
+ protocol:(_,f,frame)=>{frame.codex.protocolCheck={headless:true,disableToolsVerified:false,officialUsageReceipt:true}},
+ unregistered:r=>{delete r.families[model]},
+ retired:r=>{r.retired.push(model)},
+ canary_high:(_,f)=>{f.verification.stage='canary'}
+};
+for(const [reason,breakGate] of Object.entries(failures)){
+ test('#01 automatic and manual dispatch reject '+reason,async t=>{
+  const {dir}=fixture(t),profile=path.join(dir,'tier.json'),cfg=R.profile(R.init());
+  cfg.pools.codex.tiers={deep:model};
+  fs.writeFileSync(profile,JSON.stringify(cfg));
+  const registry=baseline(),frame=scan();
+  breakGate(registry,registry.families[model],frame);
+  pointRegistry(t,registry);
+  for(const manual of [false,true]){
+   const {job,seen,ledger}=await runTask(t,{level:'hard',read:()=>frame,profile:manual?profile:undefined});
+   assert.equal(job.state,'paused');
+   assert.equal(job.decision.decision,'HOLD_AND_ESCALATE');
+   assert.match(job.decision.reason,/^[a-z_]+$/);
+   assert.equal(seen.length,0);
+   assert.equal(ledger.view().revision,0);
+  }
+ });
+}
+test('#01 live manual selection must be in both pool catalogs',async t=>{
+ const {dir}=fixture(t),profile=path.join(dir,'manual.json'),cfg=R.profile(R.init());
+ cfg.pools.codex.tiers={standard:'gpt-6.3-astra'};
+ fs.writeFileSync(profile,JSON.stringify(cfg));
+ const {job,seen}=await runTask(t,{profile});
+ assert.equal(job.state,'paused');
+ assert.equal(seen.length,0);
+ const allowed=await runTask(t,{profile,read:()=>scan([model,'gpt-6.3-astra'])});
+ assert.equal(allowed.job.state,'completed');
+ assert.equal(allowed.seen[0].model,'gpt-6.3-astra');
+});
+test('#01 final submit rechecks eligibility even after the hold',async t=>{
+ const registry=baseline(),save=pointRegistry(t,registry);
+ const {ledger}=fixture(t),reserve=ledger.reserve;
+ ledger.reserve=req=>{
+  const result=reserve(req);
+  registry.retired.push(model);
+  save();
+  return result;
+ };
+ const {job,seen}=await runTask(t,{ledger});
+ assert.equal(job.state,'paused');
+ assert.equal(job.decision.decision,'HOLD_AND_ESCALATE');
+ assert.equal(seen.length,0);
+ assert.equal(ledger.view().held.calls,0);
+ assert.equal(ledger.view().spent.calls,0);
+});
+for(const level of ['easy','normal','hard']){
+ test('#02 Codex to AGY '+level+' re-solves all four fields and transmits the first error',async t=>{
+  const {job,seen}=await runTask(t,{level,read:n=>n?scan([],[gemini]):scan(),
+   answer:n=>n===1?{error:'provider_limit',usage:receipt.usage}:success});
+  assert.equal(job.state,'completed');
+  assert.deepEqual(seen.map(x=>[x.pool,x.model]),[['codex',model],['agy',gemini]]);
+  assert.match(seen[1].summary,/type=provider_limit/);
+  assert.ok(seen[1].summary.includes(model));
+  const second=job.receipts[1];
+  assert.equal(second.v2.compactError.summaryText,seen[1].summary);
+  assert.deepEqual(second.assignment,{poolId:'agy',adapterId:'agy',modelId:gemini,effort:'high'});
+ });
+}
+test('#02 no monotonic quality upgrade means HOLD, never a copied model',async t=>{
+ const {job,seen}=await runTask(t,{read:n=>n?scan([],[gemini]):scan(),
+  answer:n=>n===1?{error:'invalid_output',usage:receipt.usage}:success});
+ assert.equal(job.state,'paused');
+ assert.equal(job.decision.reason,'no_monotonic_jump_candidate');
+ assert.equal(seen.length,1);
+});
+test('#02 quality upgrade across pools requires a measured probability jump',async t=>{
+ const {job,seen}=await runTask(t,{level:'easy',read:n=>n?scan([],[gemini]):scan(['gpt-6-luna']),
+  answer:n=>n===1?{error:'invalid_output',usage:receipt.usage}:success});
+ assert.equal(job.state,'completed');
+ assert.equal(seen[1].model,gemini);
+ assert.match(seen[1].summary,/type=invalid_output/);
+ assert.ok(job.receipts[1].v2.passProbJump>=0.08);
+});
+
+const {openWorkflowStore,hash}=require('../workflow-store.cjs');
+const {createWave}=require('../workflow.cjs');
+function wave(t,read){
+ const {dir,ledger}=fixture(t),workflowId=randomUUID(),request='Build a small list';
+ const store=openWorkflowStore({base:dir,workflowId}),seen=[];
+ store.append(0,{type:'create',workflowId,workflowLimits:{calls:12,tokens:250000},
+  requestHash:hash(request),privacy:'any',level:'normal',highRisk:false,zeroDependencies:true});
+ const runner=createWave({store,ledger,scan:async()=>read(),authorize:p=>({batchId:p.batchId,consents:[]}),
+  work:async args=>{
+   assert.equal(consume(args.grant,args),true);
+   args.onSubmission(true);
+   seen.push([args.id,args.model,args.effort]);
+   return success;
+  }});
+ return {preview:()=>runner.preview(request),run:plan=>runner.run(plan.batchId),seen,ledger};
+}
+test('joint workflow solves two branches against one full snapshot; no split pool invocation',async t=>{
+ const sizes=[],build=MF.buildRoutingSnapshot;
+ t.mock.method(MF,'buildRoutingSnapshot',opts=>{
+  sizes.push(opts.enabledPools.size);
+  return build(opts);
+ });
+ const rig=wave(t,()=>scan([model],[gemini]));
+ const plan=await rig.preview();
+ assert.equal(plan.state,'awaiting_confirmation');
+ assert.deepEqual(sizes,[2]);
+ assert.deepEqual(new Set(plan.assignments.map(x=>x.pool)),new Set(['agy','codex']));
+ const finished=await rig.run(plan);
+ assert.equal(finished.state,'awaiting_draft');
+ assert.equal(rig.seen.length,2);
+ for(const [pool,id,effort] of rig.seen){
+  assert.equal(id,pool==='agy'?gemini:model);
+  if(pool==='agy')assert.equal(effort,'high');
+ }
+ assert.ok(sizes.every(n=>n===2));
+});
+test('joint workflow never fills a missing second branch with an unregistered model',async t=>{
+ const rig=wave(t,()=>scan([model],['gemini-unknown-high']));
+ const plan=await rig.preview();
+ assert.equal(plan.state,'paused');
+ assert.equal(plan.decision,'HOLD_AND_ESCALATE');
+ assert.equal(rig.seen.length,0);
+ assert.equal(rig.ledger.view().revision,0);
+});
+test('joint workflow applies calibrated review floor before selecting the second pool',t=>{
+ const {ledger}=fixture(t),telemetry=scan([model],[gemini]);
+ for(let i=0;i<4;i++)ledger.recordQualityFeedback({id:callId(),pool:'codex',model,role:'review',
+  signalSource:'explicit_quality',passed:false,priorPassProb:0.9});
+ const branches=[1,2].map(()=>({text:'inspect list',role:'review',level:'normal',format:'md',materials:[]}));
+ const options=E.waveOptions({ledger,telemetry,limits:E.policy({}),shared:ledger.view(),branches});
+ assert.equal(R.selectWave(options,{review:true,minimum:80,tokens:100000,calls:2}),null);
+});
+
+test('#01 a nonempty target catalog cannot be bypassed by a stale model list',async t=>{
+ const frame=scan();
+ frame.codex.modelCatalog=[{id:'gpt-6.3-astra',supportedEfforts:['low']}];
+ const {job,seen}=await runTask(t,{read:()=>frame});
+ assert.equal(job.state,'paused');
+ assert.equal(seen.length,0);
+});
+test('#01 actual submission checks the live directory as well as the registry',async t=>{
+ const {ledger}=fixture(t),frame=scan(),reserve=ledger.reserve;
+ ledger.reserve=req=>{
+  const result=reserve(req);
+  frame.codex.models=[];
+  return result;
+ };
+ const {job,seen}=await runTask(t,{ledger,read:()=>frame});
+ assert.equal(job.state,'paused');
+ assert.equal(job.decision.reason,'admission_revoked');
+ assert.equal(ledger.view().held.calls,0);
+ assert.equal(seen.length,0);
+});
+test('#01 the L1 submit gate rejects newly canaried high difficulty work',t=>{
+ const {ledger}=fixture(t),registry=baseline(),save=pointRegistry(t,registry);
+ const kernel=createRoutingKernel({ledger}),id=callId();
+ const plan=kernel.advise({...review,difficulty:'high'},live());
+ assert.equal(kernel.reserve(id,plan).ok,true);
+ registry.families[model].verification.stage='canary';
+ save();
+ assert.throws(()=>kernel.submit(id),{code:'HOLD_AND_ESCALATE'});
+ assert.equal(ledger.view().held.calls,0);
+});
+test('#02 quality lock never turns into a lower effort on the next call',t=>{
+ const {ledger}=fixture(t),kernel=createRoutingKernel({ledger}),id=callId();
+ const ctx={...live(),candidates:[{poolId:'codex',model,availableEfforts:['low']}]};
+ const plan=kernel.advise(review,ctx);
+ assert.equal(kernel.reserve(id,plan).ok,true);
+ kernel.submit(id);
+ kernel.settle(id,receipt);
+ kernel.recordQualityFeedback(id,{passed:false});
+ assert.equal(kernel.advise(review,ctx).decision,'HOLD_AND_ESCALATE');
+ assert.equal(kernel.advise({...review,runId:'another-run'},ctx).decision,'ALLOW');
+});
+test('#01 normal metadata cannot lower a high risk canary request',t=>{
+ const registry=baseline();
+ registry.families[model].verification.stage='canary';
+ pointRegistry(t,registry);
+ const plan=createRoutingKernel().advise({...review,meta:{level:'easy'},difficulty:'high'},live());
+ assert.equal(plan.decision,'HOLD_AND_ESCALATE');
+});
+test('#01 serial hard specialties survive preparation and cannot reroute to an incapable pool',async t=>{
+ const {job,seen}=await runTask(t,{read:()=>scan([model],[gemini]),
+  part:{attachments:['image.png'],contextTokens:600000}});
+ assert.equal(job.state,'paused');
+ assert.equal(seen.length,0);
+});

@@ -15,10 +15,15 @@ if(!version.includes('-')){
 }
 const env=require('../probes.cjs').childEnv();
 delete env.ROUTELAB_IN_PROBE;
+// Explicitly scope the synthetic inventory to suites using legacy model names.
+const synthetic=new Set(['roles','adapters','fuse','scope','parallel','isolation','quality','workflow-control',
+ 'execution','control','replay','local','artifacts'].map(name=>'bench/'+name+'.cjs'));
 for(const entry of ['build.cjs --check','test.cjs','bench/routing.cjs','bench/roles.cjs','bench/adapters.cjs','bench/fuse.cjs','bench/scope.cjs','bench/windows.cjs','bench/workflow.cjs','bench/workflow-store.cjs','bench/workflow-ledger.cjs','bench/parallel.cjs','bench/isolation.cjs','bench/quality.cjs','bench/workflow-control.cjs','bench/budgets.cjs','bench/workers.cjs','bench/execution.cjs','bench/telemetry.cjs','bench/probes.cjs','bench/transport.cjs','bench/control.cjs','bench/contract.cjs','bench/ledger.cjs','bench/recovery.cjs','bench/replay.cjs','bench/local.cjs','bench/artifacts.cjs','examples/plan.cjs','bench/frontend.cjs','integration.cjs']){
  const tmp=fs.mkdtempSync(path.join(fs.realpathSync(require('node:os').tmpdir()),'rl-check-'));
  try{
-  const r=spawnSync(process.execPath,entry.split(' '),{
+  const args=entry.split(' ');
+  if(synthetic.has(entry))args.unshift('--require',path.join(__dirname,'offline-catalog.cjs'));
+  const r=spawnSync(process.execPath,args,{
    env:{...env,ROUTELAB_HOME:tmp},cwd:root,stdio:'inherit',windowsHide:true});
   if(r.status!==0)throw Error('Failed: '+entry);
  }finally{fs.rmSync(tmp,{recursive:true,force:true,maxRetries:3})}

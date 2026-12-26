@@ -143,6 +143,9 @@
     const k=Math.min(2,['easy','normal','hard'].indexOf(row.level)+escalate);
     const tier=tiers[k],notes=[];
     const empty={pool,tier,executor:agent,model:null,effort:null,notes};
+    const dispatch=s.parts?.[row.index]?.dispatch;
+    if(automatic&&dispatch)return dispatch.routes[pool]??{...empty,decision:'HOLD_AND_ESCALATE',
+      reason:dispatch.reason??'no_eligible_v2_candidate',assignment:null};
     if(!p)return empty;
     const r=s.telemetry?.[agent],isAgy=agent==='agy',isDsh=agent==='dsh';
     const list=(p.models??r?.models??[]).filter(x=>typeof x==='string'&&(agent!=='ds'&&!isDsh||dsModel(x)));
@@ -485,7 +488,10 @@
   function quote(s,t,id,info,c=settings(s)) {
     const local=s.pools[id].kind==='local';
     const p=s.pools[id],isApi=api(s,id),[st,label]=info.state;
-    const req=need(s,id,t.n),free=info.free,pref=t.preferred===id,q=s.abilities[id][t.role];
+    const req=need(s,id,t.n),free=info.free,pref=t.preferred===id;
+    const dispatch=s.parts[t.index].dispatch;
+    const route=dispatch?.routes[id];
+    const q=dispatch?route?.ability??0:s.abilities[id][t.role];
     const easy=t.level==='easy', hard=t.level==='hard';
     const meets=q>=t.target;
     const keys=Object.keys(req);
@@ -493,6 +499,7 @@
     let block='';
     if(s.parts[t.index].privacy==='local_only'&&!local)block='任务仅限本地';
     else if(st==='off'||st==='empty')block=label;
+    else if(dispatch&&!route)block='未通过模型准入';
     else if(!q)block='此角色已排除该模型';
     else if(hold!==null&&hold>free.cash)block='API 预算不足以预留本项';
     else if(!keys.every(k=>free[k]>=req[k]))block=isApi?(id==='ds'&&s.telemetry?.ds?.state==='noKey'?'项目预算不足以覆盖本项':'余额不足以覆盖本项'):'预留后额度不足';
@@ -509,7 +516,8 @@
     const expire=st==='expire'?c.expiry:0;
     const pressure=st==='warn'?(isApi?(easy&&!p.fast?0:c.apiWarning):c.warning):0;
     const headroom=isApi||local?0:Math.min(p.left,p.week,p.monthly?p.month:100)*.05;
-    const score=Math.round((base+headroom+expire-pressure-costPenalty)*1000)/1000;
+    const routeCost=route?route.v2.rankCost*100:0;
+    const score=Math.round((base+headroom+expire-pressure-costPenalty-routeCost)*1000)/1000;
     const affinity=Math.round((base-(isApi&&easy?req.cash:0))*1000)/1000;
     return {id,q,meets,req,...(hold===null?{}:{hold}),affinity,preference,economy,skill:Math.round(skill*100)/100,baseOpportunityCost:opportunityCost,marginalDelta:0,opportunityCost,headroom:Math.round(headroom*100)/100,
       expire,pressure,costPenalty,score,block,keys};
@@ -748,7 +756,8 @@
       else reason='资源充足，按任务定位执行';
       if(review)reason+=' · 能力 '+now.q+' 低于目标 '+t.target;
       const band=id!=='stop'?bandOf(i,id):null;
-      return {...t,id,original,position,reason,review,...(budget?{reservedTokens:id==='stop'?0:tokenHold(i,id)}:{}),...(band?{estimateBand:band}:{}),...(budgetBlock?{budgetBlock}:{}),changed:id!=='stop'&&id!==position};
+      const route=s.parts[i].dispatch?.routes[id];
+      return {...t,id,original,position,reason,review,...(route?{route}:{}),...(budget?{reservedTokens:id==='stop'?0:tokenHold(i,id)}:{}),...(band?{estimateBand:band}:{}),...(budgetBlock?{budgetBlock}:{}),changed:id!=='stop'&&id!==position};
     });
     const scoreUnits=best.picks.reduce((v,id,i)=>id==='stop'?v:v+scoreOf(quotes[i][id]),0);
     return {rows,quotes,allocation,scoreUnits,solver:direct?'independent':'bounded',project:projectGrade(tasks),paused:rows.filter(r=>r.id==='stop').length,
@@ -825,7 +834,7 @@
       const sum=fn=>rows.reduce((n,x)=>n+fn(x),0);
       const score=[acceptance?-sum(x=>+authors.includes(x.pool)):0,
         -sum(x=>+x.risks.some(r=>r.kind==='near_redline'||r.kind==='low_wallet_balance'||r.kind==='borderline_budget')),
-        -sum(x=>+x.localBudget),review?sum(x=>x.headroom):0,sum(x=>x.score),-sum(x=>x.expectedTokens)];
+        -sum(x=>x.route?.v2?.rankCost??0),-sum(x=>+x.localBudget),review?sum(x=>x.headroom):0,sum(x=>x.score),-sum(x=>x.expectedTokens)];
       if(!best||greater(score,rank)){best=rows;rank=score}
     }
     for(const a of viable[0]){
@@ -891,7 +900,9 @@
   function classifyTaskRisk(task={}){
     const text=String(task.text||'');
     const role=v2RoleKey(task.role);
-    const declaredLevel=v2NormalizeLevel(task.level??task.difficulty);
+    const level=v2NormalizeLevel(task.level??task.difficulty);
+    const difficulty=v2NormalizeLevel(task.difficulty??task.level);
+    const declaredLevel=v2LevelRank[level]>=v2LevelRank[difficulty]?level:difficulty;
     let inferred='easy';
     if(declaredLevel==='normal')inferred='normal';
     const reasons=[];
@@ -910,7 +921,7 @@
     const effectiveLevel=v2LevelRank[inferred]>v2LevelRank[declaredLevel]?inferred:declaredLevel;
     const specSet=new Set(Array.isArray(task.requiredSpecialties)?task.requiredSpecialties:[]);
     const attachments=Array.isArray(task.attachments)?task.attachments:[];
-    const av=x=>/^(audio|video)\/|\.(mp3|wav|mp4|webm|mov)$/i.test(x?.mimeType||x?.type||String(x));
+    const av=x=>/^(audio|video)(?:\/|$)|\.(mp3|wav|mp4|webm|mov)$/i.test(x?.mimeType||x?.type||String(x));
     if(task.requiresVision||attachments.some(x=>!av(x))||visRe.test(text)){
       specSet.add('vision');reasons.push('vision_required');
     }
@@ -1040,6 +1051,7 @@
   }
   function hardRejection({poolSnap:p,family:f,effort,modelId},task,risk){
     if(!p.enabled||p.frozen)return 'pool_unavailable';
+    if(!f.efforts?.includes(effort)||f.slugByEffort&&f.slugByEffort[effort]!==modelId)return 'unsupported_effort';
     if(!slug(modelId)||modelId==='default'||(f.rawIds&&!f.rawIds.includes(modelId)))return 'outside_catalog';
     if(f.poolId!==p.poolId||f.adapterId!==p.adapterId)return 'identity_mismatch';
     if(f.status==='retired'||f.disposition&&f.disposition!=='active')return 'inactive_family';
@@ -1063,7 +1075,7 @@
     const priorAbility=cand.priorAbility??family.ability??roleScores(poolSnap.poolId)[defaultRoles.indexOf(taskRisk.role)];
     const resKey=family.familyId+'|'+taskRisk.roleGroup;
     const ability=effectiveAbility(priorAbility,cand.stat??snapshot?.abilityResidualDetails?.[resKey]);
-    if(!ability||ability<(task.minAbility??0))return {blocked:true,reason:'below_min_ability',ability,priorAbility};
+    if(!priorAbility||!ability||ability<(task.minAbility??0))return {blocked:true,reason:'below_min_ability',ability,priorAbility};
     const shadow=shadowPriceOf(poolSnap,family,nowMs,anchorPolicy);
     if(shadow.blocked){
       return {blocked:true,reason:shadow.reason,poolId:poolSnap.poolId,familyId:family.familyId,modelId,effort};
@@ -1305,18 +1317,19 @@
     }
     const prevPassProb=Number.isFinite(prev.passProb)?prev.passProb:0;
     const minTargetPassProb=v2Round4(prevPassProb+v2MinCascadeJump);
-    const res=solveWaveV2([{
+    const {ranked}=rankCandidatesV2({
       ...(task||{}),
       previousRoute:{model:prev.modelId||prev.model,effort:prev.effort},
       minPassProbOverride:minTargetPassProb,
       strictMinPassProb:true
-    }],snapshot,policy);
-    const picked=res.assignments?.[0];
+    },snapshot,policy,risk);
+    const picked=ranked[0];
     if(!picked){
       return {ok:false,reason:'no_monotonic_jump_candidate',cascadeStep:prevStep,minTargetPassProb,compactError};
     }
     return {
       ok:true,
+      ranked,
       assignment:{
         ...picked,
         cascadeStep:nextStep,

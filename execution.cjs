@@ -6,7 +6,7 @@ const R=require('./router.js'),B=require('./bridge.cjs'),T=require('./telemetry.
 const A=require('./adapters.cjs');
 const W=require('./workers.cjs');
 const {openLedger,taskBand,outputPrior}=require('./ledger.cjs');
-const MF=require('./model-filter.cjs');
+const MF=require('./model-filter.cjs'),K=require('./routing-kernel.cjs');
 const REDLINE_DEFAULT=5;
 const LOW_BALANCE_DEFAULT=200;
 function environment(env=process.env){
@@ -69,7 +69,13 @@ function clampEffortForAgent(agent,modelId,effort,telemetry){
  }
  return effort;
 }
-const taskMetaOf=part=>({text:part.text,riskText:part.riskText??part.text,role:part.role,highRisk:Boolean(part.highRisk),blocking:Boolean(part.blocking)});
+const taskMetaOf=part=>({
+ text:part.text,riskText:part.riskText??part.text,role:part.role,highRisk:Boolean(part.highRisk),blocking:Boolean(part.blocking),
+ privacy:part.privacy,attachments:part.attachments,contextTokens:part.contextTokens,requiredSpecialties:part.requiredSpecialties,
+ inputTokens:part.inputTokens,outputTokens:part.outputTokens,localOnly:part.localOnly,
+ requiresVision:part.requiresVision,requiresAudio:part.requiresAudio,requiresVideo:part.requiresVideo,
+ structuredOutput:part.structuredOutput,requiresStructuredOutput:part.requiresStructuredOutput,minAbility:part.minAbility
+});
 // The worker may supply file contents only. Names are fixed before approval.
 const sets=Object.freeze({
  web:Object.freeze(['index.html','app.js','style.css']),
@@ -108,7 +114,6 @@ function writeOutputs(out,task,entries){
  }
  return written;
 }
-const sameSettings=(a,b)=>a.model===b.model&&a.effort===b.effort;
 const defaultPolicy={maxCalls:4,timeoutSeconds:90,stopAfterTokens:80000,switchAfterTokens:24000,apiCents:0};
 function policy(values={}){
  if(!values||typeof values!=='object'||Array.isArray(values)||Object.keys(values).some(k=>!Object.hasOwn(defaultPolicy,k)))throw Error('未知执行上限。');
@@ -127,79 +132,81 @@ function readings(t){
  const ledger=Object.fromEntries(A.all().filter(a=>a.quotaMode==='ledger'&&t[a.id]).map(a=>[a.id,{state:t[a.id].state,version:t[a.id].version??null}]));
  return {at:t.at,...live,dsCents:t.ds?.state==='ok'?t.ds.cents:null,...(Object.keys(ledger).length?{ledger}:{})};
 }
-function recommendRouteV2(s,pool,row,telemetry,{escalate=0,previousRoute=null,mode=s.mode,nowMs=Date.now(),taskMeta={},ledgerView=null,failureSummary=null}={}){
- const fallback=()=>R.recommend(s,row,{automatic:true,escalate});
- const p=s?.pools?.[pool];
- if(!p||!telemetry)return fallback();
- const tierIdx=Math.min(2,Math.max(0,['easy','normal','hard'].indexOf(row.level)+escalate));
- const tier=['fast','standard','deep'][tierIdx];
- // Explicit manual tier override always wins (zero breaking change).
- const override=p.tiers?.[tier];
- if(override&&(p.models||[]).includes(override))return fallback();
- let reg=null;
- try{reg=MF.loadModelRegistry()}catch{return fallback()}
- if(!reg)return fallback();
- const agent=p.adapterId||(pool==='agyPartner'?'agy':pool);
- const enabledPools=new Set([pool]);
- const snap=MF.buildRoutingSnapshot({
-  telemetry,ledgerView,registry:reg,nowMs,enabledPools
- });
- const poolSnap=snap.pools?.[pool];
- if(!poolSnap||!Array.isArray(poolSnap.activeFamilies)||!poolSnap.activeFamilies.length){
-  return fallback();
- }
- // Use the pool's verified live catalog for this recommendation.
- const allowedModels=new Set(p.models||[]);
- if(allowedModels.size){
-  poolSnap.activeFamilies=poolSnap.activeFamilies.filter(f=>f.rawIds.some(id=>allowedModels.has(id)));
-  if(!poolSnap.activeFamilies.length)return fallback();
- }
- const taskObj={
-  text:taskMeta.riskText??taskMeta.text??row.text??'',
-  role:taskMeta.role??row.role??'coding',
-  level:row.level,
-  highRisk:Boolean(taskMeta.highRisk),
-  blocking:Boolean(taskMeta.blocking),
-  attachments:taskMeta.attachments,
-  contextTokens:taskMeta.contextTokens,
-  preferredPool:pool
- };
- let pick=null;
- let cascadeMeta={};
- if(escalate>0&&previousRoute?.v2&&typeof R.escalateCandidateV2==='function'){
-  const prevStep=Number.isInteger(previousRoute.v2.cascadeStep)?previousRoute.v2.cascadeStep:Math.max(0,escalate-1);
-  const esc=R.escalateCandidateV2(taskObj,{
-   ...previousRoute.v2,
-   modelId:previousRoute.model,
-   effort:previousRoute.effort,
-   cascadeStep:prevStep,
-   failure:failureSummary??{failureType:'invalid_output',failedModel:previousRoute.model,failedEffort:previousRoute.effort}
-  },snap,{mode});
-  if(!esc.ok){
-   return {
-    pool,tier,executor:agent,model:previousRoute.model,effort:previousRoute.effort,
-    notes:['级联升级已止步: '+esc.reason],
-    v2:{...previousRoute.v2,cascadeBlocked:esc.reason,compactError:esc.compactError}
-   };
-  }
-  pick=esc.assignment;
-  cascadeMeta={cascadeStep:esc.cascadeStep,passProbJump:esc.passProbJump,compactError:esc.compactError};
+const hold=reason=>({decision:'HOLD_AND_ESCALATE',reason,assignment:null});
+function snapshotFor(s,telemetry,ledgerView,nowMs){
+ const enabledPools=new Set(R.all(s).filter(id=>s.pools[id].enabled&&A.isEnabled(A.get(id))));
+ return K.dispatchSnapshot({telemetry,ledgerView,enabledPools,nowMs});
+}
+function resolveRoutes(s,row,telemetry,snapshot,{previousRoute,escalate=0,taskMeta={},mode=s.mode,failureSummary}={}){
+ const tier=['fast','standard','deep'][Math.min(2,Math.max(0,['easy','normal','hard'].indexOf(row.level)+escalate))];
+ const roleIndex=typeof row.role==='number'?row.role:R.defaultRoles.indexOf(taskMeta.role);
+ const task={...taskMeta,level:row.level,role:taskMeta.role??row.role,
+  text:taskMeta.riskText??taskMeta.text??row.text??''};
+ const policy={mode,constrain({poolSnap,family,modelId,effort}){
+  const id=poolSnap.poolId,pool=s.pools[id],tel=poolTelemetry(telemetry,id);
+  if(!pool?.enabled||!pool.models?.includes(modelId)||!tel?.models?.includes(modelId))return null;
+  const manual=pool.tiers?.[tier];
+  if(manual&&manual!==modelId)return null;
+  const entry=tel.modelCatalog?.find(x=>x.id===modelId);
+  if(tel.capabilities?.structured===false||tel.modelCatalog?.length&&!entry)return null;
+  if(entry?.hidden||entry?.workerEligible===false||entry?.supportedEfforts?.length&&!entry.supportedEfforts.includes(effort))return null;
+  const effective=clampEffortForAgent(poolSnap.adapterId,modelId,effort,telemetry);
+  if(effective!==null&&effective!==effort)return null;
+  // For a model with no effort flag, only a slug-encoded level or its native
+  // default can be scored. Never silently send a different supported level.
+  if(effective===null&&!/-(low|medium|high|xhigh)$/i.test(modelId)&&effort!==family.defaultEffort)return null;
+  const band=s.executionBudget?.bands[id]?.[row.index];
+  // Budget feasibility and any explicit borderline approval use the same
+  // reservation as the DAG solver, not another standalone token prior.
+  const tokens=band?Math.min(band.expected,s.executionBudget.poolTokens[id]):undefined;
+  return {priorAbility:s.abilities[id]?.[roleIndex],tokens};
+ }};
+ const previous=previousRoute;
+ const failure=failureSummary??(previous&&{failureType:previous.state,failedModel:previous.model,failedEffort:previous.effort});
+ const upgrade=previous&&(!previous.state||previous.state==='invalid_output');
+ let result;
+ if(upgrade){
+  if(!previous.v2)return hold('missing_previous_assignment');
+  result=R.escalateCandidateV2(task,{...previous.v2,modelId:previous.model,effort:previous.effort,failure},snapshot,policy);
+  if(!result.ok)return hold(result.reason);
  }else{
-  const res=R.solveWaveV2([{
-   ...taskObj,
-   level:escalate>0&&row.level==='easy'?'normal':(escalate>1?'hard':row.level),
-   previousRoute:previousRoute?{model:previousRoute.model,effort:previousRoute.effort}:null
-  }],snap,{mode});
-  pick=res.assignments?.[0];
+  if(previous)task.excludePools=[...(task.excludePools??[]),previous.pool];
+  result=R.rankCandidatesV2(task,snapshot,policy);
  }
- if(!pick||!R.slug(pick.modelId))return fallback();
- const effort=clampEffortForAgent(agent,pick.modelId,pick.effort,telemetry);
- const notes=[];
- if(poolSnap.pendingEvaluation?.length)notes.push('发现未收录新模型待评估（pending_evaluation）');
- return {
-  pool,tier,executor:agent,model:pick.modelId,effort,notes,
-  v2:{familyId:pick.familyId,slot:pick.slot,passProb:pick.passProb,ecp:pick.ecp,shadowLambda:pick.shadowLambda,risk:pick.risk,...cascadeMeta}
- };
+ const routes={};
+ for(const pick of result.ranked){
+  const {poolId:pool,adapterId,modelId:model}=pick;
+  if(Object.hasOwn(routes,pool))continue;
+  const effort=clampEffortForAgent(adapterId,model,pick.effort,telemetry);
+  const assignment=Object.freeze({poolId:pool,adapterId,modelId:model,effort});
+  const notes=snapshot.pools[pool].pendingEvaluation?.length?['发现未收录新模型待评估（pending_evaluation）']:[];
+  routes[pool]={decision:'ALLOW',assignment,pool,tier,executor:adapterId,model,effort,notes,ability:pick.ability,
+   v2:{familyId:pick.familyId,slot:pick.slot,passProb:pick.passProb,ecp:pick.ecp,rankCost:pick.rankCost,
+    shadowLambda:pick.shadowLambda,risk:pick.risk,priorAbility:pick.priorAbility,
+    ...(failure?{compactError:R.summarizeFailureCompact(failure)}:{}),
+    ...(upgrade?{cascadeStep:result.cascadeStep,passProbJump:Math.round((pick.passProb-previous.v2.passProb)*10000)/10000}:{})}};
+ }
+ if(Object.keys(routes).length)return {decision:'ALLOW',routes};
+ return hold(result.rejections?.length?result.reason:snapshot.reason??'no_eligible_v2_candidate');
+}
+function recommendRouteV2(s,pool,row,telemetry,options={}){
+ if(!s?.pools?.[pool]||!telemetry)return hold('missing_pool_or_telemetry');
+ const prepared=s.parts?.[row.index]?.dispatch;
+ if(prepared&&!options.previousRoute&&!options.escalate)
+  return prepared.routes[pool]??hold(prepared.reason??'pool_not_admitted');
+ const snap=snapshotFor(s,telemetry,options.ledgerView,options.nowMs);
+ const result=resolveRoutes(s,row,telemetry,snap,options);
+ return result.routes?.[pool]??hold(result.reason??'pool_not_admitted');
+}
+// The final check runs synchronously after reservation and immediately before
+// ledger.submit. It reopens the registry, and checks both live directories.
+function stillEligible(check,args,assignment){
+ if(!check||!assignment||assignment.poolId!==args.id||assignment.modelId!==args.model||
+    assignment.effort!==args.effort||assignment.adapterId!==A.get(args.id)?.adapterId)return false;
+ const {s,row,telemetry,shared,options}=check;
+ const snap=snapshotFor(s,telemetry,shared);
+ const current=resolveRoutes(s,row,telemetry,snap,options).routes?.[args.id]?.assignment;
+ return current?.modelId===args.model&&current.adapterId===assignment.adapterId&&current.effort===args.effort;
 }
 function files(parts){
  const seen=new Set();
@@ -426,7 +433,7 @@ function assess(s,result,{shared,t,consent={},avoid=new Set(),previousFallback=f
 }
 function makePreparer(ledger,p,profile){
  // Both the approval preview and each dispatch start from a fresh resource state.
- return function prepare(s,{avoid=new Set(),cost=0,job,profileCents=p.apiCents,parts=s.parts,done=new Map(),grants=[],attempts={},materials}={}){
+ return function prepare(s,{avoid=new Set(),cost=0,job,profileCents=p.apiCents,parts=s.parts,done=new Map(),grants=[],attempts={},materials,snapshot}={}){
   const scope=grants[0];
   const consent=Object.fromEntries(grants.map(g=>[risks[g.kind],true]));
   const targets=job?.targets??files(parts);
@@ -526,63 +533,73 @@ function makePreparer(ledger,p,profile){
    ...(scope?{scope:{task:scope.task,pool:scope.pool,maxTokens:scope.maxTokens,...consent}}:{}),
    calls:planRemCalls,tokens:planRemTokens
   };
-  return {original,requests,shared:safeSummary(shared),poolTokens,planRemTokens,resets,consent,attempts};
+  const snap=snapshot??snapshotFor(s,t,shared);
+  const checks=described.map((row,k)=>{
+   const part=s.parts[k],previousRoute=attempts[original[k]];
+   const options={previousRoute,escalate:previousRoute?.attempt??0,taskMeta:taskMetaOf(part)};
+   const result=resolveRoutes(s,row,t,snap,options);
+   part.dispatch={routes:result.routes??{},reason:result.reason};
+   return {s,row,telemetry:t,shared,options};
+  });
+  return {original,requests,shared:safeSummary(shared),poolTokens,planRemTokens,resets,consent,attempts,checks};
  }
 }
 
-// Reuse single-task admission for every candidate. Hypothetical exceptions
-// compute a quote only. They never create a ledger grant or cross the adapter.
-function waveOptions({profile,ledger,limits,telemetry,branches,shared}){
+// Each branch sees the same complete model inventory. Only after admission
+// do we price the scoped resource holds and outstanding operator approvals.
+function waveOptions({profile,ledger,limits,telemetry,branches,shared,minimum=0}){
  const prepare=makePreparer(ledger,limits,profile);
- return branches.map(({text,role,level,format,materials,highRisk=false,blocking=false,riskText},index)=>{
-  const {s}=B.resources({profile,telemetry,strict:true});
-  const roleIndex=(s.roleIds||R.defaultRoles).indexOf(role);
-  if(roleIndex<0)return [];
-  s.parts=[{text,role:roleIndex,level,format,after:[]}];
-  const prep=prepare(s,{materials});
-  if(prep.shared.revision!==shared.revision)return [];
+ const base=B.resources({profile,telemetry,strict:true}).s;
+ const snapshot=snapshotFor(base,telemetry,shared);
+ return branches.map((branch,index)=>{
+  const s=R.copy(base),role=(s.roleIds||R.defaultRoles).indexOf(branch.role);
+  if(role<0)return [];
+  s.telemetry=telemetry;
+  s.parts=[{...branch,role,after:[],minAbility:Math.max(minimum,branch.minAbility??0)}];
+  const prep=prepare(s,{materials:branch.materials,snapshot});
+  const task=prep.requests[0];
+  if(prep.shared.revision!==shared.revision||!W.fitsPrompt(task))return [];
   const list=[];
-  for(const pool of R.all(s)){
+  for(const [pool,route] of Object.entries(s.parts[0].dispatch.routes)){
    const a=A.get(pool);
-   if(!a?.cli||!a.freshContext||a.legacy||!s.pools[pool].enabled)continue;
-   const isolated=R.copy(s);
-   for(const other of R.all(isolated))if(other!==pool)isolated.pools[other].enabled=false;
+   if(!a?.cli||!a.freshContext||a.legacy)continue;
    const pending=[],flags={};
-   // Evaluate all stacked risks for the same branch before asking anyone.
+   const maxTokens=Math.min(prep.poolTokens[pool],s.executionBudget.bands[pool][0].expected);
    for(let n=0;n<=Object.keys(risks).length;n++){
-    const result=R.plan(isolated);
-    const out=assess(isolated,result,{...prep,original:[index],t:telemetry,consent:flags,
-     previousFallback:a.quotaMode==='ledger'&&role!=='coding'});
+    s.executionBudget.scope={task:1,pool,maxTokens,...flags};
+    const result=R.plan(s);
+    const out=assess(s,result,{...prep,original:[index],t:telemetry,consent:flags,
+     previousFallback:a.quotaMode==='ledger'&&branch.role!=='coding'});
     if(out.hardExhausted)break;
     if(out.decision){
      const d=out.decision,key=risks[d.kind];
      if(d.pool!==pool||!key||flags[key])break;
      pending.push(d);flags[key]=true;
-     const maxTokens=Math.min(prep.poolTokens[pool],s.executionBudget.bands[pool][0].expected);
-     isolated.executionBudget.scope={task:1,pool,maxTokens,...flags};
      continue;
     }
     const row=result.rows[0];
     if(row.id!==pool)break;
-    const route=recommendRouteV2(isolated,pool,row,telemetry,{mode:s.mode,ledgerView:prep.shared,taskMeta:{text,riskText:riskText??text,role,highRisk,blocking}});
-    if(!R.slug(route.model))break;
     const q=result.quotes[0][pool],p=s.pools[pool];
-    const task=prep.requests[0];
-    if(!W.fitsPrompt(task))break;
-    list.push({pool,adapterId:A.identityOf(pool,prep.shared.poolGroups).adapterId,budgetGroupId:prep.shared.poolGroups?.[pool]??A.identityOf(pool).budgetGroupId,
+    const candidate={pool,adapterId:route.assignment.adapterId,budgetGroupId:A.identityOf(pool,shared.poolGroups).budgetGroupId,
      route,task,level:row.level,estimate:row.n,band:row.estimateBand,
      expectedTokens:row.estimateBand.expected,reservedTokens:row.reservedTokens,
      risks:pending,notices:out.notices,fresh:a.freshContext===true,isolatedReview:a.isolatedReview===true,
-     localBudget:a.quotaMode==='ledger',ability:q.q,score:q.score,headroom:Math.min(p.left,p.week)});
+     localBudget:a.quotaMode==='ledger',ability:route.ability,score:q.score,headroom:Math.min(p.left,p.week)};
+    branchChecks.set(candidate,prep.checks[0]);
+    list.push(candidate);
     break;
    }
   }
   return list;
  });
 }
+const branchChecks=new WeakMap();
+function solveWorkflowWave(input,constraints){
+ const options=waveOptions({...input,minimum:constraints.review?constraints.minimum:0});
+ const {budgetGroups,poolGroups}=input.shared;
+ return R.selectWave(options,{...constraints,budgetGroups,poolGroups});
+}
 
-// Both serial execution and a parallel branch must cross the same one-use
-// submission boundary. A late result cannot settle or publish a second time.
 function settleOptsFor(rec){
  const opts={usageSource:rec.usageSource};
  if(rec.usageStatus==='confirmed'&&rec.usage&&Number.isSafeInteger(rec.usage.input)&&
@@ -591,8 +608,13 @@ function settleOptsFor(rec){
  }
  return opts;
 }
-async function invokeHeld(ledger,work,args,signal,rec){
+async function invokeHeld(ledger,work,args,signal,rec,check,assignment){
  const {id,task}=args;
+ if(!stillEligible(check,args,assignment)){
+  rec.state='admission_revoked';
+  rec.usageStatus='not_submitted';
+  return {error:rec.state,submitted:false};
+ }
  args.grant=ledger.submit(rec.callId,args);
  const raw=await measure(rec,'durationMs',()=>dispatch(work,args,signal,rec));
  const response=!raw.error?W.artifact(raw,task.target,id):raw;
@@ -608,6 +630,7 @@ async function invokeHeld(ledger,work,args,signal,rec){
 async function executeBranch({ledger,work,limits,signal,onDiagnostic},candidate,rec){
  const {pool:id,task,route}=candidate;
  const ident=A.identityOf(id);
+ rec.assignment=route.assignment;
  rec.adapterId??=candidate.adapterId??ident.adapterId;
  rec.poolId??=id;
  rec.budgetGroupId??=candidate.budgetGroupId??ident.budgetGroupId;
@@ -617,7 +640,7 @@ async function executeBranch({ledger,work,limits,signal,onDiagnostic},candidate,
   if(signal.aborted){
    rec.state='cancelled';rec.usageStatus='not_submitted';
   }else{
-   response=await invokeHeld(ledger,work,args,signal,rec);
+   response=await invokeHeld(ledger,work,args,signal,rec,branchChecks.get(candidate),route.assignment);
   }
  }catch{
   rec.state='interrupted';
@@ -655,7 +678,7 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
  }
  function cancel(id){
   status(id);controller?.abort();
-  if(current.decision){
+  if(current.decision?.grant){
    current.state='cancelled';delete current.decision;
    runtime=null;
   }
@@ -672,7 +695,7 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
    }
    return status(planId);
   }
-  if(current?.state==='running'||current?.decision)throw Error('已有执行进行中或正等待确认，请先完成或取消。');
+  if(current?.state==='running'||current?.decision?.grant)throw Error('已有执行进行中或正等待确认，请先完成或取消。');
   if(!data?.parts?.length||data.question||data.restored)throw Error('须先澄清需求并在当前会话新建计划。');
   const parts=structuredClone(data.parts),targets=files(parts),out=path.join(root,planId);
   if(rootOf(root)!==root||fs.lstatSync(out,{throwIfNoEntry:false}))throw Error('目录已改变或计划已经启动，不可重复执行。');
@@ -726,7 +749,10 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
   let t=job.initialScanMs===null?await measure(job,'initialScanMs',refresh):await refresh();
   let conflicts=0;
   job.shared=safeSummary(ledger.view({resets:resetsOf(t)}));
-  const stop=state=>{job.state=state};
+  const stop=(state,reason)=>{
+   job.state=state;
+   if(state==='paused')job.decision=hold(reason??'no_eligible_v2_candidate');
+  };
   while(done.size<parts.length){
    if(signal.aborted)return stop('cancelled');
    if(job.receipts.length>=p.maxCalls||job.tokens>=p.stopAfterTokens)return stop('budget_stop');
@@ -748,7 +774,7 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
    const next={},changes=[];
    result.rows.forEach((r,k)=>{
     const n=original[k]+1;next[n]=r.id;
-    if(ctx.last[n]&&ctx.last[n]!==r.id)changes.push({task:n,from:ctx.last[n],to:r.id,reason:avoid.has(ctx.last[n])?'worker_unavailable':useAlt&&first.rows[k].id===ctx.last[n]&&pressured.includes(ctx.last[n])?'token_threshold':'fresh_quota_or_reservation'});
+    if(ctx.last[n]&&ctx.last[n]!==r.id)changes.push({task:n,from:ctx.last[n],to:r.id,reason:avoid.has(ctx.last[n])||attempts[n-1]?.pool===ctx.last[n]?'worker_unavailable':useAlt&&first.rows[k].id===ctx.last[n]&&pressured.includes(ctx.last[n])?'token_threshold':'fresh_quota_or_reservation'});
    });
    job.decisions.push({at:t.at,assigned:next,changes,revision:shared.revision,remaining:shared.remaining,globalRemaining:shared.global.remaining,
     resetBoundaries:job.receipts.at(-1)?.resetBoundaries??[]});ctx.last=next;
@@ -775,18 +801,15 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
    }
    const k=result.rows.findIndex((r,j)=>r.id!=='stop'&&!pending[j].after.length);
    if(k<0)return stop(result.rows.some(r=>r.budgetBlock)?'budget_stop':
-    shared.blocked.length?'reconciliation_required':shared.inFlight.length?'pool_busy':'paused');
+    shared.blocked.length?'reconciliation_required':shared.inFlight.length?'pool_busy':'paused',
+    pending.find(part=>!part.after.length)?.dispatch.reason);
    const row=result.rows[k],i=original[k],id=row.id,part=parts[i];
    if(part.privacy==='local_only')return stop('privacy_stop');
    const previous=attempts[i],escalate=previous?.attempt||0;
-   const route=recommendRouteV2(s,id,row,t,{escalate,previousRoute:previous,mode:s.mode,ledgerView:shared,
-    failureSummary:previous?.v2?.compactError?.summaryText??null,
-    taskMeta:taskMetaOf(part)});
-   // A rescan may remove the model that made escalation possible.
-   if(previous?.pool===id&&sameSettings(previous,route)){avoid.add(id);continue}
-   if(!R.slug(route.model))return stop('unsupported');
+   const route=row.route;
+   if(!route?.assignment)return stop('paused','missing_admitted_tuple');
    const task=requests[k],target=task.target;
-   if(previous?.v2?.compactError?.summaryText)task.failureSummary=previous.v2.compactError.summaryText;
+   if(route.v2.compactError)task.failureSummary=route.v2.compactError.summaryText;
    const ident=A.identityOf(id,shared.poolGroups);
    const rec={task:i+1,target,...route,adapterId:ident.adapterId,poolId:id,budgetGroupId:shared.poolGroups?.[id]??ident.budgetGroupId,
     estimatedTokens:row.estimateBand?.expected??row.n,...(row.estimateBand?{estimateBand:row.estimateBand}:{}),
@@ -810,7 +833,7 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
    job.stage='worker';job.attempted=true;
    const args={id,model:route.model,effort:route.effort,task,timeoutSeconds:p.timeoutSeconds};
    // Persist possible submission before crossing the external-worker boundary.
-   const response=await invokeHeld(ledger,work,args,signal,rec);
+   const response=await invokeHeld(ledger,work,args,signal,rec,prep.checks[k],route.assignment);
    if(rec.usage){
     spent[id]=(spent[id]||0)+rec.usage.total;job.tokens+=rec.usage.total;
     if(id==='ds'){
@@ -820,6 +843,7 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
    }
    job.stage='ledger';
    ledger.settle(key,rec.usageStatus,rec.usage?.total??0,rec.estimatedCents??0,false,settleOptsFor(rec));
+   if(rec.state==='admission_revoked')return stop('paused',rec.state);
    if(rec.diagnostic&&diagnosticBase){
     try{
      const saved=W.writeDiagnosticBundle({base:diagnosticBase,runId:job.planId,stepId:'task-'+rec.task+'-a'+rec.attempt,diagnostic:{...rec.diagnostic,runId:job.planId,stepId:'task-'+rec.task+'-a'+rec.attempt}});
@@ -874,19 +898,14 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
    const entries=response.error?null:outputs(task,response.content);
    if(!entries){
     rec.state=response.error||'invalid_output';
-    const maxAttempts=rec.v2?3:2;
+    const maxAttempts=3;
     if(rec.attempt>=maxAttempts||!['invalid_output','provider_limit','quota_exhausted','missing','launch'].includes(rec.state))return stop(rec.state==='quota_exhausted'?'exhausted':rec.state);
     if(rec.state==='invalid_output'&&rec.usageStatus!=='confirmed')return stop('missing_usage');
     if(job.receipts.length>=p.maxCalls||job.shared.global.remaining.calls===0){
      rec.retryBlockedBy='call_limit';return stop(rec.state==='quota_exhausted'?'exhausted':rec.state);
     }
     attempts[i]=rec;
-    if(rec.state==='invalid_output'){
-     const upgraded=recommendRouteV2(s,id,row,t,{escalate:rec.attempt,previousRoute:rec,mode:s.mode,ledgerView:shared,
-      failureSummary:{failureType:rec.state,failedModel:rec.model,failedEffort:rec.effort},
-      taskMeta:taskMetaOf(part)});
-     if(!R.slug(upgraded.model)||sameSettings(rec,upgraded))avoid.add(id);
-    }else avoid.add(id);
+    if(rec.state!=='invalid_output')avoid.add(id);
     continue;
    }
    job.stage='output';
@@ -910,4 +929,4 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
  return {begin,status,cancel,prepare,evaluate,
   budget:t=>budgetOf(t,ledger),limits:{...p},wait:()=>completion,close:()=>{if(current)cancel(current.planId)}};
 }
-module.exports={executor,waveOptions,executeBranch,recommendRouteV2,readings,formats,files,manifest,policy,environment,boundaries,evaluateDecision,resetsOf,budgetOf};
+module.exports={executor,waveOptions,solveWorkflowWave,executeBranch,recommendRouteV2,readings,formats,files,manifest,policy,environment,boundaries,evaluateDecision,resetsOf,budgetOf};

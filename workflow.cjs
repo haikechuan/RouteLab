@@ -211,11 +211,10 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
   const calls=Math.min(policy.maxCalls,left.calls,shared.global.remaining.calls??Infinity);
   const tokens=Math.min(policy.stopAfterTokens,left.tokens,shared.global.remaining.tokens??Infinity);
   if(calls<branches.length||!tokens)return {state:'budget_stop'};
-  const options=E.waveOptions({profile,ledger,limits:policy,telemetry,branches,shared});
   const acceptance=s.phase==='acceptance';
-  const selected=R.selectWave(options,{calls,tokens,authors:s.authors,review,acceptance,minimum,
-   budgetGroups:shared.budgetGroups,poolGroups:shared.poolGroups});
-  if(!selected)return {state:'paused',reason:'no_eligible_combination'};
+  const selected=E.solveWorkflowWave({profile,ledger,limits:policy,telemetry,branches,shared},
+   {calls,tokens,authors:s.authors,review,acceptance,minimum});
+  if(!selected)return {state:'paused',decision:'HOLD_AND_ESCALATE',reason:'no_eligible_combination'};
   const assignments=selected.map((x,i)=>{
    const ident=A.identityOf(x.pool,shared.poolGroups);
    return {

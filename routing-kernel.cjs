@@ -226,14 +226,16 @@ function verifiedSnapshot(snapshot,registry,adapters=defaultAdapters){
  const fingerprints=adapters.allAdapterFingerprints();
  for(const [id,p] of Object.entries(snapshot.pools||{})){
   const adapter=adapters.get(id);
+  const protocol=p?.protocolCheck;
+  if(protocol!==undefined&&(!protocol?.headless||!protocol.disableToolsVerified||!protocol.officialUsageReceipt))continue;
   if(!p?.enabled||p.frozen||id!==p.poolId||!adapter?.cli||adapter.legacy||
      adapter.adapterId!==p.adapterId||!fingerprints[p.adapterId]||
      snapshot.adapterFingerprints?.[p.adapterId]!==fingerprints[p.adapterId])continue;
   const activeFamilies=[];
   for(const row of p.activeFamilies||[]){
    const fact=registry.families[row.familyId];
-   if(row.disposition!=='active'||row.poolId!==id||row.adapterId!==p.adapterId||
-      fact?.pool!==id||fact.adapterId!==p.adapterId||fact.status==='retired'||
+   if(row.disposition!=='active'||row.status==='retired'||row.poolId!==id||row.adapterId!==p.adapterId||
+      fact?.pool!==id||fact.adapterId!==p.adapterId||fact.status==='retired'||fact.belowBar||
       fact.verification?.status!=='verified'||fact.verification.adapterFingerprint!==fingerprints[p.adapterId])continue;
    const rawIds=(row.rawIds||[]).filter(model=>R.slug(model)&&
     !registry.retired?.includes(model)&&!registry.retired?.includes(row.familyId)&&
@@ -248,11 +250,29 @@ function verifiedSnapshot(snapshot,registry,adapters=defaultAdapters){
    const canary=snapshot.canaryStats?.[row.familyId];
    if(fact.verification.stage==='canary'&&canary?.canaryTripped)continue;
    const stage=fact.verification.stage==='canary'&&!(canary?.confirmedCalls>=3)?'canary':row.stage;
-   activeFamilies.push({...row,...fact,stage,rawIds,efforts});
+   activeFamilies.push({...row,...fact,stage,rawIds,efforts,
+    contextWindow:Math.min(row.contextWindow??0,fact.contextWindow??0),
+    maxOutput:Math.min(row.maxOutput??0,fact.maxOutput??0),
+    specialties:(fact.specialties??[]).filter(x=>row.specialties?.includes(x))});
   }
-  if(activeFamilies.length)pools[id]={...p,activeFamilies};
+  if(activeFamilies.length)pools[id]={...p,kind:adapter.kind,activeFamilies};
  }
  return {...snapshot,pools};
+}
+
+function dispatchSnapshot({telemetry,ledgerView,enabledPools,nowMs=Date.now()}){
+ try{
+  const registry=MF.loadModelRegistry();
+  if(!registry)return {mode:'live',pools:{},reason:'registry_missing'};
+  const raw=MF.buildRoutingSnapshot({telemetry,ledgerView,registry,nowMs,enabledPools});
+  const verified=verifiedSnapshot(raw,registry);
+  const denied=Object.values(raw.pools).filter(p=>enabledPools.has(p.poolId))
+   .flatMap(p=>[...p.excluded,...p.pendingEvaluation]);
+  return {...verified,mode:'live',abilityResidualDetails:ledgerView?.abilityResidualDetails,
+   reason:denied[0]?.reason??'no_eligible_v2_candidate'};
+ }catch{
+  return {mode:'live',pools:{},reason:'invalid_routing_snapshot'};
+ }
 }
 
 function simulationSnapshot(candidates,adapters){
@@ -310,10 +330,12 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
    snapshot=verifiedSnapshot(ctx.routingSnapshot,registry,adapters);
   }
   const constraints=new Map();
+  const lock=roleLocks.get(lockKey(task.runId,task.role));
+  const minEffort=lock?.reasoningEffort??(task.criticality==='blocking'?'high':'off');
   const result=R.rankCandidatesV2({...task,excludePools:[...task.excludePools]},snapshot,{
    mode:ctx.policyMode,anchorPolicy:ctx.anchorPolicy,
    constrain({poolSnap:p,modelId,effort}){
-    if(!REASONING_EFFORTS.includes(effort))return null;
+    if(REASONING_EFFORTS.indexOf(effort)<REASONING_EFFORTS.indexOf(minEffort))return null;
     const pool=p.poolId;
     const c=list===undefined?{}:list.find(x=>(x.poolId??x.pool)===pool&&
      (x.modelId??x.model)===modelId&&(!x.adapterId||x.adapterId===p.adapterId)&&
@@ -433,7 +455,8 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
   if(!['live','offline_sim'].includes(mode))throw codedError('无效资源模式','INVALID_MODE');
   context.mode=mode;
   const routeTask={...task.meta,...taskProfile,...task,
-   text:taskProfile.text??task.meta.text??'',blocking:task.criticality==='blocking'};
+   text:taskProfile.text??task.meta.text??'',
+   blocking:task.criticality==='blocking'||taskProfile.blocking===true||task.meta.blocking===true};
   const {eligible,reason:ineligibleReason}=buildCandidates(budgetContext,shared,routeTask,mode);
   const reserve=computeReserve(budgetContext);
   if(!eligible.length){
@@ -626,7 +649,7 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
    Object.freeze(record.workflowLimits);
    Object.freeze(record.budgetBreakdown.currentStepEstimate);
    Object.freeze(record.budgetBreakdown);
-   issued.set(Object.freeze(record),budgetContext.routingSnapshot);
+   issued.set(Object.freeze(record),{snapshot:budgetContext.routingSnapshot,task:structuredClone(routeTask)});
   }
   return record;
  }
@@ -670,7 +693,7 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
     adapterId:sel.adapterId??pool,
     poolId:pool,
     budgetGroupId:sel.budgetGroupId??pool,
-    model:sel.model,familyId:sel.familyId,mode:plan.mode,snapshot:issued.get(plan),
+    model:sel.model,familyId:sel.familyId,mode:plan.mode,priorAbility:sel.priorAbility,check:issued.get(plan),
     role:plan.role??plan.routingPolicy?.role??null,
     difficulty:plan.difficulty??null,
     reasoningEffort:sel.reasoningEffort??null,
@@ -687,13 +710,20 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
   if(!reg||[['id',reg.poolId],['model',reg.model],['effort',reg.reasoningEffort]].some(
    ([key,value])=>args[key]!==undefined&&args[key]!==value))
    throw codedError('提交与预留路由不符','ROUTE_MISMATCH');
+  if(reg.submitted)throw codedError('调用已经提交','DUPLICATE_CALL_ID');
   if(reg.mode==='live'){
-   const pool=verifiedSnapshot(reg.snapshot,MF.loadModelRegistry(),adapters).pools[reg.poolId];
-   if(!pool?.activeFamilies.some(f=>f.familyId===reg.familyId&&f.efforts.includes(reg.reasoningEffort)&&
-    f.slugByEffort[reg.reasoningEffort]===reg.model))
+   const candidate={poolId:reg.poolId,adapterId:reg.adapterId,model:reg.model,
+    ability:reg.priorAbility,effort:reg.reasoningEffort};
+   const check=buildCandidates({routingSnapshot:reg.check.snapshot,candidates:[candidate]},ledger.view(),reg.check.task,'live');
+   if(!check.eligible.length){
+    ledger.settleCall(callId,{state:'not_submitted'});
+    callRegistry.delete(callId);
     throw codedError('目标池已不再准入该模型','HOLD_AND_ESCALATE');
+   }
   }
   const grant=ledger.submit(callId,{id:reg.poolId,model:reg.model,effort:reg.reasoningEffort,task:args.task});
+  reg.submitted=true;
+  delete reg.check;
   // Simulation receipts exercise accounting without issuing a worker capability.
   if(reg.mode==='live')return grant;
  }
@@ -745,7 +775,7 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
    ...(ledgerState==='confirmed'&&inputTokens!==undefined?{inputTokens}:{}),
    ...(ledgerState==='confirmed'&&outputTokens!==undefined?{outputTokens}:{})
   });
-  if(res.ok&&callRegistry.has(callId))delete callRegistry.get(callId).snapshot;
+  if(res.ok&&callRegistry.has(callId))delete callRegistry.get(callId).check;
   const learned=res.ok&&!res.duplicate&&ledgerState==='confirmed'&&['official_receipt','verified_bill'].includes(usageSource);
   return {
    ...res,
@@ -822,7 +852,7 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
      id:callId,
      familyId:reg.familyId??outcome.familyId,
      model:targetModel,
-     pool:outcome.pool??reg.poolId,
+     pool:reg.poolId??outcome.pool,
      role,
      ...(outcome.roleGroup!==undefined?{roleGroup:outcome.roleGroup}:{}),
      difficulty:outcome.difficulty??reg.difficulty,
@@ -868,7 +898,7 @@ function loadModelRegistry(filePath){
 }
 
 module.exports={
- createRoutingKernel,loadModelProfile,loadModelRegistry,verifiedSnapshot,
+ createRoutingKernel,loadModelProfile,loadModelRegistry,dispatchSnapshot,
  ROLES,DIFFICULTIES,CRITICALITIES,ADMISSION_DECISIONS,BUDGET_VIEW_MODES,
  FAILURE_TYPES,PARAM_DELIVERY_MODES,ESCALATION_OPTIONS,REASONING_EFFORTS,SETTLE_STATES,
  computeOutputCeiling,estimateBaseline,estimateCost5D,

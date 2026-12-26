@@ -19,6 +19,7 @@ global.fetch=async url=>{
 };
 process.on('exit',()=>assert.equal(hostReads,requested?3:0));
 if(process.argv.includes('--execute')){
+ require('./offline-catalog.cjs');
  let calls=0;
  const frame=remaining=>({state:'ok',windows:[300,10080].map(minutes=>({minutes,remaining,reset:null}))});
  T.scan=async signal=>{
