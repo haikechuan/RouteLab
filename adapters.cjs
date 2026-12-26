@@ -535,6 +535,20 @@ function allAdapterFingerprints(){
  }
  return Object.fromEntries(out);
 }
+// The CLI accepting a slug is not evidence that it belongs to this provider.
+function matchesRegistryIdentity(poolId,modelId,family){
+ const entry=registry.get(poolId);
+ if(!entry||family?.pool!==poolId||family.adapterId!==entry.adapterId)return false;
+ switch(poolId){
+  case 'codex':return family.vendor==='openai'&&/^gpt[-.]/i.test(modelId);
+  case 'agy':return family.vendor==='google'&&/^gemini[-.]/i.test(modelId);
+  case 'agyPartner':return (family.vendor==='anthropic'&&/^claude[-.]/i.test(modelId))||
+    (family.vendor==='openai'&&/^gpt[-.]/i.test(modelId));
+  case 'mcode':return family.vendor==='minimax'&&/^minimax[-.]/i.test(modelId);
+  case 'dsh':return family.vendor==='deepseek'&&/^deepseek[-.]/i.test(modelId);
+  default:return false;
+ }
+}
 function validateAdapterContract(poolId,modelId,effort=null){
  const errors=[];
  let adapterId=null,fp=null;
@@ -578,7 +592,7 @@ function validateAdapterContract(poolId,modelId,effort=null){
 const isEnabled=entry=>!entry?.optInEnv||process.env[entry.optInEnv]==='1';
 module.exports={
  register,all,ids,get,has,cliIds,ledgerIds,liveIds,names,identityOf,collaborationKind,paramCapabilitiesOf,isEnabled,
- computeAdapterFingerprint,allAdapterFingerprints,validateAdapterContract,
+ computeAdapterFingerprint,allAdapterFingerprints,validateAdapterContract,matchesRegistryIdentity,
  FORBIDDEN_KEYS,isForbiddenKey,validGroupId,validPoolId,PARAM_DELIVERY_MODES,
  normalizeUsage,tokens,dshTokens,agyTokens,mcodeTokens,sumUsages,parseContent,dshPatch,quotaCap,validSlug,schema
 };

@@ -163,3 +163,78 @@ for (const invalid of ['schema', 'protocol', 'anomaly']) {
     assert.equal(read(f), source);
   });
 }
+
+const receipt = (extra = {}) => ({
+  content: 'ROUTELAB_PROBE_OK', usage: { input: 10, output: 6, total: 16 },
+  actualModel: 'minimax/' + previewId, cliVersion: '1.2.3-test', ...extra
+});
+function simulatedProbe(f, extra = {}) {
+  return OPS.verifyModelLive({ ...f, poolId: 'mcode', modelId: previewId, effort: 'low',
+    runner: async () => receipt(), ...extra });
+}
+for (const [name, bad, error] of [
+  ['modelReplacement', { modelReplacement: { to: 'another' } }, 'model_replacement'],
+  ['decoder stream replacement', { stream: { modelReplaced: true } }, 'model_replacement'],
+  ['different actual model', { actualModel: 'MiniMax-M4' }, 'model_mismatch'],
+  ['total without outputTokens', { usage: { total: 16 } }, 'missing_output_tokens'],
+  ['zero outputTokens', { usage: { input: 16, output: 0, total: 16 } }, 'missing_output_tokens'],
+  ['contradictory outputTokens', { usage: { input: 10, output: 6, outputTokens: 129, total: 139 } }, 'invalid_output_tokens'],
+  ['129 tokens despite override', { usage: { input: 10, output: 129, total: 139 } }, 'probe_output_budget_exceeded'],
+  ['NOT_ROUTELAB_PROBE_OK', { content: 'NOT_ROUTELAB_PROBE_OK' }, 'probe_echo_mismatch'],
+  ['trailing newline', { content: 'ROUTELAB_PROBE_OK\n' }, 'probe_echo_mismatch']
+]) {
+  test('#04 rejects ' + name + ' in exactly one attempt, no signature or snapshot', async t => {
+    const f = registry(t);
+    apply(f);
+    const before = read(f);
+    let calls = 0;
+    const result = await simulatedProbe(f, { maxOutputTokens: 1024,
+      runner: async () => { calls++; return receipt(bad); } });
+    assert.equal(calls, 1);
+    assert.equal(result.verified, false);
+    assert.equal(result.error, error);
+    assert.equal(read(f), before);
+    assert.equal(OPS.listRegistrySnapshots(f).length, 1);
+  });
+}
+
+for (const [name, poolId, modelId, patch] of [
+  ['cross-pool', 'codex', 'MiniMax-M4', {}],
+  ['cross AGY pool', 'agy', 'claude-sonnet-5-5-medium', {}],
+  ['wrong vendor', 'mcode', 'MiniMax-M4', { vendor: 'google' }],
+  ['wrong adapter', 'mcode', 'MiniMax-M4', { adapterId: 'dsh' }]
+]) {
+  test('#04 ' + name + ' rejected statically before any runner call', async t => {
+    const f = registry(t), data = JSON.parse(read(f));
+    Object.assign(data.families['MiniMax-M4'], patch);
+    const before = JSON.stringify(data);
+    fs.writeFileSync(f.registryPath, before);
+    let calls = 0;
+    const result = await simulatedProbe(f, { poolId, modelId, effort: null,
+      runner: async () => { calls++; return receipt(); } });
+    assert.equal(calls, 0);
+    assert.equal(result.verified, false);
+    assert.equal(result.error, 'registry_identity_mismatch');
+    assert.equal(read(f), before);
+    assert.equal(fs.existsSync(f.snapshotDir), false);
+  });
+}
+
+test('#04 exact echo and 128 tokens persist receipt identity, version and rule', async t => {
+  const f = registry(t);
+  apply(f);
+  let calls = 0;
+  const result = await simulatedProbe(f, { runner: async () => {
+    calls++;
+    return receipt({ usage: { inputTokens: 10, outputTokens: 128, totalTokens: 138 } });
+  } });
+  assert.equal(result.verified, true);
+  assert.equal(calls, 1);
+  const v = JSON.parse(read(f)).families[previewId].verification;
+  assert.equal(v.stage, 'canary');
+  assert.equal(v.adapterFingerprint, A.computeAdapterFingerprint('mcode'));
+  assert.equal(v.probeSummary.outputTokens, 128);
+  assert.equal(v.probeSummary.actualModel, 'minimax/' + previewId);
+  assert.equal(v.probeSummary.cliVersion, '1.2.3-test');
+  assert.ok(v.probeSummary.verifyRuleVersion);
+});

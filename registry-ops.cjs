@@ -291,21 +291,46 @@ async function verifyModelLive(options = {}) {
   if (!reg || !Object.hasOwn(reg.families || {}, familyId)) {
     return fail('registry', { familyId, errors: ['注册表中未找到模型族: ' + familyId] });
   }
+  const family = reg.families[familyId];
+  const embedded = contract.adapterId === 'agy' ? MF.parseAgyModelId(modelId).embeddedEffort : null;
+  if (!A.matchesRegistryIdentity(poolId, modelId, family) || family.status === 'retired' ||
+      reg.retired?.includes(familyId) || reg.retired?.includes(modelId) ||
+      (poolId === 'mcode' && !/^minimax\//i.test(contract.qualifiedModel)) ||
+      (poolId === 'dsh' && (process.env.ROUTELAB_DSH_PROVIDER || 'deepseek-official') !== 'deepseek-official')) {
+    return fail('registry', { familyId, error: 'registry_identity_mismatch' });
+  }
+  if ((effort && !family.efforts.includes(effort)) ||
+      (embedded && (!family.efforts.includes(embedded) || (effort && embedded !== effort)))) {
+    return fail('contract_spec', { familyId, error: 'effort_mismatch' });
+  }
   if (dryRun) return { ok: true, verified: false, dryRun: true, stage: 'contract_spec', poolId, modelId, familyId, contract };
-  const W = require('./workers.cjs');
-  const res = await (runner || (args => W.probeOnce(args)))({ id: poolId, model: modelId, effort, timeoutSeconds });
-  if (res?.error) {
-    return fail('live_probe', { familyId, error: res.error, usage: res.usage ?? null, diagnostic: res.diagnostic ?? null });
+  if (!runner && process.env.ROUTELAB_IN_PROBE) return fail('live_probe', { familyId, error: 'probe_disabled' });
+  const probe = runner || require('./workers.cjs').probeOnce;
+  const res = await probe({ id: poolId, model: modelId, effort, timeoutSeconds });
+  const reject = (error, extra) => fail('live_probe', { familyId, error, ...extra });
+  if (res?.error) return reject(res.error, { usage: res.usage ?? null, diagnostic: res.diagnostic ?? null });
+  if ([res, res?.stream, res?.diagnostic].some(r => r && (Object.hasOwn(r, 'modelReplacement') || r.modelReplaced))) {
+    return reject('model_replacement');
   }
-  const usage = W.normalizeUsage(res?.usage ?? {});
-  if (!usage || usage.total <= 0) return fail('live_probe', { familyId, error: 'missing_usage', usage: res?.usage ?? null });
-  if (usage.output !== null && usage.output > maxOutputTokens) {
-    return fail('live_probe', { familyId, error: 'probe_output_budget_exceeded', usage, maxOutputTokens });
+  const actualModel = res?.actualModel ?? res?.stream?.actualModel ?? res?.model ?? null;
+  if (actualModel !== null && actualModel !== modelId && actualModel !== contract.qualifiedModel) {
+    return reject('model_mismatch');
   }
-  const content = typeof res?.content === 'string' ? res.content.trim() : '';
-  if (!content.includes('ROUTELAB_PROBE_OK')) return fail('live_probe', { familyId, error: 'probe_echo_mismatch', usage });
+  const raw = res?.usage ?? {};
+  const outputs = [raw.output, raw.outputTokens, raw.output_tokens, raw.completion_tokens].filter(n => n != null);
+  if (!outputs.length || outputs[0] === 0) return reject('missing_output_tokens');
+  if (outputs.some(n => !Number.isSafeInteger(n) || n <= 0 || n !== outputs[0])) return reject('invalid_output_tokens');
+  const usage = A.tokens(raw);
+  if (!usage || !usage.output) return reject('missing_usage');
+  const limit = Number.isSafeInteger(maxOutputTokens) && maxOutputTokens > 0 ? Math.min(maxOutputTokens, 128) : 128;
+  if (usage.output > limit) return reject('probe_output_budget_exceeded', { usage, maxOutputTokens: limit });
+  if (res.content !== 'ROUTELAB_PROBE_OK') return reject('probe_echo_mismatch', { usage });
+  const cliVersion = res.cliVersion ?? res.stream?.cliVersion;
   const probeSummary = {
     mode: 'verify_model_1shot',
+    verifyRuleVersion: 'strict-1shot-v2',
+    actualModel,
+    cliVersion: typeof cliVersion === 'string' && /^[\w.+-]{1,64}$/.test(cliVersion) ? cliVersion : null,
     outputTokens: usage.output,
     totalTokens: usage.total,
     durationMs: Number.isSafeInteger(res?.durationMs) ? res.durationMs : null,
