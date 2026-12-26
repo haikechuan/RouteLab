@@ -174,9 +174,12 @@
         "status": "verified",
         "stage": "graduated",
         "adapterFingerprint": "b70eceb517619cfea1fceb036383f2865f1c0749493dfec4c91b56c136a9f0d7",
-        "verifiedAt": "2026-12-25",
+        "verifiedAt": "2026-12-26",
         "probeSummary": {
           "mode": "verify_model_1shot",
+          "verifyRuleVersion": "strict-1shot-v2",
+          "actualModel": null,
+          "cliVersion": null,
           "usageSource": "official_receipt",
           "usageBounds": {
             "outputMin": 1,
@@ -905,9 +908,12 @@
         "status": "verified",
         "stage": "graduated",
         "adapterFingerprint": "765b27571546d709c489a11cbf2dca1b2077c1ff6a75ac28ec9a8bdd5fdf63a2",
-        "verifiedAt": "2026-12-25",
+        "verifiedAt": "2026-12-26",
         "probeSummary": {
           "mode": "verify_model_1shot",
+          "verifyRuleVersion": "strict-1shot-v2",
+          "actualModel": null,
+          "cliVersion": null,
           "usageSource": "official_receipt",
           "usageBounds": {
             "outputMin": 1,
@@ -975,9 +981,12 @@
         "status": "verified",
         "stage": "graduated",
         "adapterFingerprint": "765b27571546d709c489a11cbf2dca1b2077c1ff6a75ac28ec9a8bdd5fdf63a2",
-        "verifiedAt": "2026-12-25",
+        "verifiedAt": "2026-12-26",
         "probeSummary": {
           "mode": "verify_model_1shot",
+          "verifyRuleVersion": "strict-1shot-v2",
+          "actualModel": null,
+          "cliVersion": null,
           "usageSource": "official_receipt",
           "usageBounds": {
             "outputMin": 1,
@@ -1033,9 +1042,12 @@
         "status": "verified",
         "stage": "graduated",
         "adapterFingerprint": "8913102bb61ade1722d5e4fb62ff32f25692717407480d672a3dfb2106b50f2b",
-        "verifiedAt": "2026-12-25",
+        "verifiedAt": "2026-12-26",
         "probeSummary": {
           "mode": "verify_model_1shot",
+          "verifyRuleVersion": "strict-1shot-v2",
+          "actualModel": null,
+          "cliVersion": null,
           "usageSource": "completed_responses",
           "usageBounds": {
             "outputMin": 1,
@@ -1091,9 +1103,12 @@
         "status": "verified",
         "stage": "graduated",
         "adapterFingerprint": "8913102bb61ade1722d5e4fb62ff32f25692717407480d672a3dfb2106b50f2b",
-        "verifiedAt": "2026-12-25",
+        "verifiedAt": "2026-12-26",
         "probeSummary": {
           "mode": "verify_model_1shot",
+          "verifyRuleVersion": "strict-1shot-v2",
+          "actualModel": null,
+          "cliVersion": null,
           "usageSource": "completed_responses",
           "usageBounds": {
             "outputMin": 1,
