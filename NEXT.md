@@ -18,14 +18,14 @@
 - [ ] 核实 DSH 是否提供不访问私有凭据的官方身份查询。当前登录与 Key 对应关系依赖操作人核对，切换账户需重新确认。
 - [ ] 公测收集经同意的脱敏估值偏差和跨平台反馈。仅对接 Coding Agent，不扩展 Claude Code 或裸模型 HTTP 执行器。
 
-## v0.9.2 Routing Kernel v2.0（开发分支）
+## v0.9.2 Routing Kernel v2.0（已发布）
 
 - [x] Phase 1：纯事实注册表 `model-registry.json`、四重准入筛选器 `model-filter.cjs`、需求侧风险防呆 `classifyTaskRisk`、无重复计费 Bellman ECP × 易逝配额影子价格、波次逆序预留与 `run1`/`run2` 受控真机联调（10/10 `confirmed` / `official_receipt`）。
 - [x] Phase 2：修复 `plan_review` 审校模板文案误触 `classifyTaskRisk` 与 `deepseek-harness` 别名；实现 v8 哈希链抗噪账本（3 统计族难度残差 `abilityResidual` + 孤立样本 7 样本截断中位数 `quotaBurnMedian`）、衰退熔断器（近 8 次残差 `< -0.18` 降权 24h 自动晋升 `standby_dominated`）、单调级联升级（最多 2 次、`passProb >= +0.08` 跃迁、精简错误摘要）与 MCP/CLI 只读事实提案 Diff 审批及原子快照回滚协议（`registry-ops.cjs`）。
 - [x] 受控真机 `run3`（验证 `plan_review` 去模板污染命中 `gemini-helium-low` 与超时 `unknown_frozen` 熔断）与 `run4`（`8652629` 收窄 `blocking` 后 `P1 → P4 completed` 6/6 `confirmed` 零返工闭环、3 次 `agy` 仅耗 5h `-9.54%` / 周 `-2.27%`）。
 - [x] 更新 `CHANGELOG.md`、`验证报告.md` 与 `NEXT.md` 的 `v0.9.2` 候选发布准备文档。
 - [x] Phase 3（离线接入与本机只读探测）：接入 MiniMax Code（`mcode`）沙箱适配器、`mcodeTokens()`、`readMcode()`、`MCODE_DISABLE_TELEMETRY=1`、`account_on_hold` 分类、Routing Kernel v2.0 快照与 `MiniMax-M3` 1M 上下文溢价守卫，通过 `bench/check.cjs` 31/31、全部 `p0/p1/p2` 13/13 与只读 `node cli.cjs --scan`（`5,619ms`、`cliReady: true`、`protocolCheck` 3/3 true）。
-- [ ] 待 `2026-12-27 11:43` Codex 周配额重置后补跑 `agy + codex` 跨 CLI 闭环，经维护者确认后再合入 `main` 并打 `v0.9.2` 标签。
+- [x] Codex 周配额重置后完成 `run5` `agy + codex` 跨 CLI 补测（6/6 `confirmed` / `official_receipt`，`240,070` Token，P2 R2 双池 `overReservation: 0`，诚实 `round_limit`，`recovery.cjs` 干净收口），经维护者确认升版 `0.9.2`、合入 `main`、生成回档包并打 `v0.9.2` 标签。
 - [x] 可选：经操作人显式设置 `ROUTELAB_MCODE_LOGIN_CONFIRMED=1` 完成 `mcode` 受控真机核验，修复默认 `providerId`（`minimax_api` → `minimax`），核验官方回执 `official_receipt` / `stream.usageSource: "completed_responses"`（`771` Token、产物 8/8 通过、账本干净结算）。
 
 ## v0.9.1 L1 路由内核与预算治理（已发布）
