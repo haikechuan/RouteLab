@@ -3,7 +3,7 @@
 ## v1.0.0
 
 - **Wave 1 · 单核调度收敛与安全硬锁**（`v1.0.0-w1`）：抽离共享候选解析核与两阶段硬门槛过滤/校准能力排序（`effectiveAbility()`），输出不可拆分原子元组 `{ poolId, adapterId, modelId, effort }` 并切换为跨池 v2 联合求解；封死 v2 拒单后回退 v1 与 `default` 占位模型逻辑，无合法候选统一返回 `HOLD_AND_ESCALATE`；移除池名硬编码动态纳管 `agyPartner` 20% 保护红线；补齐 L1 四钩子上下文与 `runId` 隔离；建立红牌最低严重等级下限（`unsafe_write` 等强制下限 `blocker`）。
-- **Wave 2 · 注册表隔离、严格探活与账本反馈闭环**：实现 `registryId` 快照归属校验、毫秒时间戳+递增序号防撞、并发互斥锁与 `--dry-run` 冲突拒绝及非零失败退出码；收紧 `verify_model_1shot`（`strict-1shot-v2` 精确回显、`outputTokens <= 128`、阻断跨池/厂商/适配器错配与模型替换）；支持 `mcode`/`dsh` 动态目录与 `pendingEvaluation` 持久化；将 `qoder`/`opencode` 强制锁定为 `probe_only`；实现金丝雀按 `callId` 去重、独立计数器与连续 2 次 `adapter_fault` 自动熔断，并增加账本 `40,000` 条事件告警日志；完成非 Codex 9/9 模型 `strict-1shot-v2` 真机复验（4 款 Codex 模型待补测）。
+- **Wave 2 · 注册表隔离、严格探活与账本反馈闭环**：实现 `registryId` 快照归属校验、毫秒时间戳+递增序号防撞、并发互斥锁与 `--dry-run` 冲突拒绝及非零失败退出码；收紧 `verify_model_1shot`（`strict-1shot-v2` 精确回显、`outputTokens <= 128`、阻断跨池/厂商/适配器错配与模型替换）；支持 `mcode`/`dsh` 动态目录与 `pendingEvaluation` 持久化；将 `qoder`/`opencode` 强制锁定为 `probe_only`；实现金丝雀按 `callId` 去重、独立计数器与连续 2 次 `adapter_fault` 自动熔断，并增加账本 `40,000` 条事件告警日志；完成全部 **13/13** active 模型（9/9 非 Codex + 4/4 Codex 补测）的 `strict-1shot-v2` 真机复验并输出 [reports/wave2-13models-reverify.json](reports/wave2-13models-reverify.json)。
 - **Wave 3 · 工作流预算前瞻、容量对齐与核心省 Token 链路接线**：接入工作流启动与每阶段前瞻预算硬拦截（`#09`，首轮最少 6 次及三档 Token 区间）；统一上游单候选文件 `40,000` 字节硬上限与 `PAYLOAD_BUDGET_EXCEEDED` 错误码（`#15`），补齐英文高风险词表（`#18`）；统一接入五维成本估算与五维记忆写入；正式接线 `applyOutputGovernance()` 与错误四分法；启用增量返工上下文、`summarizeRoundClosure()` 与调度理由展示；在启动阶段加载并校验 `ROUTELAB_MODEL_PROFILE`，消除残留幽灵入口。
 - **Wave 4** 修复账本故障类型校验，加入全生命周期离线回归，更新性能基准和平台验证记录。
 

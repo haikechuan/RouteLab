@@ -65,7 +65,7 @@ v0.6.0 起，先看进度中的 `unaccountedCalls`。一次调用已提交但缺
 ## v1.0.0 已知边界与 v1.1 路线图
 
 - **已验证平台声明**：`v1.0.0` 当前仅在 **Windows x64（Node.js 24+）** 完成实机验证；macOS / Linux 跨平台真机实测列入 `v1.1`，不声明未实测平台结论。
-- **Wave 2 Phase 2B 复验边界**：现有 9/9 非 Codex 已登记模型已完成 `strict-1shot-v2` 实机复验；4 款 Codex 模型（`gpt-6.3-astra`、`gpt-6.2-sol`、`gpt-6.1-terra`、`gpt-6-luna`）待补测。
+- **Wave 2 Phase 2B 复验结果**：全部 **13/13** active 已登记模型（9/9 非 Codex + 4/4 Codex）均已完成 `strict-1shot-v2` 实机复验并落盘签章，详见 [reports/wave2-13models-reverify.json](reports/wave2-13models-reverify.json)。
 - **v1.1 范围冻结延后项**：
   - `#14` Qoder / OpenCode 真机适配：`v1.0.0` 强制锁定为 `probe_only`，严禁进入严格模式可用候选池。
   - `#15` 大文件分段审查汇总：`v1.0.0` 上游单候选文件硬上限收紧至 `40,000` 字节（为下游 `64,000` 字节审查提示词硬预留 `24,000` 字节），超限明确返回 `PAYLOAD_BUDGET_EXCEEDED`。

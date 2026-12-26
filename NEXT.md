@@ -3,13 +3,12 @@
 ## v1.0.0 正式封版
 
 - [x] Wave 1：单核调度收敛、Hard-Fail `HOLD_AND_ESCALATE`、跨池原子元组联合求解、红牌最低严重等级强控、L1 四钩子契约与 `agyPartner` 20% 保护红线（`v1.0.0-w1`）。
-- [x] Wave 2：注册表快照隔离与并发互斥、严格 1-shot `strict-1shot-v2` 探活签章、动态目录与 `probe_only` 门禁、金丝雀幂等计数与连续 2 次故障熔断、账本 `40,000` 条告警日志；Phase 2B 完成非 Codex 9/9 真机复验。
+- [x] Wave 2：注册表快照隔离与并发互斥、严格 1-shot `strict-1shot-v2` 探活签章、动态目录与 `probe_only` 门禁、金丝雀幂等计数与连续 2 次故障熔断、账本 `40,000` 条告警日志；Phase 2B 完成全部 **13/13** active 模型（9/9 非 Codex + 4/4 Codex 补测）真机复验。
 - [x] Wave 3：工作流预算前瞻硬拦截（`#09`）、`40,000` 字节单候选文件硬上限与英文高风险词表（`#15`, `#18`）、五维记忆统一接线、`applyOutputGovernance()` 与错误四分法、增量返工上下文与 `summarizeRoundClosure()`、启动期 `ROUTELAB_MODEL_PROFILE` 校验。
-- [x] Wave 4：修复 `recordAdapterFault` 漏项（`protocol_error`/`overflow`）、新增全生命周期离线 E2E（`#27`）、对齐 `1.0.0` 版本号与全量文档并声明 Windows x64 为已验证平台。
+- [x] Wave 4：修复 `recordAdapterFault` 漏项（`protocol_error`/`overflow`）、新增全生命周期离线 E2E（`#27`）、对齐 `1.0.0` 版本号与全量文档并声明 Windows x64 为已验证平台。4 款 Codex 模型均已完成 `strict-1shot-v2` 补测。
 
 ## v1.1 路线图（范围冻结延后项）
 
-- [ ] 4 款 Codex 模型（`gpt-6.3-astra`、`gpt-6.2-sol`、`gpt-6.1-terra`、`gpt-6-luna`）待补跑 `strict-1shot-v2` 复验。
 - [ ] `#14` Qoder / OpenCode 真机适配与完整契约验证（`v1.0.0` 强制 `probe_only`）。
 - [ ] `#15` 大文件分段拆分与合并审查器（`v1.0.0` 维持上游 `40,000` 字节硬上限）。
 - [ ] `#22` 账本快照与增量读取。
