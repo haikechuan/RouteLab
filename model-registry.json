@@ -419,6 +419,9 @@
         "verifiedAt": "2026-12-26",
         "probeSummary": {
           "mode": "verify_model_1shot",
+          "verifyRuleVersion": "strict-1shot-v2",
+          "actualModel": null,
+          "cliVersion": null,
           "usageSource": "official_receipt",
           "usageBounds": {
             "outputMin": 1,
@@ -478,6 +481,9 @@
         "verifiedAt": "2026-12-26",
         "probeSummary": {
           "mode": "verify_model_1shot",
+          "verifyRuleVersion": "strict-1shot-v2",
+          "actualModel": null,
+          "cliVersion": null,
           "usageSource": "official_receipt",
           "usageBounds": {
             "outputMin": 1,
@@ -537,6 +543,9 @@
         "verifiedAt": "2026-12-26",
         "probeSummary": {
           "mode": "verify_model_1shot",
+          "verifyRuleVersion": "strict-1shot-v2",
+          "actualModel": null,
+          "cliVersion": null,
           "usageSource": "official_receipt",
           "usageBounds": {
             "outputMin": 1,
@@ -594,6 +603,9 @@
         "verifiedAt": "2026-12-26",
         "probeSummary": {
           "mode": "verify_model_1shot",
+          "verifyRuleVersion": "strict-1shot-v2",
+          "actualModel": null,
+          "cliVersion": null,
           "usageSource": "official_receipt",
           "usageBounds": {
             "outputMin": 1,
