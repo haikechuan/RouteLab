@@ -334,7 +334,8 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
   const minEffort=lock?.reasoningEffort??(task.criticality==='blocking'?'high':'off');
   const result=R.rankCandidatesV2({...task,excludePools:[...task.excludePools]},snapshot,{
    mode:ctx.policyMode,anchorPolicy:ctx.anchorPolicy,
-   constrain({poolSnap:p,modelId,effort}){
+   constrain({poolSnap:p,modelId,effort,family}){
+    if(family.verification?.stage==='canary'&&shared?.canaryStats?.[family.familyId]?.canaryTripped)return null;
     if(REASONING_EFFORTS.indexOf(effort)<REASONING_EFFORTS.indexOf(minEffort))return null;
     const pool=p.poolId;
     const c=list===undefined?{}:list.find(x=>(x.poolId??x.pool)===pool&&
@@ -681,7 +682,7 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
    ...(plan.workflowId!=null?{workflowId:plan.workflowId}:{}),
    ...(plan.workflowLimits!=null?{workflowLimits:plan.workflowLimits}:{}),
    ...(plan.resets!==undefined?{resets:plan.resets}:{}),
-   ...(sel.model?{model:sel.model}:{}),
+   ...(sel.model?{model:sel.model,familyId:sel.familyId}:{}),
    ...(plan.role?{role:plan.role}:{}),
    ...(plan.difficulty?{difficulty:plan.difficulty}:{}),
    ...(sel.reasoningEffort?{reasoningEffort:sel.reasoningEffort}:{})
@@ -775,7 +776,10 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
    ...(ledgerState==='confirmed'&&inputTokens!==undefined?{inputTokens}:{}),
    ...(ledgerState==='confirmed'&&outputTokens!==undefined?{outputTokens}:{})
   });
-  if(res.ok&&callRegistry.has(callId))delete callRegistry.get(callId).check;
+  if(res.ok&&callRegistry.has(callId)){
+   delete callRegistry.get(callId).check;
+   if(!res.duplicate)ledger.recordAdapterFault?.(callId,receipt.error??(receipt.exitCode===0&&missingUsage?'missing_usage':null));
+  }
   const learned=res.ok&&!res.duplicate&&ledgerState==='confirmed'&&['official_receipt','verified_bill'].includes(usageSource);
   return {
    ...res,

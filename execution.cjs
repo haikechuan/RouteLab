@@ -608,6 +608,10 @@ function settleOptsFor(rec){
  }
  return opts;
 }
+function settleReceipt(ledger,rec,apiCents=0){
+ ledger.settle(rec.callId,rec.usageStatus,rec.usage?.total??0,apiCents,false,settleOptsFor(rec));
+ ledger.recordAdapterFault?.(rec.callId,rec.state);
+}
 async function invokeHeld(ledger,work,args,signal,rec,check,assignment){
  const {id,task}=args;
  if(!stillEligible(check,args,assignment)){
@@ -648,7 +652,7 @@ async function executeBranch({ledger,work,limits,signal,onDiagnostic},candidate,
   if(!args.grant)throw Error('提交状态待核对。');
   rec.usageStatus='unknown';
  }
- ledger.settle(rec.callId,rec.usageStatus,rec.usage?.total??0,0,false,settleOptsFor(rec));
+ settleReceipt(ledger,rec);
  if(rec.diagnostic&&typeof onDiagnostic==='function'){
   try{
    const saved=onDiagnostic(rec.diagnostic,rec);
@@ -820,6 +824,7 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
    const ledgerOverride=prep.consent.allowBorderline?'borderline':undefined;
    job.stage='ledger';
    const outcome=ledger.reserve({id:key,pool:id,tokens:row.reservedTokens,estimate:row.n,apiCents:hold,revision:shared.revision,
+    model:route.model,familyId:route.v2.familyId,
     level:row.level,dependencyTokens:row.estimateBand.dependencyTokens,override:ledgerOverride,windowUntil:resets[id],resets});
    if(outcome==='changed'&&++conflicts<=5){
     t=await refresh();continue;
@@ -842,7 +847,7 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
     }
    }
    job.stage='ledger';
-   ledger.settle(key,rec.usageStatus,rec.usage?.total??0,rec.estimatedCents??0,false,settleOptsFor(rec));
+   settleReceipt(ledger,rec,rec.estimatedCents??0);
    if(rec.state==='admission_revoked')return stop('paused',rec.state);
    if(rec.diagnostic&&diagnosticBase){
     try{

@@ -391,3 +391,157 @@ test('#17 incremental refresh carries a new freeze forward, never thaws it on st
   assert.equal(stale.pools.mcode.enabled, false);
   assert.equal(prevSnapshot.pools.mcode.frozen, false);
 });
+
+const { consume } = require('../ledger.cjs');
+const { createRoutingKernel } = require('../routing-kernel.cjs');
+const { executor } = require('../execution.cjs');
+const { approve } = require('../approve.cjs');
+const model = 'gpt-6.2-sol';
+const gemini = 'gemini-4-carbon-high';
+const agyFamily = 'gemini-4-carbon';
+const callId = () => randomUUID() + ':1:1';
+const usage = { input: 500, output: 100, total: 600 };
+const subscription = (models, remaining = 90) => ({ state: 'ok', models, capabilities: { structured: true, model: true, effort: true },
+  windows: [300, 10080].map(minutes => ({ minutes, remaining, reset: null })) });
+
+function journal(t) {
+  const dir = path.join(temp(t), 'ledger');
+  const reopen = () => openLedger({ dir, env: { ROUTELAB_POOL_CALLS: '24', ROUTELAB_POOL_TOKENS: '500000' } });
+  return { ledger: reopen(), dir, reopen };
+}
+function charge(ledger, id, pool = 'mcode', familyId = previewId) {
+  assert.equal(ledger.reserve({ id, pool, tokens: 2000, estimate: 1500, model: familyId, familyId }), 'reserved');
+  ledger.submit(id, { id: pool, model: familyId });
+  assert.equal(ledger.settle(id, 'confirmed', usage.total), true);
+}
+const feedback = (id, extra = {}) => ({ id, pool: 'mcode', model: previewId, familyId: previewId,
+  roleGroup: 'coding_exec', priorPassProb: 0.8, signalSource: 'explicit_quality', passed: true, ...extra });
+
+test('#07 two confirmed calls plus two passes remain two calls after reopen', t => {
+  const { ledger, reopen } = journal(t);
+  for (let i = 1; i <= 2; i++) {
+    const id = callId();
+    charge(ledger, id);
+    ledger.recordQualityFeedback(feedback(id));
+  }
+  const stats = reopen().view().canaryStats[previewId];
+  assert.equal(stats.confirmedCalls, 2);
+  assert.equal(stats.qualityPasses, 2);
+  assert.equal(stats.adapterFaults, 0);
+  assert.equal(stats.graduated, false);
+});
+
+test('#07 duplicate call feedback cannot amplify calibration or promote an unconfirmed call', t => {
+  const { ledger, reopen } = journal(t), event = feedback(callId());
+  ledger.recordQualityFeedback(event);
+  const revision = ledger.view().revision;
+  reopen().recordQualityFeedback(event);
+  const v = ledger.view();
+  assert.equal(v.revision, revision);
+  assert.equal(v.canaryStats[previewId].confirmedCalls, 0);
+  assert.equal(v.canaryStats[previewId].qualityPasses, 1);
+  assert.equal(v.abilityResidualDetails[previewId + '|coding_exec'].samples, 1);
+});
+
+test('#07 quality rejection is not an adapter fault and an intervening success resets the fault streak', t => {
+  const { ledger } = journal(t);
+  for (let i = 0; i < 2; i++) ledger.recordQualityFeedback(feedback(callId(), { passed: false, faultKind: 'model_quality' }));
+  assert.equal(ledger.view().canaryStats[previewId].canaryTripped, false);
+  const fault = () => ledger.recordQualityFeedback(feedback(callId(), { passed: false, faultKind: 'adapter_fault' }));
+  fault();
+  charge(ledger, callId());
+  fault();
+  const stat = ledger.view().canaryStats[previewId];
+  assert.equal(stat.adapterFaults, 2);
+  assert.equal(stat.consecutiveFaults, 1);
+  assert.equal(stat.canaryTripped, false);
+});
+
+test('#07 a non-AGY family ending in high is never stripped into a different model', t => {
+  const { ledger } = journal(t), id = callId(), familyId = 'MiniMax-test-high';
+  charge(ledger, id, 'mcode', familyId);
+  ledger.recordQualityFeedback(feedback(id, { familyId, model: familyId }));
+  const v = ledger.view();
+  assert.ok(v.canaryStats[familyId]);
+  assert.equal(v.canaryStats[familyId].confirmedCalls, 1);
+  assert.equal(v.canaryStats[familyId].qualityPasses, 1);
+  assert.ok(v.abilityResidualDetails[familyId + '|coding_exec']);
+});
+
+function canaryRegistry(t, familyId) {
+  const f = registry(t), data = JSON.parse(read(f));
+  data.families[familyId].verification.stage = 'canary';
+  fs.writeFileSync(f.registryPath, JSON.stringify(data));
+  const old = process.env.ROUTELAB_MODEL_REGISTRY;
+  process.env.ROUTELAB_MODEL_REGISTRY = f.registryPath;
+  t.after(() => {
+    if (old === undefined) delete process.env.ROUTELAB_MODEL_REGISTRY;
+    else process.env.ROUTELAB_MODEL_REGISTRY = old;
+  });
+}
+
+async function serial(t, ledger, result, pool = 'codex') {
+  const dir = temp(t), id = randomUUID();
+  const runner = executor({ dir, ledger, scan: async () => frame({ [pool]: subscription([pool === 'agy' ? gemini : model]) }),
+    work: async args => {
+      assert.equal(consume(args.grant, args), true);
+      args.onSubmission(true);
+      return result;
+    } });
+  approve(dir, id);
+  runner.begin(id, { parts: [{ text: 'small helper', role: 1, format: 'js', level: 'easy', after: [] }] });
+  await runner.wait();
+  return runner.status(id);
+}
+
+test('#07 serial AGY confirms 1, 2, 3 exactly and graduates the family only on call three', async t => {
+  canaryRegistry(t, agyFamily);
+  const { ledger, reopen } = journal(t);
+  for (let i = 1; i <= 3; i++) {
+    const job = await serial(t, ledger, { content: 'const ok = 1;', usage }, 'agy');
+    assert.equal(job.state, 'completed');
+    const view = reopen().view();
+    assert.equal(view.canaryStats[agyFamily]?.confirmedCalls, i);
+    assert.equal(view.canaryStats[agyFamily].graduated, i === 3);
+    assert.equal(view.canaryStats[gemini], undefined);
+    const snap = MF.buildRoutingSnapshot({ telemetry: frame({ agy: subscription([gemini]) }), ledgerView: view });
+    assert.equal(snap.pools.agy.activeFamilies[0].stage, i === 3 ? 'active_eligible' : 'canary');
+  }
+});
+
+test('#07 serial protocol failures trip on the second distinct call without quality pollution', async t => {
+  canaryRegistry(t, model);
+  const { ledger, reopen } = journal(t);
+  for (let i = 1; i <= 2; i++) {
+    const job = await serial(t, ledger, { error: 'protocol', usage });
+    assert.equal(job.receipts.length, 1);
+    const v = reopen().view();
+    assert.equal(v.canaryStats[model]?.adapterFaults, i);
+    assert.equal(v.canaryStats[model].canaryTripped, i === 2);
+    assert.equal(v.driftBreaker[model], undefined);
+    assert.deepEqual(v.abilityResiduals, {});
+  }
+  const denied = await serial(t, ledger, { content: 'const ok = 1;', usage });
+  assert.equal(denied.decision.decision, 'HOLD_AND_ESCALATE');
+  assert.equal(denied.receipts.length, 0);
+});
+
+test('#07 L1 forwards familyId and adapter faults, deduplicates retries and blocks stale snapshots', t => {
+  canaryRegistry(t, agyFamily);
+  const { ledger, dir } = journal(t), kernel = createRoutingKernel({ ledger });
+  const ctx = { mode: 'live', routingSnapshot: MF.buildRoutingSnapshot({ telemetry: frame({ agy: subscription([gemini]) }) }) };
+  const task = { runId: 'canary', role: 'general', difficulty: 'low' };
+  for (let i = 1; i <= 2; i++) {
+    const id = callId(), plan = kernel.advise(task, ctx);
+    assert.equal(plan.decision, 'ALLOW');
+    assert.equal(kernel.reserve(id, plan).ok, true);
+    kernel.submit(id);
+    const failed = { state: 'confirmed', error: 'worker_tool', usage };
+    assert.equal(kernel.settle(id, failed).ok, true);
+    assert.equal(kernel.settle(id, failed).duplicate, true);
+    const first = JSON.parse(fs.readFileSync(path.join(dir, '000000001.json'), 'utf8'));
+    assert.equal(first.event.data.familyId, agyFamily);
+    assert.equal(ledger.view().canaryStats[agyFamily].adapterFaults, i);
+  }
+  assert.equal(kernel.advise(task, ctx).decision, 'HOLD_AND_ESCALATE');
+});

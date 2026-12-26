@@ -268,7 +268,7 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
    signal.throwIfAborted();
    const holds=q.selected.map((x,i)=>({...q.scope,pool:x.pool,id:planId+':'+(i+1)+':1',
     tokens:x.reservedTokens,estimate:x.estimate,level:x.level,dependencyTokens:x.band.dependencyTokens,
-    model:x.route.model,role:phaseToRole(phase),difficulty:LEVEL_DIFF_MAP[x.level]??'medium',
+    model:x.route.model,familyId:x.route.v2?.familyId,role:phaseToRole(phase),difficulty:LEVEL_DIFF_MAP[x.level]??'medium',
     ...(x.route.effort&&EFFORT_5D_SET.has(x.route.effort)?{reasoningEffort:x.route.effort}:{}),
     override:x.risks.some(r=>r.kind==='borderline_budget')?'borderline':undefined,resets:q.resets}));
    const outcome=ledger.reserveWave(holds,q.revision);
@@ -280,7 +280,7 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
    }finally{
     if(!running)for(const h of holds)ledger.settle(h.id,'not_submitted');
    }
-   const receipts=holds.map((h,i)=>({callId:h.id,task:i+1,attempt:1,pool:h.pool,model:q.selected[i].route.model,
+   const receipts=holds.map((h,i)=>({callId:h.id,task:i+1,attempt:1,pool:h.pool,model:h.model,familyId:h.familyId,
     isolation:plan.assignments[i].isolation,estimatedTokens:q.selected[i].expectedTokens,reservedTokens:h.tokens,
     usageStatus:'unknown',state:'running',usage:null,durationMs:null}));
    // No branch can advance the parent. A sibling's failure never detaches an in-flight worker.

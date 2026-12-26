@@ -39,8 +39,8 @@ function assertPool(pool,optional=false){
  if(typeof pool!=='string'||A.isForbiddenKey(pool)||!validPool(pool))
   throw codedError('无效逻辑池编号。',A.isForbiddenKey(pool)?'FORBIDDEN_KEY':'INVALID_POOL');
 }
-function assertFamily(familyId,model){
- const norm=normalizeFamilyId(familyId??model);
+function assertFamily(familyId,model,pool){
+ const norm=normalizeFamilyId(familyId??model,pool);
  if(!norm)throw codedError('无效模型族编号。',A.isForbiddenKey(familyId??model)?'FORBIDDEN_KEY':'INVALID_FAMILY_ID');
  return norm;
 }
@@ -59,12 +59,12 @@ function roleToGroup(role){
  if(role==='docs')return 'docs_light';
  return 'coding_exec';
 }
-function normalizeFamilyId(modelOrFamily){
+function normalizeFamilyId(modelOrFamily,pool){
  if(typeof modelOrFamily!=='string')return null;
  const raw=modelOrFamily.trim();
  if(!raw||A.isForbiddenKey(raw))return null;
- const isOrch=/orchestrator/i.test(raw);
- const stripped=!isOrch?raw.replace(/-(?:low|medium|high|xhigh)$/i,''):raw;
+ const encoded=pool==='agy'||pool==='agyPartner'||(!pool&&/^(gemini|claude)[-.]/i.test(raw));
+ const stripped=encoded?require('./model-filter.cjs').parseAgyModelId(raw).familyId:raw;
  return SAFE_META_VAL(stripped)?stripped:null;
 }
 function trimmedMedian7(values){
@@ -134,33 +134,33 @@ function buildDriftBreaker(qualityEvents,now){
  return {degradedFamilies,driftBreaker:Object.fromEntries(breakerMap)};
 }
 function buildCanaryStats(records,qualityEvents){
- const counts=new Map();
- const faults=new Map();
+ // Join before counting. Late reviews do not move a call in the fault history.
+ const calls=new Map();
  for(const r of records.values()){
   if(r.state!=='confirmed'||!LEARNABLE_SOURCES.has(r.usageSource))continue;
-  const fid=normalizeFamilyId(r.familyId??r.model);
-  if(!fid||A.isForbiddenKey(fid))continue;
-  counts.set(fid,getOrSet(counts,fid,()=>0)+1);
+  const family=normalizeFamilyId(r.familyId??r.model,r.pool);
+  if(family)calls.set(r.id,{family,seq:r.settledSeq,confirmed:true});
  }
- const sorted=[...qualityEvents].sort((a,b)=>a.at-b.at);
- for(const ev of sorted){
-  if(A.isForbiddenKey(ev.familyId))continue;
-  const fid=ev.familyId;
-  if(ev.passed){
-   faults.set(fid,0);
-   if(ev.faultKind!=='adapter_fault')counts.set(fid,getOrSet(counts,fid,()=>0)+1);
-  }else{
-   faults.set(fid,getOrSet(faults,fid,()=>0)+1);
-  }
+ for(const ev of qualityEvents){
+  const call=getOrSet(calls,ev.id,()=>({family:ev.familyId,seq:ev.seq}));
+  call.fault=ev.faultKind==='adapter_fault';
+  call.passed=!call.fault&&ev.passed;
  }
- const out=new Map();
- for(const fid of new Set([...counts.keys(),...faults.keys()])){
-  const confirmedCalls=counts.get(fid)||0;
-  const consecutiveFaults=faults.get(fid)||0;
-  const canaryTripped=consecutiveFaults>=CANARY_TRIP_FAULTS&&confirmedCalls<CANARY_GRADUATION_CALLS;
-  out.set(fid,{confirmedCalls,consecutiveFaults,canaryTripped,graduated:confirmedCalls>=CANARY_GRADUATION_CALLS});
+ const stats=new Map();
+ for(const call of [...calls.values()].sort((a,b)=>a.seq-b.seq)){
+  const row=getOrSet(stats,call.family,()=>({confirmedCalls:0,qualityPasses:0,adapterFaults:0,consecutiveFaults:0}));
+  if(call.confirmed)row.confirmedCalls++;
+  if(call.passed)row.qualityPasses++;
+  if(call.fault){
+   row.adapterFaults++;
+   row.consecutiveFaults++;
+  }else if(call.confirmed||call.passed)row.consecutiveFaults=0;
  }
- return Object.fromEntries(out);
+ for(const row of stats.values()){
+  row.canaryTripped=row.consecutiveFaults>=CANARY_TRIP_FAULTS;
+  row.graduated=!row.canaryTripped&&row.confirmedCalls>=CANARY_GRADUATION_CALLS;
+ }
+ return Object.fromEntries(stats);
 }
 function buildQuotaBurnMedians(quotaSamples){
  const buckets=new Map();
@@ -527,7 +527,10 @@ function apply(s,e){
   if(d.difficulty!==undefined&&!LEVELS.includes(d.difficulty)&&!DIFF_5D.includes(d.difficulty))corrupt();
   if(d.effort!==undefined&&!ALL_EFFORTS_V2.includes(d.effort))corrupt();
   if(d.blockerCount!==undefined&&!integer(d.blockerCount))corrupt();
-  s.qualityEvents.push({id,at,...d});
+  if(!s.qualityIds.has(id)){
+   s.qualityIds.add(id);
+   s.qualityEvents.push({id,at,seq:e.seq,...d});
+  }
  }else if(type==='quota_sample'){
   if(!allowedKeys(d,['pool','familyId','tokens','isolatedCalls','crossedReset'],['pct5hPer10k','pct7dPer10k','delta5h','delta7d'])||
     !validPool(d.pool)||!SAFE_META_VAL(d.familyId)||!integer(d.tokens)||d.tokens<=0||
@@ -573,7 +576,7 @@ function apply(s,e){
     usageSource=null;
    }
    recordSettlement(s,r,type,d);
-   Object.assign(r,d,{state:type,usageSource,settledAt:at});
+   Object.assign(r,d,{state:type,usageSource,settledAt:at,settledSeq:e.seq});
   }else corrupt();
  }
  s.seq=e.seq;s.at=e.at;s.prev=hash(JSON.stringify(e));
@@ -779,7 +782,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
  let highest=0;
  const name=i=>String(i).padStart(9,'0');
  function read(){
-  const s={seq:0,at:0,prev:'start',records:new Map(),poolWindows:new Map(),groupWindows:new Map(),owners:new Map(),flows:new Map(),qualityEvents:[],quotaSamples:[],until:0};
+  const s={seq:0,at:0,prev:'start',records:new Map(),poolWindows:new Map(),groupWindows:new Map(),owners:new Map(),flows:new Map(),qualityEvents:[],qualityIds:new Set(),quotaSamples:[],until:0};
   const root=ensure(dir,false);
   if(root){
    const list=fs.readdirSync(root);
@@ -889,7 +892,8 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    if(override&&OVERRIDES.includes(override))data.override=override;
    if(ps.resetSource==='official')data.windowUntil=Date.parse(ps.until);
    if(model!==undefined&&SAFE_META_VAL(model))data.model=model;
-   if(familyId!==undefined&&SAFE_META_VAL(familyId))data.familyId=familyId;
+   const family=normalizeFamilyId(familyId??data.model,pool);
+   if(family)data.familyId=family;
    if(role!==undefined&&ROLE_5D.includes(role))data.role=role;
    if(difficulty!==undefined&&DIFF_5D.includes(difficulty))data.difficulty=difficulty;
    if(reasoningEffort!==undefined&&EFFORT_5D.includes(reasoningEffort))data.reasoningEffort=reasoningEffort;
@@ -1036,7 +1040,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   if(typeof priorPassProb!=='number'||!Number.isFinite(priorPassProb)||priorPassProb<0.01||priorPassProb>0.99)
    throw codedError('无效先验通过率。','INVALID_QUALITY_OUTCOME');
   if(!integer(blockerCount))throw codedError('blockerCount 必须为安全非负整数。','INVALID_SAFE_INTEGER');
-  const normFamily=assertFamily(familyId,model);
+  const normFamily=assertFamily(familyId,model,pool);
   const resolvedGroup=roleGroup!==undefined?roleGroup:roleToGroup(role);
   if(!ROLE_GROUPS.includes(resolvedGroup))throw codedError('无效统计族。','INVALID_ROLE_GROUP');
   assertPool(pool,true);
@@ -1054,15 +1058,27 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    ...(faultKind!==undefined?{faultKind}:{}),
    ...(blockerCount>0?{blockerCount}:{})
   };
-  return change(()=>({
-   event:{id,type:'quality_feedback',data},
-   result:{ok:true,id,familyId:normFamily,roleGroup:resolvedGroup,residual:round4((passed?1:0)-data.priorPassProb)}
-  }));
+  return change(s=>{
+   const call=s.records.get(id);
+   if(call&&(pool&&call.pool!==pool||call.familyId&&call.familyId!==normFamily))
+    throw codedError('质量反馈与调用身份不符。','ROUTE_MISMATCH');
+   if(s.qualityIds.has(id))return {result:{ok:true,id,duplicate:true,recorded:false}};
+   return {event:{id,type:'quality_feedback',data},
+    result:{ok:true,id,recorded:true,familyId:normFamily,roleGroup:resolvedGroup,residual:round4((passed?1:0)-data.priorPassProb)}};
+  });
+ }
+ function recordAdapterFault(id,error){
+  if(!['protocol','worker_tool','worker_failed','empty_output','missing_usage','invalid_usage','model_replacement',
+       'missing','launch','transport','adapter_fault','unknown_adapter'].includes(error))return;
+  const call=read().records.get(id);
+  if(!call?.model)return;
+  return recordQualityFeedback({id,pool:call.pool,familyId:call.familyId,model:call.model,role:call.role,
+   passed:false,priorPassProb:0.5,signalSource:'explicit_quality',faultKind:'adapter_fault'});
  }
  function recordQuotaSample({id,pool,familyId,model,tokens,delta5h=null,delta7d=null,isolatedCalls=1,crossedReset=false}={}){
   assertCallId(id,'无效配额样本编号。');
   assertPool(pool);
-  const normFamily=assertFamily(familyId,model);
+  const normFamily=assertFamily(familyId,model,pool);
   if(!integer(tokens)||tokens<=0)throw codedError('tokens 必须为安全正整数。','INVALID_SAFE_INTEGER');
   if(isolatedCalls!==1)return {ok:false,recorded:false,reason:'not_isolated'};
   if(crossedReset===true||(delta5h!==null&&(!Number.isFinite(delta5h)||delta5h<0))||(delta7d!==null&&(!Number.isFinite(delta7d)||delta7d<0)))
@@ -1081,7 +1097,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    result:{ok:true,recorded:true,pool,familyId:normFamily,pct5hPer10k,pct7dPer10k}
   }));
  }
- return {reserve,reserveCall,reserveWave,closeInterrupted,submit,settle,settleCall,recordQualityFeedback,recordQuotaSample,view,recover,poolIsolated:isolated};
+ return {reserve,reserveCall,reserveWave,closeInterrupted,submit,settle,settleCall,recordQualityFeedback,recordAdapterFault,recordQuotaSample,view,recover,poolIsolated:isolated};
 }
 module.exports={openLedger,checkWorkflow,consume,home,ensure,PERIOD,estimateBand,taskBand,outputPrior,poolCap,validateGroupLimits,USAGE_SOURCES,LEARNABLE_SOURCES,
  ROLE_GROUPS,QUALITY_SIGNAL_SOURCES,FAULT_KINDS,CANARY_GRADUATION_CALLS,CANARY_TRIP_FAULTS,DRIFT_WINDOW_SIZE,DRIFT_RESIDUAL_THRESHOLD,DRIFT_COOLDOWN_MS,trimmedMedian7,roleToGroup,normalizeFamilyId};
