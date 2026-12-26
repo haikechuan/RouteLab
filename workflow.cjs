@@ -250,6 +250,25 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
    return structuredClone(plan);
   }finally{busy=false}
  }
+ function recordAcceptance(){
+  if(!lastImplRoute||typeof ledger.recordQualityFeedback!=='function')return;
+  const next=store.snapshot(),rev=next.reviews.at(-1);
+  if(rev?.phase!=='acceptance'||rev.round!==lastImplRoute.round||rev.planId!==next.plans.at(-1))return;
+  // A verify verdict requests a human decision. Bind it to the committed
+  // attestation for this exact report before learning a positive outcome.
+  const attested=rev.verdict==='verify'&&next.verifiedHash===rev.reportHash&&next.state==='awaiting_handoff';
+  if(rev.verdict!=='reject'&&!attested)return;
+  const report=JSON.parse(store.byHash(rev.reportHash));
+  if(report.verdict!==rev.verdict||report.findings?.some(f=>f.rule==='invalid_report'))return;
+  const fb=quality.toKernelFeedback(report);
+  const {callId,pool,model,familyId,level,effort,priorPassProb}=lastImplRoute;
+  ledger.recordQualityFeedback({
+   id:callId,pool,model,familyId,role:'implementation',roleGroup:'coding_exec',
+   difficulty:level,...(effort?{effort}:{}),passed:attested&&fb.passed,
+   priorPassProb,signalSource:'p3_acceptance',blockerCount:fb.blockerCount
+  });
+  lastImplRoute=null;
+ }
  async function run(batchId,{signal=new AbortController().signal}={}){
   requireState(!busy&&pending&&pending.plan.batchId===batchId);
   busy=true;
@@ -330,41 +349,14 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
      level:sel.level,
      priorPassProb:Number.isFinite(sel.route.v2?.passProb)?sel.route.v2.passProb:0.85
     };
-   }else if(!reason&&phase==='acceptance'&&lastImplRoute&&lastImplRoute.round===plan.round&&typeof ledger.recordQualityFeedback==='function'){
-    const rev=next.reviews.at(-1);
-    if(rev&&rev.reportHash&&rev.verdict!=='pending'){
-     let report=null;
-     try{report=JSON.parse(store.byHash(rev.reportHash))}catch{}
-     const hasInvalid=(report?.findings||[]).some(f=>f.rule==='invalid_report');
-     if(report&&!hasInvalid){
-      const fb=quality.toKernelFeedback(report);
-      try{
-       ledger.recordQualityFeedback({
-        id:lastImplRoute.callId,
-        pool:lastImplRoute.pool,
-        model:lastImplRoute.model,
-        ...(lastImplRoute.familyId?{familyId:lastImplRoute.familyId}:{}),
-        role:'implementation',
-        roleGroup:'coding_exec',
-        difficulty:lastImplRoute.level,
-        ...(lastImplRoute.effort?{effort:lastImplRoute.effort}:{}),
-        passed:fb.passed,
-        priorPassProb:lastImplRoute.priorPassProb,
-        signalSource:'p3_acceptance',
-        blockerCount:fb.blockerCount
-       });
-      }catch{}
-     }
-    }
-    lastImplRoute=null;
-   }
+   }else if(!reason&&phase==='acceptance')recordAcceptance();
    return {state:next.state,phase:next.phase,planId,receipts,artifacts,
     ...(isolatedCandidates.length?{isolatedCandidates}:{}),
     unaccountedCalls,confirmedTokens,
     tokens:unaccountedCalls?null:confirmedTokens,workflow:ledger.view(q.scope).workflow};
   }finally{busy=false}
  }
- return {preview,run};
+ return {preview,run,recordAcceptance};
 }
 const PHASE_ROLE_MAP=Object.freeze({
  proposals:'proposal',

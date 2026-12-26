@@ -197,7 +197,9 @@ function createWorkflowControl({base,limits,profile,ledger,scan,work,env=process
    const digest=checkPhaseTicket(x.ticket,body.ticket,scope(x,s,workflow,docs));
    const event={approve:{type:'approve',version:s.version,planHash:s.planHash},
     attest:{type:'attest',reportHash:s.reviews.at(-1).reportHash},handoff:{type:'handoff',evidenceHash:digest}}[stage];
-   touch(x);x.store.append(s.revision,event);return status(x);
+   touch(x);x.store.append(s.revision,event);
+   if(stage==='attest'&&mode==='live_human_gated')x.runner.recordAcceptance();
+   return status(x);
   }
   exact(body,[...keys,'consent','approval']);
   const p=x.preview;

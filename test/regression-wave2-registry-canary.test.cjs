@@ -545,3 +545,106 @@ test('#07 L1 forwards familyId and adapter faults, deduplicates retries and bloc
   }
   assert.equal(kernel.advise(task, ctx).decision, 'HOLD_AND_ESCALATE');
 });
+
+const { createWorkflowControl } = require('../workflow-control.cjs');
+async function workflow(t, { mode, overlap = false, reset = false, fault = false } = {}) {
+  let control;
+  t.after(() => control?.close());
+  const { ledger, reopen } = journal(t);
+  const remaining = { codex: 95, agy: 85 };
+  let scans = 0, calls = 0;
+  control = createWorkflowControl({ base: temp(t), ledger, env: {}, mode,
+    scan: async () => {
+      scans++;
+      const data = frame({ codex: subscription([model], remaining.codex), agy: subscription([gemini], remaining.agy) });
+      if (reset && calls === 5) for (const pool of ['codex', 'agy']) {
+        data[pool].windows[0].reset = new Date(Date.now() + 3600000).toISOString();
+      }
+      return data;
+    },
+    work: async args => {
+      assert.equal(consume(args.grant, args), true);
+      args.onSubmission(true);
+      calls++;
+      remaining[args.id]--;
+      if (overlap && calls === 5) charge(ledger, callId());
+      if (fault && calls === 1) return { error: 'protocol', usage };
+      const match = args.task.request.match(/结构为 (\{.*?\})。/);
+      const spec = match && JSON.parse(match[1]);
+      if (spec) for (const key in spec.checks) spec.checks[key] = 'fixture evidence for ' + key;
+      return { usage, content: spec ? JSON.stringify(spec) :
+        args.task.target.endsWith('.js') ? 'const widget = 1;' : 'proposal ' + args.id };
+    }
+  });
+  const peer = control.peer();
+  let status = await peer.call({ action: 'open', request: 'Build a small list' }, () => false);
+  const id = status.workflowId;
+  async function send(action, packet) {
+    status = await peer.call({ workflowId: id, action, revision: status.revision, ...(packet ? { packet } : {}) }, () => false);
+  }
+  async function operator(stage) {
+    const ref = { id, nonce: control.list()[0].nonce };
+    const check = control.operator({ ...ref, action: 'workflow_inspect' });
+    assert.equal(check.stage, stage);
+    const payload = stage === 'wave' ? { approval: { batchId: check.preview.batchId,
+      consents: check.preview.decisions.map(d => ({ workflowId: id, branchId: d.branchId, grant: d.grant })) } } :
+      { ticket: check.ticket };
+    control.operator({ ...ref, action: 'workflow_confirm', consent: true, ...payload });
+    for (let i = 0; i < 100; i++) {
+      status = await peer.call({ action: 'status', workflowId: id });
+      if (!['checking', 'running'].includes(status.state)) return status;
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.fail('mock wave did not settle');
+  }
+  async function wave() {
+    await send('preview');
+    assert.equal(status.next, 'wait_for_operator', JSON.stringify(status.preview));
+    return operator('wave');
+  }
+  async function implement() {
+    await wave();
+    await send('draft', { plan: 'Add a widget', repository: 'Existing helper', packages: [] });
+    await wave();
+    await operator('approve');
+    const impl = await wave();
+    assert.equal(impl.state, 'awaiting_evidence');
+    return impl;
+  }
+  async function accept() {
+    const impl = await implement();
+    await send('evidence', { candidateHash: impl.artifacts.at(-1).sha256, diff: '+const widget = 1;',
+      dependencies: 'No changes', tests: { status: 'passed', summary: 'mock result' }, packages: [] });
+    const review = await wave();
+    assert.equal(review.state, 'awaiting_verification');
+    return impl.last.receipts[0];
+  }
+  return { wave, implement, accept, operator, reopen, scans: () => scans };
+}
+
+for (const mode of ['live_human_gated', 'replay_benchmark']) {
+  test('#07 ' + mode + ' acceptance waits for attestation and never treats replay as human approval', async t => {
+    const w = await workflow(t, { mode });
+    const impl = await w.accept();
+    const key = impl.familyId + '|coding_exec';
+    assert.equal(Object.keys(w.reopen().view().abilityResidualDetails).length, 0);
+    const attested = await w.operator('attest');
+    assert.equal(attested.state, 'awaiting_handoff');
+    await w.operator('handoff');
+    const v = w.reopen().view();
+    assert.equal(v.abilityResidualDetails[key]?.samples ?? 0, mode === 'live_human_gated' ? 1 : 0);
+    assert.equal(v.canaryStats[impl.familyId].qualityPasses, mode === 'live_human_gated' ? 1 : 0);
+    assert.equal(Object.values(v.canaryStats).reduce((n, r) => n + r.confirmedCalls, 0), 6);
+  });
+}
+
+test('#07 workflow automatically attributes a protocol fault to the exact family', async t => {
+  const w = await workflow(t, { fault: true });
+  const job = await w.wave();
+  const bad = job.last.receipts.find(r => r.state === 'protocol');
+  assert.ok(bad?.familyId);
+  const v = w.reopen().view();
+  assert.equal(v.canaryStats[bad.familyId].adapterFaults, 1);
+  assert.equal(v.canaryStats[bad.familyId].qualityPasses, 0);
+  assert.deepEqual(v.abilityResidualDetails, {});
+});
