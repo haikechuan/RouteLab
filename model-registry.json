@@ -401,10 +401,15 @@
         "status": "verified",
         "stage": "graduated",
         "adapterFingerprint": "88b90d027b372a217db83c1230aac0d2c24d64be317f383edba0cc839a470f29",
-        "verifiedAt": "2026-12-25",
+        "verifiedAt": "2026-12-26",
         "probeSummary": {
-          "mode": "baseline_v092",
-          "note": "Stamped during v0.9.3 admission hardening migration"
+          "mode": "verify_model_1shot",
+          "usageSource": "official_receipt",
+          "usageBounds": {
+            "outputMin": 1,
+            "outputMax": 128,
+            "totalMin": 128
+          }
         }
       }
     },
@@ -455,10 +460,15 @@
         "status": "verified",
         "stage": "graduated",
         "adapterFingerprint": "88b90d027b372a217db83c1230aac0d2c24d64be317f383edba0cc839a470f29",
-        "verifiedAt": "2026-12-25",
+        "verifiedAt": "2026-12-26",
         "probeSummary": {
-          "mode": "baseline_v092",
-          "note": "Stamped during v0.9.3 admission hardening migration"
+          "mode": "verify_model_1shot",
+          "usageSource": "official_receipt",
+          "usageBounds": {
+            "outputMin": 1,
+            "outputMax": 128,
+            "totalMin": 128
+          }
         }
       }
     },
@@ -509,10 +519,15 @@
         "status": "verified",
         "stage": "graduated",
         "adapterFingerprint": "88b90d027b372a217db83c1230aac0d2c24d64be317f383edba0cc839a470f29",
-        "verifiedAt": "2026-12-25",
+        "verifiedAt": "2026-12-26",
         "probeSummary": {
-          "mode": "baseline_v092",
-          "note": "Stamped during v0.9.3 admission hardening migration"
+          "mode": "verify_model_1shot",
+          "usageSource": "official_receipt",
+          "usageBounds": {
+            "outputMin": 1,
+            "outputMax": 128,
+            "totalMin": 128
+          }
         }
       }
     },
@@ -561,10 +576,15 @@
         "status": "verified",
         "stage": "graduated",
         "adapterFingerprint": "88b90d027b372a217db83c1230aac0d2c24d64be317f383edba0cc839a470f29",
-        "verifiedAt": "2026-12-25",
+        "verifiedAt": "2026-12-26",
         "probeSummary": {
-          "mode": "baseline_v092",
-          "note": "Stamped during v0.9.3 admission hardening migration"
+          "mode": "verify_model_1shot",
+          "usageSource": "official_receipt",
+          "usageBounds": {
+            "outputMin": 1,
+            "outputMax": 128,
+            "totalMin": 128
+          }
         }
       }
     },
