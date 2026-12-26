@@ -909,11 +909,16 @@
     if(task.highRisk===true){inferred='hard';allowCascade=false;reasons.push('high_risk')}
     const effectiveLevel=v2LevelRank[inferred]>v2LevelRank[declaredLevel]?inferred:declaredLevel;
     const specSet=new Set(Array.isArray(task.requiredSpecialties)?task.requiredSpecialties:[]);
-    if((Array.isArray(task.attachments)&&task.attachments.length>0)||visRe.test(text)){
+    const attachments=Array.isArray(task.attachments)?task.attachments:[];
+    const av=x=>/^(audio|video)\/|\.(mp3|wav|mp4|webm|mov)$/i.test(x?.mimeType||x?.type||String(x));
+    if(task.requiresVision||attachments.some(x=>!av(x))||visRe.test(text)){
       specSet.add('vision');reasons.push('vision_required');
     }
-    const contextTokens=Number.isFinite(task.contextTokens)&&task.contextTokens>=0?task.contextTokens:0;
-    if(contextTokens>200000){specSet.add('long_ctx');reasons.push('long_context')}
+    if(task.requiresAudio||task.requiresVideo||attachments.some(av))specSet.add('multimodal_av');
+    if(task.privacy==='local_only'||task.localOnly)specSet.add('local_only');
+    if(task.structuredOutput||task.requiresStructuredOutput)specSet.add('json_strict');
+    const contextTokens=Math.max(task.contextTokens??0,task.inputTokens??0,task.dependencyTokens??0);
+    if(contextTokens>200000)reasons.push('long_context');
     const blockHighUsage1M=contextTokens>400000&&!task.allow1MContext;
     if(blockHighUsage1M)reasons.push('block_high_usage_1m');
     const minPassProb=v2MinPass[effectiveLevel]+(allowCascade===false?0.02:0);
@@ -924,7 +929,7 @@
       roleGroup:v2RoleGroup(role),
       allowCascade,
       minPassProb:Math.min(0.95,minPassProb),
-      requiredSpecialties:[...specSet],
+      contextTokens,requiredSpecialties:[...specSet],
       blockHighUsage1M,
       reasons
     };
@@ -1000,10 +1005,6 @@
     const effMap=v2EffortLogOdds[d]||v2EffortLogOdds.normal;
     if(Object.hasOwn(effMap,effort))z+=effMap[effort];
     const specs=new Set(family?.specialties||[]);
-    const reqSpecs=taskRisk?.requiredSpecialties||[];
-    if(reqSpecs.includes('vision')){
-      z+=specs.has('vision')?0.65:-1.20;
-    }
     if(d==='hard'&&(role==='architecture'||role==='review'||taskRisk?.reasons?.includes('security_or_migration'))){
       if(specs.has('architecture')||specs.has('security_audit')||specs.has('long_horizon'))z+=0.25;
       else if(family?.slot==='balanced'||family?.slot==='workhorse')z-=0.18;
@@ -1030,30 +1031,47 @@
     const miss=tok.inputTokens-cached;
     return (miss*c.input+cached*c.cacheRead+tok.outputTokens*c.output)/1e6;
   }
+  function effectiveAbility(prior,stat){
+    const total=stat?.samples??stat?.total;
+    if(!total)return prior;
+    const observed=stat.passRate??stat.passes/total;
+    const weight=Math.min(0.45,total/(total+4));
+    return v2Clamp(Math.round((1-weight)*prior+weight*100*observed),0,100);
+  }
+  function hardRejection({poolSnap:p,family:f,effort,modelId},task,risk){
+    if(!p.enabled||p.frozen)return 'pool_unavailable';
+    if(!slug(modelId)||modelId==='default'||(f.rawIds&&!f.rawIds.includes(modelId)))return 'outside_catalog';
+    if(f.poolId!==p.poolId||f.adapterId!==p.adapterId)return 'identity_mismatch';
+    if(f.status==='retired'||f.disposition&&f.disposition!=='active')return 'inactive_family';
+    if(f.thinkingMode==='forced_on'&&effort==='off')return 'forced_thinking_forbids_off';
+    if(f.stage==='canary'&&(risk.effectiveLevel==='hard'||!risk.allowCascade||task.highRisk))return 'canary_low_risk_only';
+    if(!Number.isSafeInteger(risk.contextTokens)||risk.contextTokens<0||
+       risk.contextTokens>0&&!(f.contextWindow>=risk.contextTokens))return 'context_window_exceeded';
+    if(task.outputTokens>0&&!(f.maxOutput>=task.outputTokens))return 'output_window_exceeded';
+    if(risk.requiredSpecialties.includes('local_only')&&p.kind!=='local')return 'requires_local';
+    const missing=risk.requiredSpecialties.find(key=>!f.specialties?.includes(key));
+    return missing?'missing_'+missing:null;
+  }
   function scoreCandidateV2(cand,task,taskRisk,snapshot,policy={}){
     const {poolSnap,family,effort,modelId}=cand;
     const mode=Object.hasOwn(v2FailureWeight,policy.mode)?policy.mode:'balanced';
     const d=taskRisk.effectiveLevel;
     const nowMs=Number.isFinite(snapshot?.nowMs)?snapshot.nowMs:0;
     const anchorPolicy=policy.anchorPolicy||snapshot?.anchorPolicy||'prefer_subscription';
+    const reason=hardRejection(cand,task,taskRisk);
+    if(reason)return {blocked:true,reason,poolId:poolSnap.poolId,familyId:family.familyId,modelId,effort};
+    const priorAbility=cand.priorAbility??family.ability??roleScores(poolSnap.poolId)[defaultRoles.indexOf(taskRisk.role)];
+    const resKey=family.familyId+'|'+taskRisk.roleGroup;
+    const ability=effectiveAbility(priorAbility,cand.stat??snapshot?.abilityResidualDetails?.[resKey]);
+    if(!ability||ability<(task.minAbility??0))return {blocked:true,reason:'below_min_ability',ability,priorAbility};
     const shadow=shadowPriceOf(poolSnap,family,nowMs,anchorPolicy);
-    if(family.thinkingMode==='forced_on'&&effort==='off'){
-      return {blocked:true,reason:'forced_thinking_forbids_off',poolId:poolSnap.poolId,familyId:family.familyId,modelId,effort};
-    }
-    if(taskRisk.blockHighUsage1M&&family.contextWindowWarningAt&&(task.contextTokens||0)>family.contextWindow){
-      return {blocked:true,reason:'high_usage_1m_blocked',poolId:poolSnap.poolId,familyId:family.familyId,modelId,effort};
-    }
     if(shadow.blocked){
       return {blocked:true,reason:shadow.reason,poolId:poolSnap.poolId,familyId:family.familyId,modelId,effort};
     }
     const resMap=snapshot?.abilityResiduals||{};
-    const resKey=family.familyId+'|'+taskRisk.roleGroup;
     const residual=Object.hasOwn(resMap,resKey)&&Number.isFinite(resMap[resKey])?resMap[resKey]:0;
     const isDegraded=Boolean(family.degraded);
     const isCanary=family.stage==='canary';
-    if(isCanary&&(d==='hard'||taskRisk.allowCascade===false||task.highRisk===true)){
-      return {blocked:true,reason:'canary_low_risk_only',poolId:poolSnap.poolId,familyId:family.familyId,modelId,effort};
-    }
     const rawPassProb=priorPassRate(family,d,effort,task,taskRisk,residual);
     let passProb=isDegraded?v2Round4(v2Clamp(rawPassProb-0.15,0.05,0.99)):rawPassProb;
     if(isCanary){
@@ -1088,7 +1106,7 @@
     const meetsMinPass=passProb>=minPassAdj;
     return {
       blocked:false,
-      meetsMinPass,
+      meetsMinPass,ability,priorAbility,rankCost:v2Round6(ecp*100/ability),
       degraded:isDegraded,
       stage:isCanary?'canary':'active_eligible',
       activatedFromStandby:Boolean(family.activatedFromStandby),
@@ -1141,7 +1159,7 @@
   function v2PoolFits(shadowSnap,poolId,estTokens){
     const p=shadowSnap.pools[poolId];
     if(!p||!p.enabled||p.frozen)return false;
-    const wf=shadowSnap.workflowBudget,bg=shadowSnap.budgetGroups[p.budgetGroupId];
+    const wf=shadowSnap.workflowBudget,bg=shadowSnap.budgetGroups?.[p.budgetGroupId];
     if(bg?.frozen)return false;
     return [wf,p,bg].every(b=>!b||(v2Fits(b.remaining?.calls??b.calls,1)&&v2Fits(b.remaining?.tokens??b.tokens,estTokens)));
   }
@@ -1163,6 +1181,46 @@
     const bg=shadowSnap.budgetGroups[pick.budgetGroupId];
     if(bg){v2Sub(bg.remaining,'calls',1);v2Sub(bg.remaining,'tokens',est)}
   }
+  // One enumeration for the entire snapshot. A caller may narrow the inventory
+  // or supply a cold-start prior, never introduce another model or effort.
+  function rankCandidatesV2(task,snapshot,policy={},risk=classifyTaskRisk(task)){
+    const exclude=new Set(task.excludePools||[]),preliminary=[],rejections=[];
+    for(const [poolId,poolSnap] of Object.entries(snapshot?.pools||{})){
+      if(!poolSnap?.enabled||poolSnap.frozen||poolSnap.poolId!==poolId||exclude.has(poolId))continue;
+      if(task.preferredPool&&poolId!==task.preferredPool)continue;
+      if(policy.distinctPoolsInWave&&policy.usedPools?.has(poolId))continue;
+      for(const family of poolSnap.activeFamilies||[]){
+        if(family.stage==='canary'&&policy.usedCanaries?.has(family.familyId))continue;
+        for(const effort of family.efforts||[]){
+          const modelId=family.slugByEffort?.[effort]??(!family.slugEncodedEffort?family.defaultSlug:null);
+          if(task.previousRoute?.model===modelId&&task.previousRoute.effort===effort)continue;
+          const c={poolSnap,family,effort,modelId};
+          const constraint=policy.constrain?policy.constrain(c):{};
+          if(!constraint)continue;
+          c.priorAbility=constraint.priorAbility;
+          c.stat=constraint.stat;
+          const s=scoreCandidateV2(c,task,risk,snapshot,policy);
+          const reason=s.blocked?s.reason:!s.meetsMinPass?'below_min_pass':
+            !v2PoolFits(snapshot,poolId,constraint.tokens??s.tokens.totalTokens)?'insufficient_budget':null;
+          if(reason)rejections.push({poolId,modelId,effort,reason});
+          else preliminary.push({c,s});
+        }
+      }
+    }
+    const ranked=[];
+    for(const {c,s} of preliminary){
+      if(task.minPassProbOverride!=null&&s.passProb<task.minPassProbOverride)continue;
+      const higher=preliminary.filter(o=>o.s.passProb>=s.passProb+0.04);
+      const cEscalateTarget=higher.length?Math.min(...higher.map(o=>o.s.cShadow)):s.cShadow;
+      const score=scoreCandidateV2(c,task,risk,snapshot,{...policy,cEscalateTarget});
+      ranked.push({...score,risk});
+    }
+    ranked.sort((a,b)=>a.rankCost-b.rankCost||b.ability-a.ability||b.passProb-a.passProb||
+      cmp(a.poolId,b.poolId)||cmp(a.modelId,b.modelId)||cmp(a.effort,b.effort));
+    const reason=ranked.length?null:task.strictMinPassProb?'no_monotonic_jump_candidate':
+      rejections[0]?.reason||'no_eligible_v2_candidate';
+    return {decision:reason?'HOLD_AND_ESCALATE':'ALLOW',ranked,rejections,reason};
+  }
   function solveWaveV2(tasks,snapshot,policy={}){
     const list=Array.isArray(tasks)?tasks:[];
     const risks=list.map(t=>classifyTaskRisk(t));
@@ -1181,63 +1239,29 @@
     for(const idx of order){
       const task=list[idx]||{};
       const risk=risks[idx];
-      const exclude=new Set(Array.isArray(task.excludePools)?task.excludePools:[]);
-      const rawCands=[];
-      for(const [poolId,poolSnap] of Object.entries(shadowSnap.pools)){
-        if(!poolSnap.enabled||poolSnap.frozen||exclude.has(poolId))continue;
-        if(task.preferredPool&&poolId!==task.preferredPool)continue;
-        if(policy.distinctPoolsInWave&&usedPools.has(poolId))continue;
-        for(const fam of poolSnap.activeFamilies||[]){
-          if(fam.stage==='canary'&&usedCanaryFamilies.has(fam.familyId))continue;
-          for(const eff of fam.efforts||[fam.defaultEffort||'medium']){
-            if(task.previousRoute&&task.previousRoute.model===(fam.slugByEffort?.[eff]||fam.defaultSlug)&&task.previousRoute.effort===eff)continue;
-            const modelId=fam.slugByEffort?.[eff]||fam.defaultSlug||fam.familyId;
-            rawCands.push({poolSnap,family:fam,effort:eff,modelId});
-          }
-        }
-      }
-      // First pass: evaluate raw shadow cost & passProb to compute true escalation targets
-      const preliminary=rawCands.map(c=>({c,s:scoreCandidateV2(c,task,risk,shadowSnap,policy)}))
-        .filter(x=>!x.s.blocked&&v2PoolFits(shadowSnap,x.s.poolId,x.s.tokens.totalTokens));
-      const floorPass=Number.isFinite(task.minPassProbOverride)?task.minPassProbOverride:null;
-      const scored=preliminary.map(({c,s})=>{
-        const higher=preliminary.filter(o=>o.s.passProb>=s.passProb+0.04);
-        const cEsc=higher.length?Math.min(...higher.map(o=>o.s.cShadow)):s.cShadow;
-        const finalScore=scoreCandidateV2(c,task,risk,shadowSnap,{...policy,cEscalateTarget:cEsc});
-        return {c,s:finalScore};
-      });
-      const filteredByEsc=floorPass!==null?scored.filter(x=>x.s.passProb>=floorPass):scored;
-      if(floorPass!==null&&task.strictMinPassProb===true&&!filteredByEsc.length){
-        unassignable.push({taskIndex:idx,risk,reason:'no_monotonic_jump_candidate'});
+      const {ranked,reason}=rankCandidatesV2(task,shadowSnap,{...policy,usedPools,usedCanaries:usedCanaryFamilies},risk);
+      if(!ranked.length){
+        unassignable.push({taskIndex:idx,risk,reason,decision:'HOLD_AND_ESCALATE'});
         continue;
       }
-      const poolToRank=filteredByEsc.length?filteredByEsc:scored;
-      if(!poolToRank.length){
-        unassignable.push({taskIndex:idx,risk,reason:'no_eligible_v2_candidate'});
-        continue;
-      }
-      const meeting=poolToRank.filter(x=>x.s.meetsMinPass);
-      const ranked=(meeting.length?meeting:poolToRank).sort((a,b)=>
-        a.s.ecp-b.s.ecp||b.s.passProb-a.s.passProb||a.s.cShadow-b.s.cShadow||
-        cmp(a.s.poolId,b.s.poolId)||cmp(a.s.modelId,b.s.modelId)||cmp(a.s.effort,b.s.effort)
-      );
       const win=ranked[0];
-      assignments[idx]={taskIndex:idx,...win.s,risk,usedFallbackFloor:meeting.length===0};
-      usedPools.add(win.s.poolId);
-      if(win.s.stage==='canary')usedCanaryFamilies.add(win.s.familyId);
-      v2DebitShadow(shadowSnap,win.s,win.c.family);
+      assignments[idx]={taskIndex:idx,...win};
+      usedPools.add(win.poolId);
+      if(win.stage==='canary')usedCanaryFamilies.add(win.familyId);
+      const family=shadowSnap.pools[win.poolId].activeFamilies.find(f=>f.familyId===win.familyId);
+      v2DebitShadow(shadowSnap,win,family);
       shadowTrace.push({
         taskIndex:idx,
-        poolId:win.s.poolId,
-        modelId:win.s.modelId,
-        effort:win.s.effort,
-        ecp:win.s.ecp,
-        passProb:win.s.passProb,
-        shadowLambda:win.s.shadowLambda,
-        remainingAfter:{...shadowSnap.pools[win.s.poolId]?.remaining}
+        poolId:win.poolId,
+        modelId:win.modelId,
+        effort:win.effort,
+        ecp:win.ecp,
+        passProb:win.passProb,
+        shadowLambda:win.shadowLambda,
+        remainingAfter:{...shadowSnap.pools[win.poolId]?.remaining}
       });
     }
-    return {assignments,order,shadowTrace,unassignable};
+    return {decision:unassignable.length?'HOLD_AND_ESCALATE':'ALLOW',assignments,order,shadowTrace,unassignable};
   }
   const v2MaxCascadeSteps=2;
   const v2MinCascadeJump=0.08;
@@ -1305,7 +1329,7 @@
     };
   }
   const lib={applyModelProfile,reviewFloor,selectWave,need,opportunity,tieRanks,dsModel,slug,gemini,guessRole,defaultRoles,roleScores,roleGuide,fillLegacyRoles,topology,defaults,settings,apiCost,roleNames,validateProfile,recommend,quote,profile,compare,catalog,fit,init,copy,applyPreset,available,status,plan,run,ids,names,roles,templates,policies,presets,
-    classifyTaskRisk,shadowPriceOf,priorPassRate,scoreCandidateV2,solveWaveV2,summarizeFailureCompact,escalateCandidateV2,
+    effectiveAbility,rankCandidatesV2,classifyTaskRisk,shadowPriceOf,priorPassRate,scoreCandidateV2,solveWaveV2,summarizeFailureCompact,escalateCandidateV2,
     all,api,name,examples,levels,cap,split,detect,describe,setProject,addModel,removeModel,advance,promptFor,parseAdvice};
   if(typeof module!=='undefined'&&module.exports)module.exports=lib;
   else root.Router=lib;

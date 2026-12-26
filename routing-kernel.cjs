@@ -4,6 +4,7 @@
 // Contains zero workflow-specific stage names. Zero external dependencies.
 const fs=require('node:fs'),path=require('node:path');
 const defaultAdapters=require('./adapters.cjs');
+const R=require('./router.js'),MF=require('./model-filter.cjs');
 
 const ROLES=Object.freeze(['proposal','review','implementation','acceptance','general']);
 const DIFFICULTIES=Object.freeze(['low','medium','high']);
@@ -134,7 +135,7 @@ function readMemory5DEntry(memory5d,key){
  if(typeof memory5d==='object'&&Object.hasOwn(memory5d,key))return memory5d[key];
  return undefined;
 }
-function estimateCost5D({memory5d=null,adapterId='dsh',model='default',role='general',difficulty='medium',reasoningEffort='low',dependencyTokens=0,startupTokens=2400}={}){
+function estimateCost5D({memory5d=null,adapterId='dsh',model,role='general',difficulty='medium',reasoningEffort='low',dependencyTokens=0,startupTokens=2400}={}){
  const prior=estimateBaseline({role,difficulty,reasoningEffort,dependencyTokens,startupTokens});
  const keys=[
   {level:1,key:[adapterId,model,role,difficulty,reasoningEffort].join('|'),cap:0.85,k:3},
@@ -217,8 +218,60 @@ function validateTaskProfile(taskProfile,adapters){
  };
 }
 
+// Re-bind a serialized live snapshot to local facts. Its active rows can only
+// narrow the registry, never manufacture a verification, effort or capability.
+function verifiedSnapshot(snapshot,registry,adapters=defaultAdapters){
+ const pools={};
+ if(!registry||snapshot?.schemaVersion!==2)return {pools};
+ const fingerprints=adapters.allAdapterFingerprints();
+ for(const [id,p] of Object.entries(snapshot.pools||{})){
+  const adapter=adapters.get(id);
+  if(!p?.enabled||p.frozen||id!==p.poolId||!adapter?.cli||adapter.legacy||
+     adapter.adapterId!==p.adapterId||!fingerprints[p.adapterId]||
+     snapshot.adapterFingerprints?.[p.adapterId]!==fingerprints[p.adapterId])continue;
+  const activeFamilies=[];
+  for(const row of p.activeFamilies||[]){
+   const fact=registry.families[row.familyId];
+   if(row.disposition!=='active'||row.poolId!==id||row.adapterId!==p.adapterId||
+      fact?.pool!==id||fact.adapterId!==p.adapterId||fact.status==='retired'||
+      fact.verification?.status!=='verified'||fact.verification.adapterFingerprint!==fingerprints[p.adapterId])continue;
+   const rawIds=(row.rawIds||[]).filter(model=>R.slug(model)&&
+    !registry.retired?.includes(model)&&!registry.retired?.includes(row.familyId)&&
+    (p.adapterId==='agy'?MF.parseAgyModelId(model).familyId:model)===row.familyId);
+   const efforts=(row.efforts||[]).filter(e=>{
+    const model=row.slugByEffort?.[e];
+    if(!fact.efforts.includes(e)||!rawIds.includes(model))return false;
+    const embedded=p.adapterId==='agy'&&MF.parseAgyModelId(model).embeddedEffort;
+    return !embedded||embedded===e;
+   });
+   if(!efforts.length)continue;
+   const canary=snapshot.canaryStats?.[row.familyId];
+   if(fact.verification.stage==='canary'&&canary?.canaryTripped)continue;
+   const stage=fact.verification.stage==='canary'&&!(canary?.confirmedCalls>=3)?'canary':row.stage;
+   activeFamilies.push({...row,...fact,stage,rawIds,efforts});
+  }
+  if(activeFamilies.length)pools[id]={...p,activeFamilies};
+ }
+ return {...snapshot,pools};
+}
+
+function simulationSnapshot(candidates,adapters){
+ const pools={};
+ for(const c of candidates||[]){
+  const id=c.poolId??c.pool,adapter=adapters.get(id),model=c.modelId??c.model;
+  if(!R.slug(model)||!adapter)continue;
+  const {adapterId,budgetGroupId}=adapters.identityOf(id);
+  const p=pools[id]??={poolId:id,adapterId,budgetGroupId,enabled:true,quotaMode:'ledger',activeFamilies:[]};
+  p.activeFamilies.push({poolId:id,adapterId,slot:'balanced',familyId:model,defaultSlug:model,rawIds:[model],
+   efforts:c.availableEfforts??adapter.efforts??['low','medium','high'],
+   specialties:c.specialties??[],contextWindow:c.contextWindow,maxOutput:c.maxOutput});
+ }
+ return {pools};
+}
+
 function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.now}={}){
  const callRegistry=new Map();
+ const issued=new WeakMap();
  const feedbackLog=new Map();
  const roleLocks=new Map(); // `${runId}\0${role}` -> { reasoningEffort, reason }
  const ceilingBumps=new Map(); // `${runId}\0${role}` -> number
@@ -229,59 +282,66 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
  function lockKey(runId,role){return runId+'\0'+role}
  const abilityStats=new Map(); // `${adapterId}|${model}|${role}` -> { passes, total }
  function abilityKey(adapterId,model,role){
-  return [adapterId??'unknown',model??'default',role??'general'].join('|');
+  return [adapterId,model,role].join('|');
+ }
+ function statsFor(adapterId,model,role,shared){
+  const family=adapterId==='agy'?MF.parseAgyModelId(model).familyId:model;
+  const group=R.classifyTaskRisk({role}).roleGroup;
+  return shared?.abilityResidualDetails?.[family+'|'+group]??abilityStats.get(abilityKey(adapterId,model,role));
  }
  function effectiveAbility(adapterId,model,role,priorAbility){
   const prior=isSafeNonNegInt(priorAbility,100)?priorAbility:85;
-  if(adapters.isForbiddenKey(adapterId)||adapters.isForbiddenKey(model)||adapters.isForbiddenKey(role))return prior;
-  const stat=abilityStats.get(abilityKey(adapterId,model,role));
-  if(!stat||!stat.total)return prior;
-  const w=Math.min(0.45,stat.total/(stat.total+4));
-  const observed=100*(stat.passes/stat.total);
-  return Math.max(0,Math.min(100,Math.round((1-w)*prior+w*observed)));
+  return R.effectiveAbility(prior,statsFor(adapterId,model,role,ledger?.view()));
  }
 
- function buildCandidates(budgetContext,shared,task){
+ function buildCandidates(ctx,shared,task,mode){
   const roleAbilityIdx=ROLE_ABILITY_INDEX[task?.role]??ROLE_ABILITY_INDEX.general;
-  const makeCand=(poolId,c,adapter)=>{
-   const ident=adapter?adapters.identityOf(poolId,shared?.poolGroups):{
-    adapterId:c.adapterId??poolId,poolId,budgetGroupId:c.budgetGroupId??poolId
-   };
-   const adapterId=c.adapterId??ident.adapterId;
-   const budgetGroupId=c.budgetGroupId??ident.budgetGroupId;
-   if(adapters.isForbiddenKey(adapterId)||adapters.isForbiddenKey(budgetGroupId))
-    throw codedError('候选身份含非法键名','FORBIDDEN_KEY');
-   const bg=c.budgetGroup??shared?.budgetGroups?.[budgetGroupId]??null;
-   const pw=c.poolWindow??shared?.pools?.[poolId]??null;
-   return {
-    adapterId,poolId,budgetGroupId,
-    model:c.model??adapter?.models?.[0]??'default',
-    ability:isSafeNonNegInt(c.ability,100)?c.ability:(adapter?.abilities?.[roleAbilityIdx]??85),
-    startupTokens:isSafeNonNegInt(c.startupTokens)?c.startupTokens:(adapter?.startupTokens??2400),
-    availableEfforts:Array.isArray(c.availableEfforts)?[...c.availableEfforts]:
-     (Array.isArray(adapter?.efforts)?[...adapter.efforts]:['low','medium','high']),
-    paramDetails:c.paramCapabilities?resolveParamDetails(c.paramCapabilities,adapter):defaultParamDelivery(adapter),
-    remaining:{
-     calls:tightest(c.remaining?.calls??pw?.remaining?.calls??null,bg?.remaining?.calls??null),
-     tokens:tightest(c.remaining?.tokens??pw?.remaining?.tokens??null,bg?.remaining?.tokens??null)
-    },
-    frozen:!!(c.frozen||bg?.frozen||shared?.blockedGroups?.includes(budgetGroupId)||shared?.blocked?.includes(poolId))
-   };
-  };
-  if(Array.isArray(budgetContext?.candidates)){
-   return budgetContext.candidates.map(c=>{
-    if(!c||typeof c!=='object'||Array.isArray(c))throw codedError('无效候选资源','INVALID_CANDIDATE');
-    assertNoForbiddenKeys(c,adapters);
-    const poolId=c.poolId??c.pool;
-    const okPool=typeof adapters.validPoolId==='function'?adapters.validPoolId(poolId):adapters.validSlug(poolId);
-    if(typeof poolId!=='string'||adapters.isForbiddenKey(poolId)||!okPool)
-     throw codedError('无效候选池编号','INVALID_CANDIDATE');
-    return makeCand(poolId,c,adapters.get(poolId));
-   });
+  const list=ctx.candidates;
+  if(list!==undefined&&!Array.isArray(list))throw codedError('无效候选资源','INVALID_CANDIDATE');
+  for(const c of list||[]){
+   const id=c?.poolId??c?.pool;
+   if(!adapters.validPoolId(id)||adapters.isForbiddenKey(id))throw codedError('无效候选池编号','INVALID_CANDIDATE');
   }
-  return adapters.all()
-   .filter(a=>!a.legacy&&a.cli&&(typeof adapters.isEnabled!=='function'||adapters.isEnabled(a)))
-   .map(a=>makeCand(a.id,{},a));
+  let snapshot;
+  if(mode==='offline_sim'&&!ctx.routingSnapshot)snapshot=simulationSnapshot(list,adapters);
+  else{
+   let registry;
+   try{registry=MF.loadModelRegistry()}catch{return {eligible:[],reason:'registry_invalid'}}
+   snapshot=verifiedSnapshot(ctx.routingSnapshot,registry,adapters);
+  }
+  const constraints=new Map();
+  const result=R.rankCandidatesV2({...task,excludePools:[...task.excludePools]},snapshot,{
+   mode:ctx.policyMode,anchorPolicy:ctx.anchorPolicy,
+   constrain({poolSnap:p,modelId,effort}){
+    if(!REASONING_EFFORTS.includes(effort))return null;
+    const pool=p.poolId;
+    const c=list===undefined?{}:list.find(x=>(x.poolId??x.pool)===pool&&
+     (x.modelId??x.model)===modelId&&(!x.adapterId||x.adapterId===p.adapterId)&&
+     (!x.availableEfforts||x.availableEfforts.includes(effort))&&(!x.effort||x.effort===effort));
+    if(!c||c.frozen)return null;
+    constraints.set(pool+'|'+modelId,c);
+    const priorAbility=isSafeNonNegInt(c.ability,100)?c.ability:adapters.get(pool).abilities?.[roleAbilityIdx];
+    return {priorAbility,stat:statsFor(p.adapterId,modelId,task.role,shared)};
+   }
+  });
+  const choices=new Map();
+  for(const pick of result.ranked){
+   const {poolId,adapterId,modelId:model,ability,priorAbility}=pick;
+   const key=poolId+'|'+model;
+   if(choices.has(key)){choices.get(key).availableEfforts.push(pick.effort);continue}
+   const c=constraints.get(key),adapter=adapters.get(poolId);
+   const budgetGroupId=shared?.poolGroups?.[poolId]??c.budgetGroupId??pick.budgetGroupId;
+   if(adapters.isForbiddenKey(budgetGroupId))throw codedError('候选身份含非法键名','FORBIDDEN_KEY');
+   const bg=shared?.budgetGroups?.[budgetGroupId],pw=shared?.pools?.[poolId];
+   const caps=[c,c.poolWindow,c.budgetGroup,pw,bg,snapshot.pools[poolId],snapshot.budgetGroups?.[pick.budgetGroupId]];
+   if(caps.some(x=>x?.frozen)||shared?.blockedGroups?.includes(budgetGroupId)||shared?.blocked?.includes(poolId))continue;
+   const limit=k=>caps.reduce((n,x)=>tightest(n,x?.remaining?.[k]),null);
+   choices.set(key,{poolId,adapterId,budgetGroupId,model,ability,priorAbility,familyId:pick.familyId,
+    startupTokens:isSafeNonNegInt(c.startupTokens)?c.startupTokens:(adapter.startupTokens??2400),
+    availableEfforts:[pick.effort],remaining:{calls:limit('calls'),tokens:limit('tokens')},
+    paramDetails:c.paramCapabilities?resolveParamDetails(c.paramCapabilities,adapter):defaultParamDelivery(adapter)});
+  }
+  return {eligible:[...choices.values()],reason:result.reason};
  }
 
  function resolveShared(budgetContext){
@@ -307,12 +367,9 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
  }
 
  function resolveAvailable(cand,budgetContext,shared){
-  const wfRem=budgetContext?.workflowBudget??shared?.workflow?.remaining??null;
-  const globalRem=shared?.global?.remaining??null;
-  return {
-   calls:tightest(tightest(wfRem?.calls??null,globalRem?.calls??null),cand.remaining?.calls??null),
-   tokens:tightest(tightest(wfRem?.tokens??null,globalRem?.tokens??null),cand.remaining?.tokens??null)
-  };
+  const limits=[budgetContext.workflowBudget,shared?.workflow?.remaining,shared?.global?.remaining,cand.remaining];
+  const limit=k=>limits.reduce((n,x)=>tightest(n,x?.[k]),null);
+  return {calls:limit('calls'),tokens:limit('tokens')};
  }
 
  function computeReserve(budgetContext){
@@ -372,46 +429,20 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
    revision:shared?.revision??budgetContext.revision,
    ...(budgetContext.resets?{resets:structuredClone(budgetContext.resets)}:{})
   };
-  const allCandidates=buildCandidates(budgetContext,shared,task);
+  const mode=budgetContext.mode??'live';
+  if(!['live','offline_sim'].includes(mode))throw codedError('无效资源模式','INVALID_MODE');
+  context.mode=mode;
+  const routeTask={...task.meta,...taskProfile,...task,
+   text:taskProfile.text??task.meta.text??'',blocking:task.criticality==='blocking'};
+  const {eligible,reason:ineligibleReason}=buildCandidates(budgetContext,shared,routeTask,mode);
   const reserve=computeReserve(budgetContext);
-  let v2Pick=null;
-  if(budgetContext.routingSnapshot&&typeof budgetContext.routingSnapshot==='object'){
-   const R=require('./router.js');
-   const v2Res=R.solveWaveV2([{
-    text:task.meta?.text||'',
-    role:task.role,
-    difficulty:task.difficulty,
-    criticality:task.criticality,
-    blocking:task.criticality==='blocking',
-    highRisk:Boolean(task.meta?.highRisk),
-    excludePools:[...task.excludePools],
-    preferredPool:task.preferredPool||undefined
-   }],budgetContext.routingSnapshot,{mode:budgetContext.mode||'balanced',anchorPolicy:budgetContext.anchorPolicy});
-   v2Pick=v2Res.assignments?.[0]||null;
-  }
-  const eligible=allCandidates
-   .filter(c=>!task.excludePools.has(c.poolId)&&!c.frozen&&c.ability>=task.minAbility)
-   .sort((a,b)=>{
-    if(v2Pick){
-     const aMatch=a.poolId===v2Pick.poolId&&a.model===v2Pick.modelId?1:0;
-     const bMatch=b.poolId===v2Pick.poolId&&b.model===v2Pick.modelId?1:0;
-     if(aMatch!==bMatch)return bMatch-aMatch;
-     const aPool=a.poolId===v2Pick.poolId?1:0;
-     const bPool=b.poolId===v2Pick.poolId?1:0;
-     if(aPool!==bPool)return bPool-aPool;
-    }
-    if(task.preferredPool){
-     if(a.poolId===task.preferredPool&&b.poolId!==task.preferredPool)return -1;
-     if(b.poolId===task.preferredPool&&a.poolId!==task.preferredPool)return 1;
-    }
-    return b.ability-a.ability;
-   });
-
   if(!eligible.length){
-   const anyFrozen=allCandidates.some(c=>c.frozen);
+   const anyFrozen=shared?.blockedGroups?.length||budgetContext.candidates?.some(c=>c.frozen)||
+    Object.values(budgetContext.routingSnapshot?.pools||{}).some(p=>p?.frozen);
    const record={
     ...context,model:null,decision:'HOLD_AND_ESCALATE',
-    reason:anyFrozen?'all_candidate_groups_frozen':'no_eligible_candidate',
+    reason:anyFrozen?'all_candidate_groups_frozen':ineligibleReason??'no_eligible_candidate',
+    assignment:null,
     selection:null,
     budgetBreakdown:{
      viewMode:reserve.viewMode,
@@ -436,7 +467,7 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
   const bump=ceilingBumps.get(lockKey(task.runId,task.role))??1;
   const memory5d=budgetContext.memory5d??shared?.memory5d??null;
   const requestedEffort=taskProfile.reasoningEffort&&REASONING_EFFORTS.includes(taskProfile.reasoningEffort)
-   ?taskProfile.reasoningEffort:(v2Pick&&REASONING_EFFORTS.includes(v2Pick.effort)?v2Pick.effort:defaultEffortFor(task.difficulty));
+   ?taskProfile.reasoningEffort:(mode==='live'?primary.availableEfforts[0]:defaultEffortFor(task.difficulty));
 
   // Deterministic quality-preserving escalation rules (no fragile cost/p division):
   // 1) blocking criticality locks high tier.
@@ -559,13 +590,15 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
   };
   const record={
    ...context,model:completionFeasible?cand.model:null,
+   assignment:completionFeasible?Object.freeze({poolId:cand.poolId,adapterId:cand.adapterId,modelId:cand.model,effort:chosenEffort}):null,
    decision,
    reason,
    selection:!completionFeasible?null:{
     adapterId:cand.adapterId,
     poolId:cand.poolId,
     budgetGroupId:cand.budgetGroupId,
-    model:cand.model,
+    model:cand.model,modelId:cand.model,effort:chosenEffort,familyId:cand.familyId,
+    ability:cand.ability,priorAbility:cand.priorAbility,
     reasoningEffort:chosenEffort,
     maxOutputTokens,
     paramDelivery:cand.paramDetails.mode,
@@ -588,6 +621,13 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
    reasoningEffort:chosenEffort,decision:record.decision,reason:record.reason,
    budgetBreakdown:structuredClone(budgetBreakdown)
   });
+  if(completionFeasible){
+   Object.freeze(record.selection);
+   Object.freeze(record.workflowLimits);
+   Object.freeze(record.budgetBreakdown.currentStepEstimate);
+   Object.freeze(record.budgetBreakdown);
+   issued.set(Object.freeze(record),budgetContext.routingSnapshot);
+  }
   return record;
  }
 
@@ -598,7 +638,10 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
   if(typeof callId!=='string'||adapters.isForbiddenKey(callId))
    return {ok:false,status:'denied',code:adapters.isForbiddenKey(callId)?'FORBIDDEN_KEY':'INVALID_CALL_ID',callId};
   assertNoForbiddenKeys(plan,adapters);
-  const sel=plan.selection??plan;
+  const sel=plan.selection,route=plan.assignment;
+  if(!issued.has(plan)||!route||!sel||route.poolId!==sel.poolId||route.adapterId!==sel.adapterId||
+     route.modelId!==sel.model||route.effort!==sel.reasoningEffort||plan.model!==sel.model)
+   throw codedError('预留计划缺失或路由不一致','ROUTE_MISMATCH');
   const est=plan.budgetBreakdown?.currentStepEstimate??plan;
   const pool=sel.poolId??sel.pool;
   const tokens=plan.tokens??est.tokens;
@@ -627,12 +670,12 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
     adapterId:sel.adapterId??pool,
     poolId:pool,
     budgetGroupId:sel.budgetGroupId??pool,
-    model:sel.model??null,
+    model:sel.model,familyId:sel.familyId,mode:plan.mode,snapshot:issued.get(plan),
     role:plan.role??plan.routingPolicy?.role??null,
     difficulty:plan.difficulty??null,
     reasoningEffort:sel.reasoningEffort??null,
     maxOutputTokens:sel.maxOutputTokens??null,
-    runId:plan.runId??'default'
+    runId:plan.runId
    });
   }
   return {...res,callId};
@@ -644,7 +687,15 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
   if(!reg||[['id',reg.poolId],['model',reg.model],['effort',reg.reasoningEffort]].some(
    ([key,value])=>args[key]!==undefined&&args[key]!==value))
    throw codedError('提交与预留路由不符','ROUTE_MISMATCH');
-  return ledger.submit(callId,{id:reg.poolId,model:reg.model,effort:reg.reasoningEffort,task:args.task});
+  if(reg.mode==='live'){
+   const pool=verifiedSnapshot(reg.snapshot,MF.loadModelRegistry(),adapters).pools[reg.poolId];
+   if(!pool?.activeFamilies.some(f=>f.familyId===reg.familyId&&f.efforts.includes(reg.reasoningEffort)&&
+    f.slugByEffort[reg.reasoningEffort]===reg.model))
+    throw codedError('目标池已不再准入该模型','HOLD_AND_ESCALATE');
+  }
+  const grant=ledger.submit(callId,{id:reg.poolId,model:reg.model,effort:reg.reasoningEffort,task:args.task});
+  // Simulation receipts exercise accounting without issuing a worker capability.
+  if(reg.mode==='live')return grant;
  }
 
  function settle(callId,receipt={}){
@@ -694,6 +745,7 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
    ...(ledgerState==='confirmed'&&inputTokens!==undefined?{inputTokens}:{}),
    ...(ledgerState==='confirmed'&&outputTokens!==undefined?{outputTokens}:{})
   });
+  if(res.ok&&callRegistry.has(callId))delete callRegistry.get(callId).snapshot;
   const learned=res.ok&&!res.duplicate&&ledgerState==='confirmed'&&['official_receipt','verified_bill'].includes(usageSource);
   return {
    ...res,
@@ -762,13 +814,13 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
    }
   }
   if(ledger&&typeof ledger.recordQualityFeedback==='function'&&
-     typeof outcome.signalSource==='string'&&!Array.isArray(outcome.signalSource)){
-   const targetModel=outcome.model??reg.model;
+     (reg.model||typeof outcome.signalSource==='string')){
+   const targetModel=reg.model??outcome.model;
    const targetFamily=outcome.familyId??targetModel;
    if(targetFamily){
     const payload={
      id:callId,
-     familyId:outcome.familyId,
+     familyId:reg.familyId??outcome.familyId,
      model:targetModel,
      pool:outcome.pool??reg.poolId,
      role,
@@ -777,13 +829,10 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
      effort:outcome.reasoningEffort??reg.reasoningEffort,
      passed,
      priorPassProb:Number.isFinite(outcome.priorPassProb)?outcome.priorPassProb:0.85,
-     signalSource:outcome.signalSource,
+     signalSource:outcome.signalSource??'explicit_quality',
      blockerCount
     };
-    if(outcome.strictSignal===true)ledger.recordQualityFeedback(payload);
-    else{
-     try{ledger.recordQualityFeedback(payload)}catch{}
-    }
+    ledger.recordQualityFeedback(payload);
    }
   }
   const entry={
@@ -819,7 +868,7 @@ function loadModelRegistry(filePath){
 }
 
 module.exports={
- createRoutingKernel,loadModelProfile,loadModelRegistry,
+ createRoutingKernel,loadModelProfile,loadModelRegistry,verifiedSnapshot,
  ROLES,DIFFICULTIES,CRITICALITIES,ADMISSION_DECISIONS,BUDGET_VIEW_MODES,
  FAILURE_TYPES,PARAM_DELIVERY_MODES,ESCALATION_OPTIONS,REASONING_EFFORTS,SETTLE_STATES,
  computeOutputCeiling,estimateBaseline,estimateCost5D,

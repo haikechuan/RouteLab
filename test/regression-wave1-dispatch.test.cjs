@@ -92,3 +92,66 @@ test('#08 submit cannot substitute the model after the reservation',t=>{
  assert.throws(()=>kernel.submit(id,{model:gemini}),{code:'ROUTE_MISMATCH'});
  assert.equal(ledger.view().revision,1);
 });
+
+test('#05 live L1 has no synthetic candidate, even with a caller-provided list',()=>{
+ const kernel=createRoutingKernel();
+ for(const ctx of [
+  {mode:'live'},live(scan([])),{...live(scan([])),candidates:[{poolId:'codex',model}]},
+  {...live(),candidates:[{poolId:'agy',model}]},
+  {...live(),candidates:[{poolId:'codex',model:'unknown'}]},
+  {...live(),candidates:[{poolId:'codex',model,adapterId:'agy'}]},
+  {mode:'offline_sim',candidates:[{poolId:'codex'}]}
+ ]){
+  const plan=kernel.advise(review,ctx);
+  assert.equal(plan.decision,'HOLD_AND_ESCALATE');
+  assert.equal(plan.selection,null);
+  assert.ok(plan.reason);
+ }
+ const simulated=kernel.advise(review,{mode:'offline_sim',candidates:[{poolId:'codex',model:'fixture'}]});
+ assert.equal(simulated.selection.model,'fixture');
+ assert.equal(simulated.mode,'offline_sim');
+});
+test('#05 live intersection binds the embedded effort and rejects forged snapshot membership',()=>{
+ const ctx=live(scan([],[gemini])),kernel=createRoutingKernel();
+ const plan=kernel.advise(review,ctx);
+ assert.deepEqual(plan.assignment,{poolId:'agy',adapterId:'agy',modelId:gemini,effort:'high'});
+ ctx.routingSnapshot.pools.agy.activeFamilies[0].familyId='unregistered';
+ assert.equal(kernel.advise(review,ctx).decision,'HOLD_AND_ESCALATE');
+});
+test('#10 context and vision must coexist on the same candidate',()=>{
+ const ctx=live(scan(['gpt-6.1-terra'],[gemini]));
+ const task={level:'normal',contextTokens:600000,attachments:['screenshot.png'],allow1MContext:true};
+ assert.equal(R.solveWaveV2([task],ctx.routingSnapshot).assignments[0],null);
+ assert.equal(createRoutingKernel().advise({...review,meta:task},ctx).decision,'HOLD_AND_ESCALATE');
+ const dsh={state:'ok',models:['deepseek-flash'],cliReady:true,loginState:'operator_confirmed',capabilities:{structured:true}};
+ const eligible=live({...scan(['gpt-6.1-terra'],[gemini]),dsh});
+ assert.equal(R.solveWaveV2([task],eligible.routingSnapshot).assignments[0].modelId,'deepseek-flash');
+});
+test('#10 AV, privacy, schema, context and vision are hard filters even at high prior',()=>{
+ const ctx=live(),kernel=createRoutingKernel();
+ for(const requirements of [{requiredSpecialties:['multimodal_av']},{privacy:'local_only'},
+  {requiredSpecialties:['json_strict']},{contextTokens:600000,allow1MContext:true},{attachments:['test.png']}]){
+  const task={...review,...requirements};
+  assert.equal(R.solveWaveV2([task],ctx.routingSnapshot).assignments[0],null,JSON.stringify(requirements));
+  assert.equal(kernel.advise(task,ctx).decision,'HOLD_AND_ESCALATE');
+ }
+});
+test('#11 four failed reviews calibrate 90 to 50, survive reopen and fail an 80 gate',t=>{
+ const {ledger,reopen}=fixture(t);
+ const kernel=createRoutingKernel({ledger}),candidates=[{poolId:'codex',model,ability:90}];
+ const ctx={...live(),candidates};
+ for(let i=0;i<4;i++){
+  const plan=kernel.advise({...review,runId:'sample-'+i},ctx),id=callId();
+  assert.equal(kernel.reserve(id,plan).ok,true);
+  kernel.submit(id);
+  assert.equal(kernel.settle(id,receipt).learned,true);
+  kernel.recordQualityFeedback(id,{passed:false});
+ }
+ for(const k of [kernel,createRoutingKernel({ledger:reopen()})]){
+  assert.equal(k.effectiveAbility('codex',model,'review',90),50);
+  assert.equal(k.advise({...review,minAbility:80},ctx).decision,'HOLD_AND_ESCALATE');
+  const both=live(scan([model],[gemini]));
+  const best=k.advise(review,{...both,candidates:[...candidates,{poolId:'agy',model:gemini,ability:85}]});
+  assert.equal(best.selection.model,gemini);
+ }
+});
