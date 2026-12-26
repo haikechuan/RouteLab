@@ -50,7 +50,7 @@ function runComparison(){
   for(const step of RUND_CALLS){
    const plan=mapeKernel.advise(
     {role:step.role,difficulty:'medium',criticality:'normal',reasoningEffort:step.effort,preferredPool:'dsh',runId:'cmp-mape'},
-    {candidates:[{poolId:'dsh',adapterId:'dsh',budgetGroupId:'acct-dsh',model:'deepseek-flash',ability:87,startupTokens:2400}],
+    {mode:'offline_sim',candidates:[{poolId:'dsh',adapterId:'dsh',budgetGroupId:'acct-dsh',model:'deepseek-flash',ability:87,startupTokens:2400}],
      workflowBudget:{calls:20,tokens:500000}}
    );
    const est=plan.budgetBreakdown.currentStepEstimate.tokens;
@@ -104,13 +104,14 @@ function runComparison(){
   const esKernel=K.createRoutingKernel({ledger:esLedger});
   const s2=esKernel.advise(
    {role:'review',difficulty:'medium',preferredPool:'dsh',runId:'s2'},
-   {candidates:[{poolId:'dsh',adapterId:'dsh',budgetGroupId:'grp-a',model:'deepseek-flash',ability:87}],
+   {mode:'offline_sim',candidates:[{poolId:'dsh',adapterId:'dsh',budgetGroupId:'grp-a',model:'deepseek-flash',ability:87}],
     workflowBudget:{calls:1,tokens:80000},
     budgetView:{mode:'explicit_stages',remainingMandatoryStages:[{role:'implementation',count:1},{role:'acceptance',count:1}]}}
   );
+  // Both pools must be eligible. preferredPool would pin the first one.
   const s3=esKernel.advise(
-   {role:'review',difficulty:'medium',preferredPool:'dsh',runId:'s3'},
-   {candidates:[
+   {role:'review',difficulty:'medium',runId:'s3'},
+   {mode:'offline_sim',candidates:[
     {poolId:'dsh',adapterId:'dsh',budgetGroupId:'grp-a',model:'deepseek-flash',ability:90},
     {poolId:'codex',adapterId:'codex',budgetGroupId:'grp-b',model:'gpt-sol',ability:88}
    ],
@@ -119,7 +120,7 @@ function runComparison(){
   );
   const s5=esKernel.advise(
    {role:'review',difficulty:'medium',preferredPool:'codex',runId:'s5'},
-   {candidates:[{poolId:'codex',adapterId:'codex',budgetGroupId:'grp-b',model:'gpt-sol',ability:96}],
+   {mode:'offline_sim',candidates:[{poolId:'codex',adapterId:'codex',budgetGroupId:'grp-b',model:'gpt-sol',ability:96}],
     workflowBudget:{calls:5,tokens:150000},
     budgetView:{mode:'explicit_stages',remainingMandatoryStages:[{role:'implementation',count:1},{role:'acceptance',count:1}]}}
   );

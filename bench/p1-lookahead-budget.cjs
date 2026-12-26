@@ -24,7 +24,7 @@ function testSyntheticCallsBottleneckStop(root){
  const res=kernel.advise(
   {role:'review',difficulty:'medium',criticality:'normal',preferredPool:'dsh',runId:'synthetic-replay'},
   {
-   candidates:[{poolId:'dsh',adapterId:'dsh',budgetGroupId:'acct-dsh',model:'deepseek-flash',ability:87}],
+   mode:'offline_sim',candidates:[{poolId:'dsh',adapterId:'dsh',budgetGroupId:'acct-dsh',model:'deepseek-flash',ability:87}],
    workflowBudget:{calls:7,tokens:90000},
    budgetView:{
     mode:'explicit_stages',
@@ -50,9 +50,9 @@ function testCrossGroupRerouteRecovery(root){
   budgetGroups:{'acct-dsh':{maxCalls:1,maxTokens:200000},'acct-codex':{maxCalls:5,maxTokens:200000}}});
  const kernel=createRoutingKernel({ledger});
  const res=kernel.advise(
-  {role:'review',difficulty:'medium',criticality:'normal',preferredPool:'dsh',runId:'rr-1'},
+  {role:'review',difficulty:'medium',criticality:'normal',runId:'rr-1'},
   {
-   candidates:[
+   mode:'offline_sim',candidates:[
     {poolId:'dsh',adapterId:'dsh',budgetGroupId:'acct-dsh',model:'deepseek-flash',ability:90},
     {poolId:'codex',adapterId:'codex',budgetGroupId:'acct-codex',model:'gpt-sol',ability:88}
    ],
@@ -80,7 +80,7 @@ function testTokenBottleneckEffortDowngrade(root){
  const res=kernel.advise(
   {role:'review',difficulty:'medium',criticality:'normal',reasoningEffort:'high',runId:'dg-1'},
   {
-   candidates:[{poolId:'codex',adapterId:'codex',budgetGroupId:'codex',model:'gpt-sol',ability:96,startupTokens:2400,availableEfforts:['low','medium','high']}],
+   mode:'offline_sim',candidates:[{poolId:'codex',adapterId:'codex',budgetGroupId:'codex',model:'gpt-sol',ability:96,startupTokens:2400,availableEfforts:['low','medium','high']}],
    workflowBudget:{calls:6,tokens:18000},
    budgetView:{
     mode:'explicit_stages',
@@ -103,7 +103,7 @@ function testEnvelopeWatermarkAndNullDims(root){
  const ok=kernel.advise(
   {role:'general',difficulty:'low',runId:'wm-1'},
   {
-   candidates:[{poolId:'dsh',adapterId:'dsh',budgetGroupId:'dsh',model:'deepseek-flash',ability:90,startupTokens:2400}],
+   mode:'offline_sim',candidates:[{poolId:'dsh',adapterId:'dsh',budgetGroupId:'dsh',model:'deepseek-flash',ability:90,startupTokens:2400}],
    workflowBudget:{calls:4,tokens:50000},
    budgetView:{mode:'envelope_watermark',envelope:{calls:10,tokens:100000},watermarkRatio:0.30}
   }
@@ -118,7 +118,7 @@ function testEnvelopeWatermarkAndNullDims(root){
  const stop=kernel.advise(
   {role:'general',difficulty:'low',runId:'wm-1'},
   {
-   candidates:[{poolId:'dsh',adapterId:'dsh',budgetGroupId:'dsh',model:'deepseek-flash',ability:90,startupTokens:2400}],
+   mode:'offline_sim',candidates:[{poolId:'dsh',adapterId:'dsh',budgetGroupId:'dsh',model:'deepseek-flash',ability:90,startupTokens:2400}],
    workflowBudget:{calls:3,tokens:50000},
    budgetView:{mode:'envelope_watermark',envelope:{calls:10,tokens:100000},watermarkRatio:0.30}
   }
@@ -131,7 +131,7 @@ function testEnvelopeWatermarkAndNullDims(root){
  const boundedByPool=kernel.advise(
   {role:'general',difficulty:'low',runId:'wm-2'},
   {
-   candidates:[{poolId:'dsh',adapterId:'dsh',budgetGroupId:'dsh',model:'deepseek-flash',ability:90,startupTokens:2400}],
+   mode:'offline_sim',candidates:[{poolId:'dsh',adapterId:'dsh',budgetGroupId:'dsh',model:'deepseek-flash',ability:90,startupTokens:2400}],
    workflowBudget:{calls:null,tokens:50000},
    budgetView:{mode:'envelope_watermark',envelope:{calls:null,tokens:100000},watermarkRatio:0.25}
   }
@@ -142,7 +142,7 @@ function testEnvelopeWatermarkAndNullDims(root){
  const unboundedCalls=unboundedKernel.advise(
   {role:'general',difficulty:'low',runId:'wm-2'},
   {
-   candidates:[{poolId:'dsh',adapterId:'dsh',budgetGroupId:'dsh',model:'deepseek-flash',ability:90,startupTokens:2400}],
+   mode:'offline_sim',candidates:[{poolId:'dsh',adapterId:'dsh',budgetGroupId:'dsh',model:'deepseek-flash',ability:90,startupTokens:2400}],
    workflowBudget:{calls:null,tokens:50000},
    budgetView:{mode:'envelope_watermark',envelope:{calls:null,tokens:100000},watermarkRatio:0.25}
   }
@@ -175,7 +175,7 @@ function testAllGroupsFrozen(root){
  const kernel=createRoutingKernel({ledger});
  const res=kernel.advise(
   {role:'review',difficulty:'medium'},
-  {candidates:[{poolId:'dsh',adapterId:'dsh',budgetGroupId:'acct-dsh',model:'deepseek-flash',ability:87}]}
+  {mode:'offline_sim',candidates:[{poolId:'dsh',adapterId:'dsh',budgetGroupId:'acct-dsh',model:'deepseek-flash',ability:87}]}
  );
  assert.equal(res.decision,'HOLD_AND_ESCALATE');
  assert.equal(res.budgetBreakdown.bottleneck,'frozen');

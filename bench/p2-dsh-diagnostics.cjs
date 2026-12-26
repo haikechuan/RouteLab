@@ -42,7 +42,7 @@ function testMissingUsageDiagnosticAndFreeze(base){
  const kernel=createRoutingKernel({ledger});
  const callId=key();
  const plan=kernel.advise({role:'proposal',difficulty:'medium',preferredPool:'dsh'},
-  {candidates:[{poolId:'dsh',adapterId:'dsh',budgetGroupId:'acct-dsh',model:'deepseek-flash',ability:87}],
+  {mode:'offline_sim',candidates:[{poolId:'dsh',adapterId:'dsh',budgetGroupId:'acct-dsh',model:'deepseek-flash',ability:87}],
    workflowBudget:{calls:4,tokens:100000}});
  assert.equal(kernel.reserve(callId,plan).ok,true);
  kernel.submit(callId);
@@ -118,6 +118,7 @@ async function testLiveDiagnosticWiringAnd5DMemory(base){
  assert.equal(badTurns.diagnostic.providerTurns,3);
 
  // (b) executeBranch + store.saveDiagnostic writes diagnostic bundle and sets rec.diagnosticFile
+ require('./offline-catalog.cjs'); // This rig uses legacy, synthetic model names.
  const {rig,response}=require('./parallel.cjs');
  const diagRig=rig(base,{worker:async({task})=>{
   if(task.target.endsWith('.md'))return {...response(null),error:'worker_failed',usage:null,

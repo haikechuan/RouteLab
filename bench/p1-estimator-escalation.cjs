@@ -63,7 +63,7 @@ function test5DCleanSamplePurityAndSyntheticMAPE(root){
  for(const step of samples){
   const plan=kernel.advise(
    {role:step.role,difficulty:'medium',criticality:'normal',reasoningEffort:step.effort,preferredPool:step.pool,runId:'mape-run'},
-   {candidates:[{poolId:step.pool,adapterId:step.adapterId,budgetGroupId:'grp',model:'deepseek-flash',ability:87,startupTokens:2400}],
+   {mode:'offline_sim',candidates:[{poolId:step.pool,adapterId:step.adapterId,budgetGroupId:'grp',model:'deepseek-flash',ability:87,startupTokens:2400}],
     workflowBudget:{calls:20,tokens:500000}}
   );
   const est=plan.budgetBreakdown.currentStepEstimate.tokens;
@@ -100,13 +100,13 @@ function testDeterministicEscalationRules(){
 
  // Rule 1: blocking criticality locks high tier even with ample calls.
  const r1=kernel.advise({role:'implementation',difficulty:'low',criticality:'blocking',runId:'esc-1'},
-  {candidates:cands,workflowBudget:{calls:10,tokens:200000}});
+  {mode:'offline_sim',candidates:cands,workflowBudget:{calls:10,tokens:200000}});
  assert.equal(r1.selection.reasoningEffort,'high');
  assert.equal(r1.routingPolicy.lockedReason,'blocking_criticality');
 
  // Rule 2: zero rework call margin forbids low-tier trial and picks high tier directly.
  const r2=kernel.advise({role:'review',difficulty:'low',criticality:'normal',runId:'esc-2'},
-  {candidates:cands,workflowBudget:{calls:2,tokens:200000},
+  {mode:'offline_sim',candidates:cands,workflowBudget:{calls:2,tokens:200000},
    budgetView:{mode:'explicit_stages',remainingMandatoryStages:[{role:'acceptance',count:1}]}});
  assert.equal(r2.budgetBreakdown.reworkAllowance.calls,0);
  assert.equal(r2.selection.reasoningEffort,'high');
@@ -114,13 +114,13 @@ function testDeterministicEscalationRules(){
 
  // Rule 3: non-blocking task with rework margin starts at low; single failure escalates & locks for run+role.
  const r3a=kernel.advise({role:'general',difficulty:'medium',criticality:'normal',runId:'esc-3'},
-  {candidates:cands,workflowBudget:{calls:5,tokens:200000}});
+  {mode:'offline_sim',candidates:cands,workflowBudget:{calls:5,tokens:200000}});
  assert.equal(r3a.selection.reasoningEffort,'low');
  const fb=kernel.recordQualityFeedback(key(),{passed:false,failureType:'quality_rejected',blockerCount:1,runId:'esc-3',role:'general'});
  assert.equal(fb.escalate,true);
  assert.equal(fb.lockedEffort,'high');
  const r3b=kernel.advise({role:'general',difficulty:'low',criticality:'normal',runId:'esc-3'},
-  {candidates:cands,workflowBudget:{calls:5,tokens:200000}});
+  {mode:'offline_sim',candidates:cands,workflowBudget:{calls:5,tokens:200000}});
  assert.equal(r3b.selection.reasoningEffort,'high');
  assert.equal(r3b.routingPolicy.lockedReason,'escalated_after_quality_failure');
 }
