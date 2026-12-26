@@ -368,3 +368,155 @@ test('3.3 unified 5D memory writes and cost estimation across serial executor an
   const done = await wfRunner.run(plan.batchId);
   assert.equal(done.state, 'awaiting_draft');
 });
+
+test('3.4 applyOutputGovernance is wired into work() and 4-way error classes diverge cleanly', async t => {
+  // 1. Direct governance verification on prompt_guard vs native_param adapters.
+  const dshGov = W.applyOutputGovernance('dsh', { effort: 'medium', maxOutputTokens: 16384, outputContract: { type: 'object', required: ['content'] } }, 'base');
+  assert.equal(dshGov.nativeEffort, 'low');
+  assert.match(dshGov.message, /\[OUTPUT_GOVERNANCE\]/);
+  assert.match(dshGov.message, /max_output_tokens_budget: 16384/);
+  const dsGov = W.applyOutputGovernance('ds', { effort: 'enabled', maxOutputTokens: 8192 }, 'base');
+  assert.equal(dsGov.nativeMaxOutputTokens, 8192);
+  assert.equal(dsGov.message, 'base');
+
+  // Verify work() records outputGovernance metadata and runs applyOutputGovernance (via ds mock fetch).
+  const oldKey = process.env.DEEPSEEK_API_KEY;
+  const oldFetch = global.fetch;
+  let capturedBody = null;
+  try {
+    process.env.DEEPSEEK_API_KEY = 'fixture-key';
+    global.fetch = async (_, init) => {
+      capturedBody = JSON.parse(init.body);
+      return {
+        ok: true,
+        body: (async function* () {
+          yield Buffer.from(JSON.stringify({
+            choices: [{ message: { content: JSON.stringify({ content: 'ok' }) }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+          }));
+        })()
+      };
+    };
+    const wDir = makeTemp(t);
+    const wLedger = openLedger({ dir: path.join(wDir, 'ledger'), env: {}, limits: { calls: 10, tokens: 100000, apiCents: 100 } });
+    const cid = randomUUID() + ':1:1';
+    assert.equal(wLedger.reserve({ id: cid, pool: 'ds', tokens: 200, apiCents: 1 }), 'reserved');
+    const taskObj = { target: 'a.txt', request: 'hi' };
+    const grant = wLedger.submit(cid, { id: 'ds', model: 'deepseek-flash', effort: 'off', task: taskObj });
+    const wRes = await W.work({
+      id: 'ds', model: 'deepseek-flash', effort: 'off',
+      task: taskObj,
+      signal: new AbortController().signal, timeoutSeconds: 5, grant,
+      governance: { maxOutputTokens: 6144, outputContract: { type: 'object', required: ['content'] } }
+    });
+    assert.equal(wRes.error, undefined, JSON.stringify(wRes));
+    assert.equal(capturedBody.max_tokens, 6144);
+    assert.equal(wRes.outputGovernance.recorded, true);
+    assert.equal(wRes.outputGovernance.nativeMaxOutputTokens, 6144);
+  } finally {
+    global.fetch = oldFetch;
+    if (oldKey === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = oldKey;
+  }
+
+  // 2. 4-way taxonomy helper checks.
+  assert.deepEqual(W.DISPATCH_ERROR_CATEGORIES, ['truncation', 'format_error', 'quality_failure', 'protocol_error']);
+  assert.equal(W.classifyDispatchOutputError({ finishReason: 'length', content: '{"a":1}' }).category, 'truncation');
+  assert.equal(W.classifyDispatchOutputError({ content: '{"content":"partial', outputsValid: false }).category, 'truncation');
+  assert.equal(W.classifyDispatchOutputError({ error: 'format_error' }).category, 'format_error');
+  assert.equal(W.classifyDispatchOutputError({ error: 'quality_failure' }).category, 'quality_failure');
+  assert.equal(W.classifyDispatchOutputError({ error: 'protocol_error' }).category, 'protocol_error');
+
+  const okResp = { content: 'const ok = 1;', usage: { input: 200, output: 100, total: 300 } };
+  const usage = { input: 200, output: 100, total: 300 };
+
+  // Branch A: truncation retries on SAME model/effort with widened maxOutputTokens (no effort escalation).
+  {
+    const dir = makeTemp(t);
+    const ledger = openLedger({ dir: path.join(dir, 'ledger'), env: { ROUTELAB_POOL_TOKENS: '500000' } });
+    let calls = 0;
+    const runner = E.executor({
+      dir, ledger,
+      scan: async () => makeTelemetry({ codex: { models: ['gpt-6.1-terra'] }, agy: { state: 'missing', models: [], windows: [] } }),
+      work: async () => ++calls === 1
+        ? { error: 'truncation', finishReason: 'length', usage }
+        : okResp
+    });
+    const id = randomUUID();
+    approve(dir, id);
+    runner.begin(id, { parts: [{ text: 'write helper', role: 2, level: 'normal', after: [], format: 'js' }] });
+    await runner.wait();
+    const job = runner.status(id);
+    assert.equal(job.state, 'completed');
+    assert.equal(job.receipts.length, 2);
+    assert.equal(job.receipts[0].errorCategory, 'truncation');
+    assert.equal(job.receipts[0].retryStrategy, 'widen_output_ceiling');
+    assert.equal(job.receipts[0].outputGovernance.applied, true);
+    assert.equal(job.receipts[1].model, job.receipts[0].model);
+    assert.equal(job.receipts[1].effort, job.receipts[0].effort);
+    assert.ok(job.receipts[1].outputGovernance.maxOutputTokens > job.receipts[0].outputGovernance.maxOutputTokens);
+  }
+
+  // Branch B: format_error tags retry_with_schema_hint and retries cleanly.
+  {
+    const dir = makeTemp(t);
+    const ledger = openLedger({ dir: path.join(dir, 'ledger'), env: { ROUTELAB_POOL_TOKENS: '500000' } });
+    let calls = 0;
+    const runner = E.executor({
+      dir, ledger,
+      scan: async () => makeTelemetry({ codex: { models: ['gpt-6.1-terra'] }, agy: { state: 'missing', models: [], windows: [] } }),
+      work: async () => ++calls === 1 ? { error: 'format_error', usage } : okResp
+    });
+    const id = randomUUID();
+    approve(dir, id);
+    runner.begin(id, { parts: [{ text: 'write helper', role: 2, level: 'normal', after: [], format: 'js' }] });
+    await runner.wait();
+    const job = runner.status(id);
+    assert.equal(job.state, 'completed');
+    assert.equal(job.receipts[0].errorCategory, 'format_error');
+    assert.equal(job.receipts[0].retryStrategy, 'retry_with_schema_hint');
+  }
+
+  // Branch C: quality_failure triggers escalate_capability with passProbJump >= 0.08.
+  {
+    const dir = makeTemp(t);
+    const ledger = openLedger({ dir: path.join(dir, 'ledger'), env: { ROUTELAB_POOL_TOKENS: '500000' } });
+    let calls = 0;
+    const runner = E.executor({
+      dir, ledger,
+      scan: async () => makeTelemetry({ codex: { models: ['gpt-6-luna'] }, agy: { models: ['gemini-4-neon-high'] } }),
+      work: async () => ++calls === 1 ? { error: 'quality_failure', usage } : okResp
+    });
+    const id = randomUUID();
+    approve(dir, id);
+    runner.begin(id, { parts: [{ text: 'write helper', role: 2, level: 'easy', after: [], format: 'js' }] });
+    await runner.wait();
+    const job = runner.status(id);
+    assert.equal(job.state, 'completed');
+    assert.equal(job.receipts[0].errorCategory, 'quality_failure');
+    assert.equal(job.receipts[0].retryStrategy, 'escalate_capability');
+    assert.ok(job.receipts[1].v2.passProbJump >= 0.08);
+  }
+
+  // Branch D: protocol_error avoids faulting pool and records adapter fault (never quality upgrade).
+  {
+    const dir = makeTemp(t);
+    const ledger = openLedger({ dir: path.join(dir, 'ledger'), env: { ROUTELAB_POOL_TOKENS: '500000' } });
+    let calls = 0;
+    const runner = E.executor({
+      dir, ledger,
+      scan: async () => makeTelemetry({ codex: { models: ['gpt-6.1-terra'] }, agy: { models: ['gemini-helium-high'] } }),
+      work: async () => ++calls === 1 ? { error: 'protocol_error', usage } : okResp
+    });
+    const id = randomUUID();
+    approve(dir, id);
+    runner.begin(id, { parts: [{ text: 'write helper', role: 2, level: 'normal', after: [], format: 'js' }] });
+    await runner.wait();
+    const job = runner.status(id);
+    assert.equal(job.state, 'completed');
+    assert.equal(job.receipts[0].errorCategory, 'protocol_error');
+    assert.equal(job.receipts[0].retryStrategy, 'circuit_break_or_reroute');
+    assert.notEqual(job.receipts[1].pool, job.receipts[0].pool);
+    assert.equal(job.receipts[1].v2.passProbJump, undefined);
+  }
+});

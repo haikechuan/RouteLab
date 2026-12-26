@@ -178,12 +178,28 @@ function resolveRoutes(s,row,telemetry,snapshot,{previousRoute,escalate=0,taskMe
  }};
  const previous=previousRoute;
  const failure=failureSummary??(previous&&{failureType:previous.state,failedModel:previous.model,failedEffort:previous.effort});
- const upgrade=previous&&(!previous.state||previous.state==='invalid_output');
+ const isTruncation=previous?.errorCategory==='truncation'||previous?.state==='truncation';
+ const isProtocol=previous?.errorCategory==='protocol_error';
+ const isFormatRetry=previous?.errorCategory==='format_error'&&previous?.state!=='invalid_output';
+ const upgrade=previous&&!isTruncation&&!isProtocol&&(!previous.state||['invalid_output','format_error','quality_failure'].includes(previous.state));
  let result;
- if(upgrade){
+ if(isTruncation){
+  const targetEffort=previous.cappedEffort??previous.effort;
+  const rank=R.rankCandidatesV2({...task,preferredPool:previous.pool},snapshot,policy);
+  const kept=rank.ranked.filter(p=>p.poolId===previous.pool&&p.modelId===previous.model&&(targetEffort===null||p.effort===targetEffort));
+  if(!kept.length)return hold('no_truncation_retry_candidate');
+  result={decision:'ALLOW',ranked:kept,rejections:rank.rejections};
+ }else if(upgrade){
   if(!previous.v2)return hold('missing_previous_assignment');
   result=R.escalateCandidateV2(task,{...previous.v2,modelId:previous.model,effort:previous.effort,failure},snapshot,policy);
-  if(!result.ok)return hold(result.reason);
+  if(!result.ok){
+   if(isFormatRetry&&result.reason==='no_monotonic_jump_candidate'){
+    const rank=R.rankCandidatesV2({...task,preferredPool:previous.pool},snapshot,policy);
+    const same=rank.ranked.filter(p=>p.poolId===previous.pool&&p.modelId===previous.model);
+    if(!same.length)return hold(result.reason);
+    result={decision:'ALLOW',ranked:same,rejections:rank.rejections,retryHint:'retry_with_schema_hint'};
+   }else return hold(result.reason);
+  }
  }else{
   if(previous)task.excludePools=[...(task.excludePools??[]),previous.pool];
   result=R.rankCandidatesV2(task,snapshot,policy);
@@ -195,11 +211,16 @@ function resolveRoutes(s,row,telemetry,snapshot,{previousRoute,escalate=0,taskMe
   const effort=clampEffortForAgent(adapterId,model,pick.effort,telemetry);
   const assignment=Object.freeze({poolId:pool,adapterId,modelId:model,effort});
   const notes=snapshot.pools[pool].pendingEvaluation?.length?['发现未收录新模型待评估（pending_evaluation）']:[];
+  const compactFailure=isTruncation
+   ?R.summarizeFailureCompact({failureType:'truncation',error:'widen_output_ceiling',failedModel:previous.model,failedEffort:previous.effort})
+   :result.retryHint
+    ?R.summarizeFailureCompact({failureType:'format_error',error:result.retryHint,failedModel:previous.model,failedEffort:previous.effort})
+    :failure?R.summarizeFailureCompact(failure):null;
   routes[pool]={decision:'ALLOW',assignment,pool,tier,executor:adapterId,model,effort,notes,ability:pick.ability,
    v2:{familyId:pick.familyId,slot:pick.slot,passProb:pick.passProb,ecp:pick.ecp,rankCost:pick.rankCost,
     shadowLambda:pick.shadowLambda,risk:pick.risk,priorAbility:pick.priorAbility,
-    ...(failure?{compactError:R.summarizeFailureCompact(failure)}:{}),
-    ...(upgrade?{cascadeStep:result.cascadeStep,passProbJump:Math.round((pick.passProb-previous.v2.passProb)*10000)/10000}:{})}};
+    ...(compactFailure?{compactError:compactFailure}:{}),
+    ...(upgrade&&result.cascadeStep?{cascadeStep:result.cascadeStep,passProbJump:Math.round((pick.passProb-previous.v2.passProb)*10000)/10000}:{})}};
  }
  if(Object.keys(routes).length)return {decision:'ALLOW',routes};
  return hold(result.rejections?.length?result.reason:snapshot.reason??'no_eligible_v2_candidate');
@@ -668,7 +689,10 @@ async function executeBranch({ledger,work,limits,signal,onDiagnostic},candidate,
  rec.adapterId??=candidate.adapterId??ident.adapterId;
  rec.poolId??=id;
  rec.budgetGroupId??=candidate.budgetGroupId??ident.budgetGroupId;
- const args={id,model:route.model,effort:route.effort,task,timeoutSeconds:limits.timeoutSeconds};
+ const role5d=toRole5D(task.role),diff5d=toDifficulty5D(candidate.level),effort5d=toEffort5D(route.effort,candidate.level);
+ const maxOutputTokens=K.computeOutputCeiling({role:role5d,difficulty:diff5d,reasoningEffort:effort5d,estimatedOutputTokens:candidate.band?.outputTokens??4000});
+ const outputContract=K.ROLE_OUTPUT_CONTRACTS[role5d]??K.ROLE_OUTPUT_CONTRACTS.general;
+ const args={id,model:route.model,effort:route.effort,task,timeoutSeconds:limits.timeoutSeconds,governance:{maxOutputTokens,outputContract}};
  let response;
  try{
   if(signal.aborted){
@@ -682,6 +706,7 @@ async function executeBranch({ledger,work,limits,signal,onDiagnostic},candidate,
   if(!args.grant)throw Error('提交状态待核对。');
   rec.usageStatus='unknown';
  }
+ rec.outputGovernance={maxOutputTokens,outputContract,effectiveDelivery:A.paramCapabilitiesOf(id),applied:true,...(response?.outputGovernance??{})};
  settleReceipt(ledger,rec);
  if(rec.diagnostic&&typeof onDiagnostic==='function'){
   try{
@@ -700,7 +725,13 @@ async function executeBranch({ledger,work,limits,signal,onDiagnostic},candidate,
    return null;
   }
  }
- if(!outputs(task,response.content)){rec.state='invalid_output';return null}
+ if(!outputs(task,response.content)){
+  const cls=W.classifyDispatchOutputError({content:response.content,usage:rec.usage,maxOutputTokens,finishReason:response.finishReason??null,outputsValid:false});
+  rec.state=cls?.category==='truncation'?'truncation':'invalid_output';
+  rec.errorCategory=cls?.category??'format_error';
+  rec.retryStrategy=cls?.retryStrategy??'retry_with_schema_hint';
+  return null;
+ }
  rec.state='generated';
  return response.content;
 }
@@ -878,9 +909,15 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
    rec.callId=key;rec.heldApiCents=hold;rec.reservedTokens=row.reservedTokens;
    job.receipts.push(rec);
    job.stage='worker';job.attempted=true;
-   const args={id,model:route.model,effort:route.effort,task,timeoutSeconds:p.timeoutSeconds};
+   const maxOutputTokens=previous?.nextMaxOutputTokens??K.computeOutputCeiling({
+    role:role5d,difficulty:diff5d,reasoningEffort:effort5d,
+    estimatedOutputTokens:row.estimateBand?.outputTokens??4000
+   });
+   const outputContract=K.ROLE_OUTPUT_CONTRACTS[role5d]??K.ROLE_OUTPUT_CONTRACTS.general;
+   const args={id,model:route.model,effort:route.effort,task,timeoutSeconds:p.timeoutSeconds,governance:{maxOutputTokens,outputContract}};
    // Persist possible submission before crossing the external-worker boundary.
    const response=await invokeHeld(ledger,work,args,signal,rec,prep.checks[k],route.assignment);
+   rec.outputGovernance={maxOutputTokens,outputContract,effectiveDelivery:A.paramCapabilitiesOf(id),applied:true,...(response?.outputGovernance??{})};
    if(rec.usage){
     spent[id]=(spent[id]||0)+rec.usage.total;job.tokens+=rec.usage.total;
     if(id==='ds'){
@@ -955,15 +992,50 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
    }
    const entries=response.error?null:outputs(task,response.content);
    if(!entries){
-    rec.state=response.error||'invalid_output';
+    const cls=W.classifyDispatchOutputError({
+     error:response.error??null,
+     content:response.content??null,
+     usage:rec.usage,
+     maxOutputTokens,
+     finishReason:response.finishReason??null,
+     outputsValid:!response.error&&Boolean(entries),
+     qualityPassed:response.qualityPassed!==false
+    });
+    if(cls){
+     rec.errorCategory=cls.category;
+     rec.retryStrategy=cls.retryStrategy;
+    }
+    if(cls?.category==='truncation'){
+     rec.state='truncation';
+     rec.truncationCount=(previous?.truncationCount??0)+1;
+     rec.nextMaxOutputTokens=Math.min(65536,Math.ceil(maxOutputTokens*1.35));
+     if(rec.truncationCount>=2||maxOutputTokens>=48000){
+      const order=['off','low','medium','high','xhigh'];
+      const idx=order.indexOf(effort5d);
+      if(idx>0)rec.cappedEffort=order[idx-1];
+     }
+    }else if(cls?.category==='format_error'){
+     rec.state=(response.error==='invalid_output'||task.files)?'invalid_output':'format_error';
+    }else if(cls?.category==='quality_failure'){
+     rec.state='quality_failure';
+     ledger.recordQualityFeedback?.({
+      id:key,pool:id,model:route.model,familyId:route.v2?.familyId,
+      role:role5d,difficulty:diff5d,effort:effort5d,passed:false,
+      priorPassProb:Number.isFinite(route.v2?.passProb)?route.v2.passProb:0.85,
+      signalSource:'explicit_quality',blockerCount:1
+     });
+    }else{
+     rec.state=response.error||'invalid_output';
+    }
     const maxAttempts=3;
-    if(rec.attempt>=maxAttempts||!['invalid_output','provider_limit','quota_exhausted','missing','launch'].includes(rec.state))return stop(rec.state==='quota_exhausted'?'exhausted':rec.state);
-    if(rec.state==='invalid_output'&&rec.usageStatus!=='confirmed')return stop('missing_usage');
+    const retryable=['invalid_output','format_error','truncation','quality_failure','protocol_error','worker_failed','worker_tool','empty_output','overflow','provider_limit','quota_exhausted','missing','launch'];
+    if(rec.attempt>=maxAttempts||!retryable.includes(rec.state))return stop(rec.state==='quota_exhausted'?'exhausted':rec.state);
+    if(['invalid_output','format_error','truncation','quality_failure'].includes(rec.state)&&rec.usageStatus!=='confirmed')return stop('missing_usage');
     if(job.receipts.length>=p.maxCalls||job.shared.global.remaining.calls===0){
      rec.retryBlockedBy='call_limit';return stop(rec.state==='quota_exhausted'?'exhausted':rec.state);
     }
     attempts[i]=rec;
-    if(rec.state!=='invalid_output')avoid.add(id);
+    if(!['invalid_output','format_error','truncation','quality_failure'].includes(rec.state))avoid.add(id);
     continue;
    }
    job.stage='output';

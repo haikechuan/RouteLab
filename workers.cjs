@@ -167,14 +167,15 @@ async function command(id,model,message,signal,effort,submit){
   }catch{console.error('[RouteLab] worker · cleanup failed')}
  }
 }
-async function deepseek(model,message,signal,effort,submit){
+async function deepseek(model,message,signal,effort,submit,maxOutputTokens=null){
  const key=process.env.DEEPSEEK_API_KEY;
  if(!key?.trim())return {error:'no_key'};
  submit();
  const res=await fetch('https://api.deepseek.com/chat/completions',{
   method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
   body:JSON.stringify({model,messages:[{role:'user',content:message}],response_format:{type:'json_object'},
-   max_tokens:4096,stream:false,thinking:{type:effort==='enabled'?'enabled':'disabled'}}),redirect:'error',signal});
+   max_tokens:Number.isSafeInteger(maxOutputTokens)&&maxOutputTokens>0?maxOutputTokens:4096,
+   stream:false,thinking:{type:effort==='enabled'?'enabled':'disabled'}}),redirect:'error',signal});
  if(!res.ok)return {error:classifyFailure('HTTP '+res.status)};
  const chunks=[];let size=0;
  for await(const b of res.body){
@@ -183,21 +184,34 @@ async function deepseek(model,message,signal,effort,submit){
  }
  return decode('ds',JSON.parse(Buffer.concat(chunks).toString('utf8')));
 }
-async function work({id,model,effort,task,signal,timeoutSeconds,onSubmission,grant}){
+async function work({id,model,effort,task,signal,timeoutSeconds,onSubmission,grant,governance}={}){
  if(!require('./ledger.cjs').consume(grant,{id,model,effort,task}))return {error:'not_authorized',submitted:false};
  const timeout=AbortSignal.timeout(timeoutSeconds*1000);
  const stop=AbortSignal.any([signal,timeout]);
  let submitted=false;
  onSubmission?.(false);
  const submit=()=>{submitted=true;onSubmission?.(true)};
- const message=prompt(task);
- if(Buffer.byteLength(message)>MAX_PROMPT_BYTES)return {error:'context_limit',submitted};
+ const baseMessage=prompt(task);
+ const gov=applyOutputGovernance(id,{
+  effort,
+  maxOutputTokens:governance?.maxOutputTokens??null,
+  outputContract:governance?.outputContract??null
+ },baseMessage);
+ if(Buffer.byteLength(gov.message)>MAX_PROMPT_BYTES)return {error:'context_limit',submitted};
  if(stop.aborted)return {error:'cancelled',submitted};
+ const effectiveEffort=gov.nativeEffort??effort;
+ const govMeta={
+  effectiveDelivery:gov.effectiveDelivery,
+  nativeEffort:gov.nativeEffort,
+  nativeMaxOutputTokens:gov.nativeMaxOutputTokens,
+  promptGuarded:gov.message!==baseMessage,
+  recorded:gov.recorded
+ };
  try{
-  const r=await (id==='ds'?deepseek(model,message,stop,effort,submit):command(id,model,message,stop,effort,submit));
-  if(!stop.aborted)return {...r,submitted};
-  return {error:signal.aborted?'cancelled':'timeout',usage:r.usage,submitted};
- }catch{return {error:signal.aborted?'cancelled':timeout.aborted?'timeout':'transport',submitted}}
+  const r=await (id==='ds'?deepseek(model,gov.message,stop,effectiveEffort,submit,gov.nativeMaxOutputTokens):command(id,model,gov.message,stop,effectiveEffort,submit));
+  if(!stop.aborted)return {...r,submitted,outputGovernance:govMeta};
+  return {error:signal.aborted?'cancelled':'timeout',usage:r.usage,submitted,outputGovernance:govMeta};
+ }catch{return {error:signal.aborted?'cancelled':timeout.aborted?'timeout':'transport',submitted,outputGovernance:govMeta}}
 }
 function applyOutputGovernance(adapterId,{effort=null,maxOutputTokens=null,outputContract=null}={},message=''){
  const adapter=A.get(adapterId);
@@ -261,6 +275,29 @@ function isTruncatedJson(text){
   }
   return inStr||open>0;
  }
+}
+const DISPATCH_ERROR_CATEGORIES=Object.freeze(['truncation','format_error','quality_failure','protocol_error']);
+const DISPATCH_RETRY_STRATEGIES=Object.freeze({
+ truncation:'widen_output_ceiling',
+ format_error:'retry_with_schema_hint',
+ quality_failure:'escalate_capability',
+ protocol_error:'circuit_break_or_reroute'
+});
+function classifyDispatchOutputError({error=null,raw='',content=null,usage=null,maxOutputTokens=null,finishReason=null,outputsValid=true,qualityPassed=true}={}){
+ if(error==='truncation'||error==='output_truncated'||
+    classifyOutputFailure({raw,content,usage,maxOutputTokens,finishReason,schemaValid:outputsValid,qualityPassed})==='output_truncated'){
+  return {category:'truncation',retryStrategy:DISPATCH_RETRY_STRATEGIES.truncation};
+ }
+ if(['protocol_error','protocol','worker_tool','worker_failed','missing_usage','empty_output','overflow'].includes(error)){
+  return {category:'protocol_error',retryStrategy:DISPATCH_RETRY_STRATEGIES.protocol_error};
+ }
+ if(error==='quality_failure'||error==='quality_rejected'||(!error&&outputsValid&&qualityPassed===false)){
+  return {category:'quality_failure',retryStrategy:DISPATCH_RETRY_STRATEGIES.quality_failure};
+ }
+ if(error==='format_error'||error==='schema_invalid'||error==='invalid_output'||(!error&&!outputsValid)){
+  return {category:'format_error',retryStrategy:DISPATCH_RETRY_STRATEGIES.format_error};
+ }
+ return null;
 }
 function classifyOutputFailure({raw='',content=null,usage=null,maxOutputTokens=null,finishReason=null,schemaValid=true,qualityPassed=true}={}){
  const fr=typeof finishReason==='string'?finishReason.toLowerCase():'';
@@ -339,4 +376,4 @@ async function probeOnce({id,model,effort=null,signal,timeoutSeconds=35,promptTe
   return {error:signal?.aborted?'cancelled':timeout.aborted?'timeout':'transport',durationMs:Math.max(0,Date.now()-startedAt)};
  }
 }
-module.exports={MAX_PROMPT_BYTES,REVIEW_OVERHEAD_RESERVE_BYTES,MAX_CANDIDATE_FILE_BYTES,PAYLOAD_BUDGET_EXCEEDED,checkCandidateBudget,measurePromptBudget,fitsPrompt,classifyFailure,applyOutputGovernance,classifyOutputFailure,redactSnippet,buildFailureDiagnostic,writeDiagnosticBundle,work,probeOnce,tokens,normalizeUsage,decode,artifact,invocation,envForWorker};
+module.exports={MAX_PROMPT_BYTES,REVIEW_OVERHEAD_RESERVE_BYTES,MAX_CANDIDATE_FILE_BYTES,PAYLOAD_BUDGET_EXCEEDED,DISPATCH_ERROR_CATEGORIES,DISPATCH_RETRY_STRATEGIES,checkCandidateBudget,measurePromptBudget,fitsPrompt,classifyFailure,applyOutputGovernance,classifyOutputFailure,classifyDispatchOutputError,redactSnippet,buildFailureDiagnostic,writeDiagnosticBundle,work,probeOnce,tokens,normalizeUsage,decode,artifact,invocation,envForWorker};
