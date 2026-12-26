@@ -22,15 +22,14 @@ function lowBalanceThreshold(env=process.env){
  const v=Number(env.ROUTELAB_LOW_BALANCE_CENTS??LOW_BALANCE_DEFAULT);
  return Number.isSafeInteger(v)&&v>=0&&v<=1e7?v:LOW_BALANCE_DEFAULT;
 }
+const subscriptions=()=>A.all().filter(a=>a.kind==='subscription'&&a.quotaMode==='live'&&A.isEnabled(a));
+const poolTelemetry=(t,id)=>t?.[id]??t?.[A.get(id)?.adapterId];
+const poolWindows=(t,id)=>id==='agyPartner'?MF.partnerWindowsOf(t):poolTelemetry(t,id)?.windows??[];
 function resetsOf(t){
  const resets={};
- for(const id of ['codex','agy']){
-  const w=t?.[id]?.windows?.find(x=>x.minutes===300&&x.reset);
-  if(w?.reset)resets[id]=w.reset;
- }
- if(process.env.ROUTELAB_AGY_PARTNER==='1'){
-  const pw=MF.partnerWindowsOf(t).find(x=>x.minutes===300&&x.reset);
-  if(pw?.reset)resets.agyPartner=pw.reset;
+ for(const {id} of subscriptions()){
+  const w=poolWindows(t,id).find(x=>x.minutes===300&&x.reset);
+  if(w)resets[id]=w.reset;
  }
  return resets;
 }
@@ -43,7 +42,7 @@ function budgetOf(t,ledger=openLedger()){
 }
 function boundaries(before,after){
  const events=[];
- for(const id of ['codex','agy','agyPartner']){
+ for(const {id} of subscriptions()){
   for(const w of before[id]||[]){
    const at=Date.parse(w.reset);
    if(at>Date.parse(before.at)&&at<=Date.parse(after.at))
@@ -120,10 +119,13 @@ function policy(values={}){
  return p;
 }
 function readings(t){
- const window=id=>t[id]?.windows?.map(({minutes,remaining,reset,group})=>({minutes,remaining,reset,group}));
- const partnerWins=MF.partnerWindowsOf(t).map(({minutes,remaining,reset,group})=>({minutes,remaining,reset,group}));
+ const live={};
+ for(const {id} of subscriptions()){
+  const wins=poolWindows(t,id);
+  if(wins.length||t[id])live[id]=wins.map(({minutes,remaining,reset,group})=>({minutes,remaining,reset,group}));
+ }
  const ledger=Object.fromEntries(A.all().filter(a=>a.quotaMode==='ledger'&&t[a.id]).map(a=>[a.id,{state:t[a.id].state,version:t[a.id].version??null}]));
- return {at:t.at,codex:window('codex'),agy:window('agy'),...(partnerWins.length?{agyPartner:partnerWins}:{}),dsCents:t.ds?.state==='ok'?t.ds.cents:null,...(Object.keys(ledger).length?{ledger}:{})};
+ return {at:t.at,...live,dsCents:t.ds?.state==='ok'?t.ds.cents:null,...(Object.keys(ledger).length?{ledger}:{})};
 }
 function recommendRouteV2(s,pool,row,telemetry,{escalate=0,previousRoute=null,mode=s.mode,nowMs=Date.now(),taskMeta={},ledgerView=null,failureSummary=null}={}){
  const fallback=()=>R.recommend(s,row,{automatic:true,escalate});
@@ -301,14 +303,14 @@ function assess(s,result,{shared,t,consent={},avoid=new Set(),previousFallback=f
  const k=readyIdx>=0?readyIdx:result.rows.findIndex((r,j)=>!pending[j].after.length);
  if(k<0)return {decision,notices,rechargeReminder,hardExhausted};
  const row=result.rows[k],taskNum=(original?original[k]:row.index)+1;
- const subDetected=['codex','agy'].filter(id=>t?.[id]?.state&&t[id].state!=='missing');
- const isSubExhausted=id=>t?.[id]?.state==='blocked'||
-  (t?.[id]?.state==='ok'&&(s.pools[id]?.left<=0||s.pools[id]?.week<=0));
- const subHasHeadroom=id=>!avoid.has(id)&&t?.[id]?.state==='ok'&&!shared.blocked.includes(id)&&!shared.inFlight.includes(id)&&
-  s.pools[id]?.enabled!==false&&s.pools[id]?.left>0&&s.pools[id]?.week>0;
- const subLiveButGuarded=id=>!avoid.has(id)&&t?.[id]?.state==='ok'&&!shared.blocked.includes(id)&&!shared.inFlight.includes(id)&&
-  s.pools[id]?.left>0&&s.pools[id]?.week>0&&(s.pools[id]?.models?.length>0)&&
-  (id!=='agy'||(t.agy.capabilities?.model&&t.agy.capabilities?.structured));
+ const livePools=subscriptions().map(a=>a.id);
+ const state=id=>poolTelemetry(t,id)?.state;
+ const subDetected=livePools.filter(id=>s.pools[id]&&state(id)&&state(id)!=='missing');
+ const guard=id=>id==='agyPartner'?Math.max(20,redlinePct):redlinePct;
+ const isSubExhausted=id=>state(id)==='blocked'||state(id)==='ok'&&(s.pools[id].left<=0||s.pools[id].week<=0);
+ const subHasHeadroom=id=>!avoid.has(id)&&state(id)==='ok'&&!shared.blocked.includes(id)&&!shared.inFlight.includes(id)&&
+  s.pools[id].enabled!==false&&s.pools[id].left>0&&s.pools[id].week>0;
+ const subLiveButGuarded=id=>subHasHeadroom(id)&&s.pools[id].models?.length>0&&poolTelemetry(t,id)?.capabilities?.structured!==false;
  const allSubsExhausted=subDetected.length>0&&subDetected.every(isSubExhausted);
 
  const walletZero=(poolId,poolName)=>({pool:poolId,poolName,reason:'wallet_zero',walletCents:0,rechargeRequired:true,
@@ -317,7 +319,7 @@ function assess(s,result,{shared,t,consent={},avoid=new Set(),previousFallback=f
   const p=s.pools[id],req=result.quotes[k][id]?.req||{},poolName=R.name(s,id);
   const afterShort=Math.max(0,p.left-(req.left||0)),afterWeek=Math.max(0,p.week-(req.week||0));
   return {kind:'near_redline',action:'ask_user',option:'allowExhaustSubscription',pool:id,poolName,task:taskNum,
-   currentRemainingPct:{short:p.left,week:p.week},projectedRemainingPct:{short:afterShort,week:afterWeek},redlinePct,
+   currentRemainingPct:{short:p.left,week:p.week},projectedRemainingPct:{short:afterShort,week:afterWeek},redlinePct:guard(id),
    prompt:poolName+' 当前短期余 '+p.left+'%、周余 '+p.week+'%，'+detail+'（'+
     (detail.includes('执行')?'短期余约 ':'预计执行后短期余 ')+afterShort+'%、周余约 '+afterWeek+'%）。是否允许本次使用保护区额度？'};
  };
@@ -333,10 +335,10 @@ function assess(s,result,{shared,t,consent={},avoid=new Set(),previousFallback=f
 
  // 2. Subscription pool approaching redline (<= redlinePct% or blocked only by guard while > 0%).
  if(!consent.allowExhaustSubscription){
-  const anyGreenSub=subDetected.some(o=>subHasHeadroom(o)&&s.pools[o].left>redlinePct+10&&s.pools[o].week>redlinePct+5);
-  if(['codex','agy'].includes(row.id)){
+  const anyGreenSub=subDetected.some(o=>subHasHeadroom(o)&&s.pools[o].left>guard(o)+10&&s.pools[o].week>guard(o)+5);
+  if(livePools.includes(row.id)){
    const p=s.pools[row.id],req=result.quotes[k][row.id]?.req||{};
-   if(Math.max(0,p.left-(req.left||0))<=redlinePct||Math.max(0,p.week-(req.week||0))<=redlinePct){
+   if(Math.max(0,p.left-(req.left||0))<=guard(row.id)||Math.max(0,p.week-(req.week||0))<=guard(row.id)){
     decision=nearRedline(row.id,'执行任务 '+taskNum+' 后预计逼近红线');
     return {decision,notices,rechargeReminder,hardExhausted};
    }
@@ -348,7 +350,7 @@ function assess(s,result,{shared,t,consent={},avoid=new Set(),previousFallback=f
        poolTokens[id]<s.executionBudget.bands[id][k].expected)return false;
     if(q.block&&!['短期额度保护','周额度保护','预留后额度不足'].includes(q.block))return false;
     if(q.req.left>pool.left||q.req.week>pool.week)return false;
-    return !!q.block||pool.left-q.req.left<=redlinePct||pool.week-q.req.week<=redlinePct;
+    return !!q.block||pool.left-q.req.left<=guard(id)||pool.week-q.req.week<=guard(id);
    });
    if(guarded){
     decision=nearRedline(guarded,'已逼近保护红线');
@@ -358,7 +360,7 @@ function assess(s,result,{shared,t,consent={},avoid=new Set(),previousFallback=f
  }
 
  // 3. Only request fallback for an actually eligible selected pool.
- const fallbackNeeded=allSubsExhausted||previousFallback||['agy','codex'].some(id=>avoid.has(id));
+ const fallbackNeeded=allSubsExhausted||previousFallback||livePools.some(id=>avoid.has(id));
  if(fallbackNeeded&&A.get(row.id)?.quotaMode==='ledger'&&!consent.allowLedgerFallback){
   const targetId=row.id;
   const pool=s.pools[targetId],poolName=R.name(s,targetId);

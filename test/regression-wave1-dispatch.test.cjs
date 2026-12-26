@@ -155,3 +155,45 @@ test('#11 four failed reviews calibrate 90 to 50, survive reopen and fail an 80 
   assert.equal(best.selection.model,gemini);
  }
 });
+
+const {consume}=require('../ledger.cjs');
+const {approve,approveContinue}=require('../approve.cjs');
+const success={content:'const ok = 1;',usage:receipt.usage};
+async function runTask(t,{read=()=>scan(),level='normal',role=1,part={},answer=()=>success,profile,ledger:existing}={}){
+ const {dir,ledger}=fixture(t),seen=[],id=randomUUID();
+ const runner=E.executor({dir,ledger:existing??ledger,profile,scan:async()=>read(seen.length),work:async args=>{
+  assert.equal(consume(args.grant,args),true);
+  args.onSubmission(true);
+  seen.push({pool:args.id,model:args.model,effort:args.effort,summary:args.task.failureSummary});
+  return answer(seen.length);
+ }});
+ approve(dir,id);
+ runner.begin(id,{parts:[{text:'implement a list',format:'js',role,level,after:[],...part}]});
+ await runner.wait();
+ return {job:runner.status(id),seen,ledger:existing??ledger,async resume(){
+  approveContinue(dir,id,runner.status(id).decision.grant);
+  runner.begin(id);
+  await runner.wait();
+  return runner.status(id);
+ }};
+}
+test('#13 AGY Partner at 15% pauses at the 20% guard until an exact grant',async t=>{
+ const old=process.env.ROUTELAB_AGY_PARTNER;
+ process.env.ROUTELAB_AGY_PARTNER='1';
+ t.after(()=>{if(old===undefined)delete process.env.ROUTELAB_AGY_PARTNER;else process.env.ROUTELAB_AGY_PARTNER=old});
+ const read=()=>{
+  const frame=scan([],['claude-sonnet-5-5-medium']);
+  Object.assign(frame.agy,{selectedGroup:'Gemini',groups:['Gemini','Partner'],
+   groupWindows:windows(15).map(w=>({...w,group:'Partner'}))});
+  return frame;
+ };
+ const {job,seen,resume}=await runTask(t,{read,level:'easy'});
+ assert.equal(job.state,'confirmation_required');
+ assert.equal(job.decision.pool,'agyPartner');
+ assert.equal(job.decision.kind,'near_redline');
+ assert.equal(job.decision.redlinePct,20);
+ assert.equal(seen.length,0);
+ assert.equal((await resume()).state,'completed');
+ assert.equal(seen.length,1);
+ assert.equal(seen[0].pool,'agyPartner');
+});

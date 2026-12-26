@@ -8,7 +8,7 @@ const fields=['planId','decisionId','pool','kind','task','attempt','calls','maxT
 function strictGrant(value,expected){
  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==fields.length||
   !fields.every(k=>Object.hasOwn(value,k)&&(!expected||value[k]===expected[k]))||
-  typeof value.pool!=='string'||!/^[a-z][a-z0-9_-]{0,62}$/.test(value.pool)||
+  !require('./adapters.cjs').validPoolId(value.pool)||
   typeof value.kind!=='string'||!Object.hasOwn(risks,value.kind)||
   ![1,2,3,4,5,6].includes(value.task)||![1,2,3].includes(value.attempt)||value.calls!==1||
   !Number.isSafeInteger(value.maxTokens)||value.maxTokens<=0||
