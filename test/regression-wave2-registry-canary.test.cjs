@@ -249,6 +249,65 @@ test('#04 exact echo and 128 tokens persist receipt identity, version and rule',
   assert.ok(v.probeSummary.verifyRuleVersion);
 });
 
+test('#04 AGY schemaTurn unwraps a single JSON content envelope for exact echo', async t => {
+  const f = registry(t);
+  let calls = 0;
+  const schemaTurn = { userSteps: 2, results: 1, providerTurns: 2 };
+  const gemini = await OPS.verifyModelLive({
+    ...f, poolId: 'agy', modelId: 'gemini-helium-high', effort: 'high',
+    runner: async () => {
+      calls++;
+      return { content: '{"content":"ROUTELAB_PROBE_OK"}', usage: { input: 800, output: 20, total: 820 }, stream: schemaTurn };
+    }
+  });
+  assert.equal(calls, 1);
+  assert.equal(gemini.verified, true);
+  assert.equal(gemini.probeSummary.verifyRuleVersion, 'strict-1shot-v2');
+  assert.equal(gemini.probeSummary.outputTokens, 20);
+
+  const partner = await OPS.verifyModelLive({
+    ...f, poolId: 'agyPartner', modelId: 'claude-sonnet-5-5-medium', effort: 'medium',
+    runner: async () => {
+      calls++;
+      return { content: '```json\n{"content":"ROUTELAB_PROBE_OK"}\n```', usage: { input: 900, output: 30, total: 930 }, stream: schemaTurn };
+    }
+  });
+  assert.equal(calls, 2);
+  assert.equal(partner.verified, true);
+  assert.equal(partner.probeSummary.outputTokens, 30);
+});
+
+test('#04 AGY schemaTurn unwrap rejects bad inner echo, extra keys, triple wrap and non-schemaTurn', async t => {
+  const schemaTurn = { userSteps: 2, results: 1, providerTurns: 2 };
+  const singleTurn = { userSteps: 1, results: 1, providerTurns: 1 };
+  const cases = [
+    ['agy', 'gemini-helium-high', 'high', '{"content":"NOT_ROUTELAB_PROBE_OK"}', schemaTurn],
+    ['agy', 'gemini-helium-high', 'high', '{"content":"ROUTELAB_PROBE_OK\\n"}', schemaTurn],
+    ['agy', 'gemini-helium-high', 'high', '{"content":"ROUTELAB_PROBE_OK","extra":1}', schemaTurn],
+    ['agy', 'gemini-helium-high', 'high', '{"content":"{\\"content\\":\\"ROUTELAB_PROBE_OK\\"}"}', schemaTurn],
+    ['agy', 'gemini-helium-high', 'high', 'ROUTELAB_PROBE_OK\n', schemaTurn],
+    ['agy', 'gemini-helium-high', 'high', '{"content":"ROUTELAB_PROBE_OK"}', singleTurn],
+    ['mcode', 'MiniMax-M4', 'medium', '{"content":"ROUTELAB_PROBE_OK"}', schemaTurn]
+  ];
+  for (const [poolId, modelId, effort, content, stream] of cases) {
+    const f = registry(t);
+    const before = read(f);
+    let calls = 0;
+    const result = await OPS.verifyModelLive({
+      ...f, poolId, modelId, effort,
+      runner: async () => {
+        calls++;
+        return { content, usage: { input: 100, output: 20, total: 120 }, stream };
+      }
+    });
+    assert.equal(calls, 1);
+    assert.equal(result.verified, false);
+    assert.equal(result.error, 'probe_echo_mismatch');
+    assert.equal(read(f), before);
+    assert.equal(fs.existsSync(f.snapshotDir), false);
+  }
+});
+
 const R = require('../router.js');
 const missing = () => ({ state: 'missing', windows: [], models: [] });
 const frame = more => ({ at: new Date().toISOString(), codex: missing(), agy: missing(),

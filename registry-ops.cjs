@@ -328,7 +328,18 @@ async function verifyModelLive(options = {}) {
   if (!usage || !usage.output) return reject('missing_usage');
   const limit = Number.isSafeInteger(maxOutputTokens) && maxOutputTokens > 0 ? Math.min(maxOutputTokens, 128) : 128;
   if (usage.output > limit) return reject('probe_output_budget_exceeded', { usage, maxOutputTokens: limit });
-  if (res.content !== 'ROUTELAB_PROBE_OK') return reject('probe_echo_mismatch', { usage });
+  let echoContent = res.content;
+  if (echoContent !== 'ROUTELAB_PROBE_OK' && contract.adapterId === 'agy' &&
+      res?.stream?.providerTurns === 2 && res?.stream?.userSteps === 2 && res?.stream?.results === 1) {
+    echoContent = A.parseContent(echoContent);
+  }
+  if (echoContent !== 'ROUTELAB_PROBE_OK') {
+    return reject('probe_echo_mismatch', {
+      usage,
+      ...(res?.stream ? { stream: res.stream } : {}),
+      echoLength: typeof res?.content === 'string' ? res.content.length : null
+    });
+  }
   const cliVersion = res.cliVersion ?? res.stream?.cliVersion;
   const probeSummary = {
     mode: 'verify_model_1shot',
