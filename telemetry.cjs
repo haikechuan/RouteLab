@@ -429,10 +429,40 @@ function dshIdentity(env){
   key?.trim()&&env.ROUTELAB_DSH_WALLET_KEY_SHA256===require('node:crypto').createHash('sha256').update(key).digest('hex');
  return {loginState,walletBinding:bound?'operator_confirmed':'unbound'};
 }
-function activeAdapterModels(adapter){
- let retired=new Set();
- try{retired=new Set(MF.loadModelRegistry()?.retired||[])}catch{}
- return [...adapter.models].filter(m=>!retired.has(m));
+// Capability flags prove argument support only. A current, fingerprint-bound
+// one-shot receipt must exist for the specific model used by the scheduler.
+function verifiedLedgerModels(adapter,env=process.env){
+ let reg;
+ try{reg=MF.loadModelRegistry(env.ROUTELAB_MODEL_REGISTRY)}catch{return new Set()}
+ const fp=A.computeAdapterFingerprint(adapter.id);
+ const ids=new Set([...adapter.models,...Object.keys(reg?.families||{})]);
+ for(const id of ids){
+  const f=reg?.families?.[id],v=f?.verification,p=v?.probeSummary;
+  if(!A.matchesRegistryIdentity(adapter.id,id,f)||reg.retired?.includes(id)||f.status!=='active'||f.belowBar||
+     v?.status!=='verified'||v.adapterFingerprint!==fp||p?.mode!=='verify_model_1shot'||
+     !Number.isSafeInteger(p.outputTokens)||p.outputTokens<=0||p.outputTokens>128||
+     !Number.isSafeInteger(p.totalTokens)||p.totalTokens<p.outputTokens||
+     !['official_receipt','completed_responses'].includes(p.usageSource)||
+     !A.validateAdapterContract(adapter.id,id,f.defaultEffort).ok)ids.delete(id);
+ }
+ return ids;
+}
+
+async function ledgerCatalog(adapter,file,runCli,help,env){
+ const verified=verifiedLedgerModels(adapter,env);
+ const command=/^\s*models\b/im.test(help)?['models']:/--list-models\b/.test(help)?['--list-models']:null;
+ if(!command)return {models:[...verified],catalogSource:'registry',receipt:verified.size>0};
+ // Once a directory is advertised, an empty/error result must never bring
+ // back an old local model. Unknown IDs remain visible for fact collection.
+ const result=await runCli(file,[...command,'--json'],5000);
+ if(!result.ok||result.auth)return {models:[],receipt:false,catalogError:result.auth?'login':result.error||'unknown'};
+ try{
+  const raw=JSON.parse(result.out),rows=Array.isArray(raw)?raw:raw.models??raw.data;
+  const models=unique(rows.filter(r=>!r?.hidden&&!r?.retired).map(r=>typeof r==='string'?r:r?.id??r?.model)
+   .map(m=>adapter.id==='mcode'&&typeof m==='string'?m.replace(/^minimax\//i,''):m)
+   .filter(m=>m&&!MF.isForbiddenKey(m)));
+  return {models,catalogSource:'dynamic',receipt:models.some(m=>verified.has(m))};
+ }catch{return {models:[],receipt:false,catalogError:'invalid'}}
 }
 const probeAuthError=results=>results.find(r=>r.auth||r.error==='login');
 async function readDsh(file,runCli=run,env=process.env){
@@ -456,8 +486,10 @@ async function readDsh(file,runCli=run,env=process.env){
  };
  if(probeAuthError([ver,rootHelp,headlessHelp]))return {...info,cliReady:caps.structured,loginState:'login_required',state:'login'};
  if(!caps.structured||!headlessHelp.ok)return {...info,state:headlessHelp.error||rootHelp.error||'unsupported'};
- info.models=activeAdapterModels(adapter);
- info.protocolCheck={headless:Boolean(caps.headless),disableToolsVerified:Boolean(caps.patch),officialUsageReceipt:Boolean(caps.json)};
+ const {receipt,...catalog}=await ledgerCatalog(adapter,file,runCli,hText,env);
+ Object.assign(info,catalog);
+ if(info.catalogError==='login')return {...info,state:'login',loginState:'login_required'};
+ info.protocolCheck={headless:Boolean(caps.headless),disableToolsVerified:Boolean(caps.patch),officialUsageReceipt:receipt};
  const identity=dshIdentity(env);
  return {...info,...identity,cliReady:true,state:identity.loginState==='operator_confirmed'?'ok':'login'};
 }
@@ -488,24 +520,25 @@ async function readMcode(file,runCli=run,env=process.env){
  caps.structured=Boolean(caps.headless&&caps.lightweight&&caps.noPtc&&caps.schema&&caps.model);
  if(probeAuthError([ver,execHelp]))return {...info,cliReady:caps.structured,loginState:'login_required',state:'login'};
  if(!caps.structured||!execHelp.ok)return {...info,state:execHelp.error||'unsupported'};
- info.models=activeAdapterModels(adapter);
+ const {receipt,...catalog}=await ledgerCatalog(adapter,file,runCli,hText,env);
+ Object.assign(info,catalog);
+ if(info.catalogError==='login')return {...info,state:'login',loginState:'login_required'};
  info.protocolCheck={
   headless:Boolean(caps.headless),
   disableToolsVerified:Boolean(caps.lightweight&&caps.noPtc),
-  officialUsageReceipt:Boolean(caps.headless&&caps.schema)
+  officialUsageReceipt:receipt
  };
  const identity=mcodeIdentity(env);
  return {...info,...identity,cliReady:true,state:identity.loginState==='operator_confirmed'?'ok':'login'};
 }
 async function readLedgerCli(adapter,file,runCli=run){
  const info={state:'missing',models:[],quotaMode:'ledger',capabilities:{},source:adapter.cli+' CLI'};
+ if(adapter.admissionMode==='probe_only')return {...info,state:'probe_only',admissionMode:'probe_only',cliReady:false};
  if(!file||process.env.ROUTELAB_IN_PROBE)return {...info,state:file?'unknown':'missing'};
  if(typeof adapter.probe==='function')return adapter.probe(file,runCli);
  const [ver,help]=await Promise.all([runCli(file,['--version'],4000),runCli(file,['--help'],4000)]);
  info.version=ver.out.match(/\d+\.\d+\.\d+(?:-[\w.]+)?/)?.[0]||'未知';
- const text=help.help||help.out||'';
- const structured=adapter.id==='qoder'?(/-p\b|--print\b/.test(text)&&/--output-format\b/.test(text)):
-  adapter.id==='opencode'?(/\brun\b/.test(text)):!help.error;
+ const structured=!help.error;
  info.capabilities={model:true,structured};
  if(!structured)return {...info,state:help.error||'unsupported'};
  return {...info,state:'ok',models:[...adapter.models]};
@@ -573,7 +606,7 @@ function collector(read=scan,clock=Date.now){
  };
  return get;
 }
-const labels={network:'网络错误',timeout:'查询超时',http:'HTTP 请求失败',invalid:'返回结构异常',limited:'HTTP 429 限流',launch:'CLI 启动失败',missing:'未检测到 CLI',unknown:'查询未成功',login:'鉴权失败或未登录（HTTP 401）',unsupported:'CLI 不支持额度命令',
+const labels={probe_only:'仅探测，不可调度',network:'网络错误',timeout:'查询超时',http:'HTTP 请求失败',invalid:'返回结构异常',limited:'HTTP 429 限流',launch:'CLI 启动失败',missing:'未检测到 CLI',unknown:'查询未成功',login:'鉴权失败或未登录（HTTP 401）',unsupported:'CLI 不支持额度命令',
  partial:'窗口不完整或未选额度组',blocked:'账号不可用',noKey:'未提供独立 API Key',currency:'无可核对的人民币余额',ok:'已读取'};
 function apply(s,t,{strict=false,profile}={}){
  const notes={},verified={},seen=Date.now();
@@ -633,8 +666,14 @@ function apply(s,t,{strict=false,profile}={}){
   const lr=t[a.id];
   if(!lr)continue;
   handled.add(a.id);
-  const ready=valid&&lr.state==='ok'&&lr.capabilities?.structured!==false&&
-   (!['dsh','mcode'].includes(a.id)||lr.cliReady===true&&lr.loginState==='operator_confirmed');
+  const metered=a.id==='dsh'||a.id==='mcode';
+  const pc=lr.protocolCheck;
+  const protocolOk=pc?pc.headless===true&&pc.disableToolsVerified===true&&pc.officialUsageReceipt===true:
+   lr.capabilities?.structured===true;
+  const verifiedModels=metered?verifiedLedgerModels(a):null;
+  const models=metered?(lr.models||[]).filter(m=>verifiedModels.has(m)):lr.models;
+  const ready=valid&&lr.state==='ok'&&a.admissionMode!=='probe_only'&&lr.capabilities?.structured!==false&&
+   (!metered||lr.cliReady===true&&lr.loginState==='operator_confirmed'&&protocolOk&&models.length>0);
   verified[a.id]=ready;
   const bound=ready&&a.id==='dsh'&&lr.walletBinding==='operator_confirmed';
   const walletOk=bound&&t.ds?.state==='ok'&&count(t.ds.cents)!==null;
@@ -642,8 +681,7 @@ function apply(s,t,{strict=false,profile}={}){
   const walletCents=walletOk?t.ds.cents:walletBlocked?0:null;
   const walletVerified=walletOk||walletBlocked;
   if(ready){
-   const models=lr.models?.length?lr.models:[...a.models];
-   grant(a.id,{...R.init().pools.agy,...s.pools[a.id],kind:'subscription',name:a.name,models,enabled:true,left:100,week:100,monthly:false,minutes:300,weekMinutes:10080,used:0,quotaMode:'ledger',walletVerified,walletCents,walletBlocked},a.abilities);
+   grant(a.id,{...R.init().pools.agy,...s.pools[a.id],kind:'subscription',name:a.name,models:models??[],enabled:true,left:100,week:100,monthly:false,minutes:300,weekMinutes:10080,used:0,quotaMode:'ledger',walletVerified,walletCents,walletBlocked},a.abilities);
    const ver=lr.version&&lr.version!=='未知'?' · '+lr.version:'';
    notes[a.id]=walletOk?'本地账本配额 · DeepSeek 钱包余 ¥'+(walletCents/100).toFixed(2)+ver:
     walletBlocked?'本地账本配额 · DeepSeek 钱包已耗尽'+ver:

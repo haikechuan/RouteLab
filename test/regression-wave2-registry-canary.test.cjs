@@ -238,3 +238,103 @@ test('#04 exact echo and 128 tokens persist receipt identity, version and rule',
   assert.equal(v.probeSummary.cliVersion, '1.2.3-test');
   assert.ok(v.probeSummary.verifyRuleVersion);
 });
+
+const R = require('../router.js');
+const missing = () => ({ state: 'missing', windows: [], models: [] });
+const frame = more => ({ at: new Date().toISOString(), codex: missing(), agy: missing(),
+  ds: { state: 'noKey', models: [] }, ...more });
+const strictState = more => T.apply(R.init(), frame(more), { strict: true }).s;
+const mHelp = '--input --output-format --mode --no-ptc --output-schema --model --effort';
+const dHelp = 'headless --json --patch';
+function readPool(id, f, catalog, login = true) {
+  const env = { ROUTELAB_MODEL_REGISTRY: f.registryPath, ['ROUTELAB_' + id.toUpperCase() + '_LOGIN_CONFIRMED']: login ? '1' : '0' };
+  const run = async (_, args) => {
+    if (args[0] === '--version') return { ok: true, out: '2.1.3' };
+    if (args[0] === 'models') return { ok: true, out: JSON.stringify({ models: catalog }) };
+    assert.ok(args.includes('--help'));
+    return { ok: true, out: (id === 'mcode' ? mHelp : dHelp) + (catalog ? '\n  models  List models --json' : '') };
+  };
+  return (id === 'mcode' ? T.readMcode : T.readDsh)('mock-only', run, env);
+}
+
+test('#12 simulated MiniMax-M4.5-Preview is immediately selectable after verification', async t => {
+  const f = registry(t);
+  apply(f);
+  assert.ok(!(await readPool('mcode', f)).models.includes(previewId));
+  assert.equal((await simulatedProbe(f)).verified, true);
+  const mcode = await readPool('mcode', f);
+  assert.ok(mcode.models.includes(previewId));
+  const previous = process.env.ROUTELAB_MODEL_REGISTRY;
+  process.env.ROUTELAB_MODEL_REGISTRY = f.registryPath;
+  t.after(() => {
+    if (previous === undefined) delete process.env.ROUTELAB_MODEL_REGISTRY;
+    else process.env.ROUTELAB_MODEL_REGISTRY = previous;
+  });
+  assert.ok(strictState({ mcode }).pools.mcode.models.includes(previewId));
+  const snapshot = require('../routing-kernel.cjs').dispatchSnapshot({
+    telemetry: { mcode }, enabledPools: new Set(['mcode']), nowMs
+  });
+  const candidates = R.rankCandidatesV2({ role: 'coding', level: 'easy', text: 'small helper' }, snapshot,
+    { constrain: c => c.modelId === previewId ? {} : null });
+  assert.equal(candidates.decision, 'ALLOW');
+  assert.equal(candidates.ranked[0].modelId, previewId);
+  assert.equal(candidates.ranked[0].stage, 'canary');
+});
+
+for (const [id, model] of [['mcode', 'MiniMax-M4'], ['dsh', 'deepseek-flash']]) {
+  test('#12 ' + id + ' advertised catalog is authoritative, including empty list', async t => {
+    const f = registry(t), unknown = model + '-test';
+    const listed = await readPool(id, f, [{ id: model }, { id: unknown }]);
+    assert.deepEqual(listed.models, [model, unknown]);
+    assert.deepEqual((await readPool(id, f, [])).models, []);
+    assert.equal(strictState({ [id]: await readPool(id, f, []) }).verified[id], false);
+  });
+
+  test('#14 ' + id + ' login and receipt contract are independent gates', async t => {
+    const f = registry(t), available = await readPool(id, f);
+    const failed = { ...available, protocolCheck: { ...protocolCheck, officialUsageReceipt: false } };
+    assert.equal(strictState({ [id]: failed }).verified[id], false);
+    assert.equal(strictState({ [id]: await readPool(id, f, undefined, false) }).verified[id], false);
+    const reg = JSON.parse(read(f));
+    for (const fam of Object.values(reg.families)) {
+      if (fam.pool === id) fam.verification.probeSummary = null;
+    }
+    fs.writeFileSync(f.registryPath, JSON.stringify(reg));
+    const noReceipt = await readPool(id, f);
+    assert.equal(noReceipt.protocolCheck.officialUsageReceipt, false);
+    assert.equal(strictState({ [id]: noReceipt }).verified[id], false);
+    assert.equal(MF.buildRoutingSnapshot({ telemetry: { [id]: noReceipt }, registry: reg }).pools[id].enabled, false);
+  });
+}
+
+for (const id of ['qoder', 'opencode']) {
+  test('#14 ' + id + ' is probe_only even with complete help and a version', async () => {
+    const probe = await T.readLedgerCli(A.get(id), 'mock-only', async () => ({ ok: true, out: '9.9.9 run -p --output-format' }));
+    assert.equal(probe.state, 'probe_only');
+    const fake = { ...probe, state: 'ok', models: [id + '-default'], version: '9.9.9', protocolCheck,
+      cliReady: true, loginState: 'operator_confirmed', capabilities: { structured: true } };
+    assert.equal(strictState({ [id]: fake }).verified[id], false);
+    assert.equal(A.validateAdapterContract(id, fake.models[0]).ok, false);
+    assert.equal(A.isEnabled(A.get(id)), false);
+  });
+}
+
+test('#12 dsh merges only matching signed families when the CLI lacks a directory', async t => {
+  const f = registry(t), p = proposal('deepseek-v5-test');
+  p.brand = 'deepseek';
+  p.cli = 'dsh';
+  Object.assign(p.models[0], { vendor: 'deepseek', adapterId: 'dsh', pool: 'dsh', efforts: ['low'] });
+  const plan = OPS.applyFactProposal({ ...f, proposal: p, ackAnomaly: true });
+  assert.equal(plan.ok, true);
+  OPS.applyFactProposal({ ...f, proposal: p, ackAnomaly: true, confirmDiff: plan.diffDigest });
+  const modelId = p.models[0].familyId;
+  assert.ok(!(await readPool('dsh', f)).models.includes(modelId));
+  const result = await OPS.verifyModelLive({ ...f, poolId: 'dsh', modelId, effort: 'low',
+    runner: async () => receipt({ actualModel: modelId }) });
+  assert.equal(result.verified, true);
+  assert.ok((await readPool('dsh', f)).models.includes(modelId));
+  const data = JSON.parse(read(f));
+  data.families[modelId].verification.adapterFingerprint = '0'.repeat(64);
+  fs.writeFileSync(f.registryPath, JSON.stringify(data));
+  assert.ok(!(await readPool('dsh', f)).models.includes(modelId));
+});

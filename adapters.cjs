@@ -147,6 +147,7 @@ function register(spec){
   // also requires explicit isolation of session/config state.
   freshContext:false,isolatedReview:false,models:[],efforts:null,legacy:false,contractSpec:null,
   ...spec,poolId,adapterId,budgetGroupId,paramCapabilities,startupTokens,
+  admissionMode:['qoder','opencode'].includes(poolId)?'probe_only':'standard',
   contractSpec:spec.contractSpec?Object.freeze({...spec.contractSpec,
    ...(Array.isArray(spec.contractSpec.requiredFlags)?{requiredFlags:Object.freeze([...spec.contractSpec.requiredFlags])}:{}),
    ...(Array.isArray(spec.contractSpec.forbiddenDefaultPrefixes)?{forbiddenDefaultPrefixes:Object.freeze([...spec.contractSpec.forbiddenDefaultPrefixes])}:{})
@@ -555,6 +556,7 @@ function validateAdapterContract(poolId,modelId,effort=null){
  const fail=msg=>({ok:false,poolId,adapterId,modelId,qualifiedModel:null,adapterFingerprint:fp,errors:[msg]});
  if(typeof poolId!=='string'||isForbiddenKey(poolId)||!validPoolId(poolId))return fail('无效逻辑池编号');
  const entry=registry.get(poolId);
+ if(entry?.admissionMode==='probe_only')return fail('probe_only');
  if(!entry||!entry.cli||typeof entry.invocation!=='function')return fail('适配器不存在或不支持 CLI 调用');
  adapterId=entry.adapterId||entry.id;
  const base=registry.get(adapterId)||entry;
@@ -589,7 +591,7 @@ function validateAdapterContract(poolId,modelId,effort=null){
  }
  return {ok:errors.length===0,poolId,adapterId,modelId,qualifiedModel,adapterFingerprint:fp,errors};
 }
-const isEnabled=entry=>!entry?.optInEnv||process.env[entry.optInEnv]==='1';
+const isEnabled=entry=>entry?.admissionMode!=='probe_only'&&(!entry?.optInEnv||process.env[entry.optInEnv]==='1');
 module.exports={
  register,all,ids,get,has,cliIds,ledgerIds,liveIds,names,identityOf,collaborationKind,paramCapabilitiesOf,isEnabled,
  computeAdapterFingerprint,allAdapterFingerprints,validateAdapterContract,matchesRegistryIdentity,

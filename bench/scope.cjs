@@ -92,7 +92,7 @@ async function changes(){
  reprice.ledger.submit(k,{id:'dsh'});reprice.ledger.settle(k,'confirmed',21000);
  assert.equal(initial.decision.grant.expectedTokens,15000);
  assert.equal((await reprice.resume()).state,'paused');assert.equal(reprice.calls.length,0);
- const switched=fixture({get:()=>({...frame(),qoder:mock('qoder')}),answer:()=>({error:'provider_limit',usage:ok.usage})});
+ const switched=fixture({get:()=>({...frame(),mcode:{...mock('mcode'),models:['MiniMax-M4']}}),answer:()=>({error:'provider_limit',usage:ok.usage})});
  const before=await switched.start();const after=await switched.resume();
  assert.equal(after.state,'confirmation_required');assert.equal(after.decision.grant.attempt,2);
  assert.notEqual(after.decision.pool,before.decision.pool);assert.equal(switched.calls.length,1);
