@@ -126,6 +126,12 @@ test('#19 writer racing a simulated probe cannot receive a stale signature', asy
 });
 
 test('#20 operation dryRun rejects confirm, rollback and snapshot destination without writes', async t => {
+  const oldHome = process.env.ROUTELAB_HOME;
+  process.env.ROUTELAB_HOME = temp(t);
+  t.after(() => {
+    if (oldHome === undefined) delete process.env.ROUTELAB_HOME;
+    else process.env.ROUTELAB_HOME = oldHome;
+  });
   const f = registry(t), opts = { registryPath: f.registryPath, proposal: proposal(), dryRun: true };
   const plan = OPS.applyFactProposal(opts);
   assert.equal(plan.applied, false);
@@ -691,4 +697,38 @@ test('quota ledger refuses a contaminated flag and duplicate sample even with is
   assert.equal(ledger.recordQuotaSample(sample).recorded, true);
   assert.equal(reopen().recordQuotaSample(sample).recorded, false);
   assert.equal(ledger.view().revision, 4);
+});
+
+// Present 39,999 deterministic earlier events in memory. The real append,
+// validation, chain replay and high-water witness still use openLedger.
+test('#23 warn only on the successful 40000th append, never on read or 40001', t => {
+  const { ledger, dir } = journal(t);
+  fs.mkdirSync(dir);
+  const files = Array.from({ length: 39999 }, (_, i) => String(i + 1).padStart(9, '0') + '.json');
+  const { readdirSync, lstatSync, readFileSync } = fs;
+  const synthetic = file => typeof file === 'string' && path.dirname(file) === dir &&
+    /^\d{9}\.json$/.test(path.basename(file)) && parseInt(path.basename(file), 10) < 40000;
+  const warning = t.mock.method(console, 'warn', () => {});
+  let prev;
+  try {
+    fs.readdirSync = (p, ...rest) => p === dir ? [...files, ...readdirSync(p, ...rest)] : readdirSync(p, ...rest);
+    fs.lstatSync = (p, ...rest) => synthetic(p) ? { isFile: () => true, size: 500 } : lstatSync(p, ...rest);
+    fs.readFileSync = (p, ...rest) => {
+      if (!synthetic(p)) return readFileSync(p, ...rest);
+      const seq = parseInt(path.basename(p), 10);
+      const event = { seq, prev: seq === 1 ? 'start' : prev, at: 1, type: 'quality_feedback',
+        id: '00000000-0000-4000-8000-' + String(seq).padStart(12, '0') + ':1:1',
+        data: { familyId: 'fixture', roleGroup: 'coding_exec', passed: true, priorPassProb: 0.8, signalSource: 'explicit_quality' } };
+      prev = require('node:crypto').createHash('sha256').update(JSON.stringify(event)).digest('hex');
+      return JSON.stringify({ event, digest: prev });
+    };
+    ledger.recordQualityFeedback(feedback(callId()));
+    assert.equal(warning.mock.callCount(), 1);
+    assert.match(String(warning.mock.calls[0].arguments[0]), /40,?000/);
+    assert.equal(ledger.view().revision, 40000);
+    ledger.recordQualityFeedback(feedback(callId()));
+    assert.equal(warning.mock.callCount(), 1);
+  } finally {
+    Object.assign(fs, { readdirSync, lstatSync, readFileSync });
+  }
 });

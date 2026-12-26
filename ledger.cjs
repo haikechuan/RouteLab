@@ -823,6 +823,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
     if(process.platform!=='win32'){
      const d=fs.openSync(root,'r');try{fs.fsyncSync(d)}finally{fs.closeSync(d)}
     }
+    if(event.seq===40000)console.warn('[RouteLab] 账本已写入 40,000 条事件，请检查账本容量。');
     return op.result;
    }finally{fs.unlinkSync(tmp)}
   }
