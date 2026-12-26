@@ -180,15 +180,30 @@ function inputs(s,store,request,format){
  const level=s.level||'normal';
  const review=design||phase==='acceptance';
  const materials=[];
+ let incrementalContext=null;
  if(phase!=='proposals'){
   const packet=JSON.parse(store.byHash(s.draftHash));
   materials.push({file:'plan.md',content:packet.plan},{file:'repository.txt',content:packet.repository});
   if(design)materials.push({file:'candidates.json',content:JSON.stringify(packet.packages.map(x=>x.id))});
   if(code&&s.executionRound>1){
+   const K=require('./routing-kernel.cjs');
    const prior=s.artifacts.find(x=>x.phase==='implementation'&&x.round===s.executionRound-1);
    const feedback=JSON.parse(store.byHash(s.reviews.at(-1).reportHash));
-   materials.push({file:'previous.txt',content:store.content(prior)},
-    {file:'corrections.json',content:JSON.stringify(feedback.findings)});
+   const priorEvidence=s.evidenceHash?JSON.parse(store.byHash(s.evidenceHash)):null;
+   const previousFullHistory=prior?store.content(prior):'';
+   const openDefects=(feedback.findings||[]).map(f=>({
+    ...(f.rule!==undefined?{rule:f.rule}:{}),
+    severity:f.outOfPhase?'suggestion':(f.severity??(f.color==='red'?'blocker':f.color==='yellow_open'?'required':'suggestion')),
+    status:'open',
+    location:f.location??'',
+    summary:[f.candidate,f.covers].filter(Boolean).join(' / ')
+   }));
+   const anchors=[...new Set((feedback.findings||[]).filter(f=>!f.outOfPhase).map(f=>f.location).filter(Boolean))];
+   const inc=K.assembleIncrementalContext({
+    baseRequest:request,openDefects,keyDiff:priorEvidence?.diff??'',anchors,previousFullHistory
+   });
+   materials.push({file:'corrections.json',content:inc.text});
+   incrementalContext=inc.stats;
   }
  }
  if(phase==='acceptance'){
@@ -211,7 +226,7 @@ function inputs(s,store,request,format){
   level:review&&minimum===90?'hard':level,format:code?format:'md',materials,
   highRisk:Boolean(s.highRisk),blocking:(phase==='acceptance'||phase==='implementation')&&(Boolean(s.highRisk)||level==='hard'||(review&&minimum===90))
  }));
- return {branches,review,minimum};
+ return {branches,review,minimum,...(incrementalContext?{incrementalContext}:{})};
 }
 function measureQuota(ledger,receipt,before,after,sinceRevision,parallel){
  const {pool,callId:id,familyId,model,usage}=receipt;
@@ -241,7 +256,7 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
   const s=store.snapshot();
   requireState(s?.state==='ready'&&['md','txt','js','json','html','css','py'].includes(format));
   if(s.privacy==='local_only')return {state:'privacy_stop'};
-  const {branches,review,minimum}=inputs(s,store,request,format);
+  const {branches,review,minimum,incrementalContext}=inputs(s,store,request,format);
   const telemetry=await scan(signal);
   signal.throwIfAborted();
   const scope={workflowId:s.workflowId,workflowLimits:s.workflowLimits};
@@ -256,12 +271,18 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
   const calls=Math.min(policy.maxCalls,left.calls,shared.global.remaining.calls??Infinity);
   const tokens=Math.min(policy.stopAfterTokens,left.tokens,shared.global.remaining.tokens??Infinity);
   if(calls<branches.length||!tokens){
+   const schedulingRationale={rejectedCandidates:[],rerouteReasons:[],budgetBottleneck:lookahead.bottleneck??'calls',lookahead};
    return {state:'budget_stop',decision:'HOLD_AND_ESCALATE',reason:'insufficient_workflow_budget',
+    routingReason:'insufficient_workflow_budget',schedulingRationale,
+    ...(incrementalContext?{incrementalContext}:{}),
     lookahead,shortfall:lookahead.shortfall,options:lookahead.options};
   }
   if(!lookahead.feasible){
    const blockedState=lookahead.bottleneck==='tokens'?'paused':'budget_stop';
+   const schedulingRationale={rejectedCandidates:[],rerouteReasons:[],budgetBottleneck:lookahead.bottleneck,lookahead};
    return {state:blockedState,decision:'HOLD_AND_ESCALATE',reason:'insufficient_workflow_budget',
+    routingReason:'insufficient_workflow_budget',schedulingRationale,
+    ...(incrementalContext?{incrementalContext}:{}),
     lookahead,shortfall:lookahead.shortfall,options:lookahead.options};
   }
   for(const b of branches){
@@ -269,23 +290,33 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
     if(mat.file.startsWith('candidate-')||mat.file==='previous.txt'){
      const check=W.checkCandidateBudget(mat.content);
      if(!check.ok){
+      const schedulingRationale={rejectedCandidates:[{file:mat.file,reason:W.PAYLOAD_BUDGET_EXCEEDED}],rerouteReasons:[],budgetBottleneck:'tokens',lookahead};
       return {state:'paused',decision:'HOLD_AND_ESCALATE',reason:W.PAYLOAD_BUDGET_EXCEEDED,
+       routingReason:W.PAYLOAD_BUDGET_EXCEEDED,schedulingRationale,
+       ...(incrementalContext?{incrementalContext}:{}),
        errorCode:W.PAYLOAD_BUDGET_EXCEEDED,payloadBudget:{...check,file:mat.file},lookahead};
      }
     }
    }
    const promptCheck=W.measurePromptBudget({target:'branch.'+b.format,request:b.text,role:b.role,dependencies:b.materials});
    if(!promptCheck.ok){
+    const schedulingRationale={rejectedCandidates:[{file:'prompt',reason:W.PAYLOAD_BUDGET_EXCEEDED}],rerouteReasons:[],budgetBottleneck:'tokens',lookahead};
     return {state:'paused',decision:'HOLD_AND_ESCALATE',reason:W.PAYLOAD_BUDGET_EXCEEDED,
+     routingReason:W.PAYLOAD_BUDGET_EXCEEDED,schedulingRationale,
+     ...(incrementalContext?{incrementalContext}:{}),
      errorCode:W.PAYLOAD_BUDGET_EXCEEDED,
      payloadBudget:{...promptCheck,file:'prompt',maxCandidateBytes:W.MAX_CANDIDATE_FILE_BYTES,
       reservedOverheadBytes:W.REVIEW_OVERHEAD_RESERVE_BYTES},lookahead};
    }
   }
   const acceptance=s.phase==='acceptance';
-  const selected=E.solveWorkflowWave({profile,ledger,limits:policy,telemetry,branches,shared},
+  const solved=E.solveWorkflowWaveDetailed({profile,ledger,limits:policy,telemetry,branches,shared},
    {calls,tokens,authors:s.authors,review,acceptance,minimum});
-  if(!selected)return {state:'paused',decision:'HOLD_AND_ESCALATE',reason:'no_eligible_combination',lookahead};
+  const selected=solved.selected;
+  const schedulingRationale={...solved.rationale,lookahead};
+  if(!selected)return {state:'paused',decision:'HOLD_AND_ESCALATE',reason:'no_eligible_combination',
+   routingReason:solved.rationale.routingReason,schedulingRationale,
+   ...(incrementalContext?{incrementalContext}:{}),lookahead};
   const assignments=selected.map((x,i)=>{
    const ident=A.identityOf(x.pool,shared.poolGroups);
    return {
@@ -302,7 +333,9 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
   const collaborationType=A.collaborationKind(collabPools,shared.poolGroups);
   const round=roundOf(s);
   const intent={workflowId:s.workflowId,revision:s.revision,phase:s.phase,version:s.version,round,
-   planHash:s.planHash,collaborationType,assignments,limits:shared.workflow.limits,timeoutSeconds:policy.timeoutSeconds,lookahead};
+   planHash:s.planHash,collaborationType,routingReason:solved.rationale.routingReason,schedulingRationale,
+   ...(incrementalContext?{incrementalContext}:{}),
+   assignments,limits:shared.workflow.limits,timeoutSeconds:policy.timeoutSeconds,lookahead};
   return {intent,selected,inputHash:sha(JSON.stringify(intent)),scope,resets,revision:shared.revision,before:E.readings(telemetry)};
  }
  async function preview(request,{format='js',signal=new AbortController().signal,partialPhaseOnly=false}={}){
@@ -416,7 +449,14 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
    const reason=unaccountedCalls?'reconciliation_required':signal.aborted?'cancelled':interrupted?'interrupted':
     artifacts.length!==holds.length?'paused':null;
    let next=store.append(running.revision,reason?{type:'stop',planId,artifacts,reason}:{type:'finish',planId,artifacts});
-   if(next.state==='awaiting_verdict')next=store.grade(next.revision);
+   let roundClosure=null;
+   if(next.state==='awaiting_verdict'){
+    next=store.grade(next.revision);
+    const lastRev=next.reviews.at(-1);
+    if(lastRev){
+     try{roundClosure=JSON.parse(store.byHash(lastRev.reportHash)).roundClosure??null}catch{}
+    }
+   }
    if(!reason&&phase==='implementation'&&q.selected.length===1&&holds.length===1){
     const sel=q.selected[0];
     lastImplRoute={
@@ -432,6 +472,7 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
    }else if(!reason&&phase==='acceptance')recordAcceptance();
    const payloadFail=receipts.find(r=>r.errorCode===W.PAYLOAD_BUDGET_EXCEEDED);
    return {state:next.state,phase:next.phase,planId,receipts,artifacts,
+    ...(roundClosure?{roundClosure}:{}),
     ...(isolatedCandidates.length?{isolatedCandidates}:{}),
     ...(payloadFail?{errorCode:W.PAYLOAD_BUDGET_EXCEEDED,reason:W.PAYLOAD_BUDGET_EXCEEDED,payloadBudget:payloadFail.payloadBudget}:{}),
     unaccountedCalls,confirmedTokens,

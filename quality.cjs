@@ -217,7 +217,19 @@ function evaluate(s,content){
   severityCounts[sev]=(severityCounts[sev]||0)+1;
   if(x.outOfPhase)outOfPhaseFiltered++;
  }
- const rejected=blockingFindings.length>0;
+ let roundClosure=null;
+ const curRound=design?s.reviewRound:s.executionRound;
+ if(curRound>1){
+  const prevEntry=[...(s.reviews||[])].reverse().find(r=>r.phase===s.phase&&r.round===curRound-1);
+  if(prevEntry){
+   try{
+    const prevReport=JSON.parse(content(prevEntry.reportHash));
+    const closure=summarizeRoundClosure(prevReport,{findings});
+    roundClosure={...closure,counts:{closed:closure.closed.length,remaining:closure.remaining.length,introduced:closure.introduced.length}};
+   }catch{}
+  }
+ }
+ const rejected=blockingFindings.length>0||(roundClosure?!roundClosure.allClosed:false);
  const missing=packages.some(x=>x.status==='pending');
  const verdict=rejected?'reject':missing?'pending':packages.length||!design?'verify':'pass';
  // Keep the five checks in the package table once. Cards reference its
@@ -227,7 +239,7 @@ function evaluate(s,content){
   inspection:packages.length?packages.map(p=>p.id):['repository','standard_library'],
   covers:x.covers,verification:'failed'
  }));
- return {subject:subject(s),planId:current,verdict,reviews,packages,findings,cards,severityCounts,outOfPhaseFiltered};
+ return {subject:subject(s),planId:current,verdict,reviews,packages,findings,cards,severityCounts,outOfPhaseFiltered,...(roundClosure?{roundClosure}:{})};
 }
 function summarizeRoundClosure(round1Report,round2Report){
  const keyOf=f=>`${f.rule}|${f.location}|${f.covers}`;

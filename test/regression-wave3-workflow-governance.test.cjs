@@ -520,3 +520,141 @@ test('3.4 applyOutputGovernance is wired into work() and 4-way error classes div
     assert.equal(job.receipts[1].v2.passProbJump, undefined);
   }
 });
+
+test('3.5 incremental rework context, round closure enforcement and scheduling rationale', async t => {
+  const Q = require('../quality.cjs');
+
+  // 1. Round-2 implementation rework omits previous.txt and shrinks prompt via assembleIncrementalContext.
+  const rig = createWorkflowRig(t, {
+    calls: 12, tokens: 300000,
+    worker: args => ({ content: args.task.target.endsWith('.js') ? 'const fixed = 1;' : 'proposal', usage: { input: 200, output: 100, total: 300 } })
+  });
+  const largeCand = '//' + 'a'.repeat(15000);
+  const propSaved = rig.store.save('proposal');
+  const draftObj = { plan: 'Implement feature X', repository: 'Existing helpers', packages: [] };
+  const draftSaved = rig.store.save(JSON.stringify(draftObj));
+  const cand1Saved = rig.store.save(largeCand);
+  const p1 = randomUUID();
+  rig.store.append(rig.store.snapshot().revision, { type: 'begin', planId: p1, phase: 'proposals', inputHash: hash('p1') });
+  rig.store.append(rig.store.snapshot().revision, {
+    type: 'finish', planId: p1,
+    artifacts: [
+      { slot: 1, pool: 'codex', sha256: propSaved.sha256, file: propSaved.file },
+      { slot: 2, pool: 'agy', sha256: propSaved.sha256, file: propSaved.file }
+    ]
+  });
+  rig.store.append(rig.store.snapshot().revision, { type: 'draft', sha256: draftSaved.sha256, planHash: hash(draftObj.plan) });
+  const p2 = randomUUID();
+  rig.store.append(rig.store.snapshot().revision, { type: 'begin', planId: p2, phase: 'plan_review', inputHash: hash('p2') });
+  const sRev = rig.store.snapshot();
+  const makeReview = (slot, findings = []) => {
+    const spec = Q.reviewSpec(sRev, slot);
+    for (const k of Object.keys(spec.checks)) spec.checks[k] = 'verified fixture for ' + k;
+    spec.findings = findings;
+    return rig.store.save(JSON.stringify(spec));
+  };
+  const r1a = makeReview(1), r1b = makeReview(2);
+  rig.store.append(rig.store.snapshot().revision, {
+    type: 'finish', planId: p2,
+    artifacts: [
+      { slot: 1, pool: 'codex', sha256: r1a.sha256, file: r1a.file },
+      { slot: 2, pool: 'agy', sha256: r1b.sha256, file: r1b.file }
+    ]
+  });
+  const approved = rig.store.grade(rig.store.snapshot().revision);
+  rig.store.append(approved.revision, { type: 'approve', version: approved.version, planHash: approved.planHash });
+  const p3 = randomUUID();
+  rig.store.append(rig.store.snapshot().revision, { type: 'begin', planId: p3, phase: 'implementation', inputHash: hash('p3') });
+  rig.store.append(rig.store.snapshot().revision, {
+    type: 'finish', planId: p3,
+    artifacts: [{ slot: 1, pool: 'codex', sha256: cand1Saved.sha256, file: cand1Saved.file }]
+  });
+  const ev1 = rig.store.save(JSON.stringify({
+    candidateHash: cand1Saved.sha256, diff: '+const x = 1;', dependencies: 'none',
+    tests: { status: 'passed', summary: 'ok' }, packages: []
+  }));
+  rig.store.append(rig.store.snapshot().revision, { type: 'evidence', sha256: ev1.sha256, candidateHash: cand1Saved.sha256 });
+  const p4 = randomUUID();
+  rig.store.append(rig.store.snapshot().revision, { type: 'begin', planId: p4, phase: 'acceptance', inputHash: hash('p4') });
+  const sAcc1 = rig.store.snapshot();
+  const blocker1 = { rule: 'unsafe_write', location: 'file.js:12', candidate: 'use temp rename', covers: 'atomic write', severity: 'blocker' };
+  const suggestion1 = { rule: 'pure', lines: 10, location: 'file.js:3', candidate: 'polish comment', covers: 'readability', severity: 'suggestion' };
+  const accSpec1 = Q.reviewSpec(sAcc1, 1);
+  for (const k of Object.keys(accSpec1.checks)) accSpec1.checks[k] = 'checked ' + k;
+  accSpec1.findings = [blocker1, suggestion1];
+  const acc1Saved = rig.store.save(JSON.stringify(accSpec1));
+  rig.store.append(rig.store.snapshot().revision, {
+    type: 'finish', planId: p4,
+    artifacts: [{ slot: 1, pool: 'agy', sha256: acc1Saved.sha256, file: acc1Saved.file }]
+  });
+  const acc1Graded = rig.store.grade(rig.store.snapshot().revision);
+  assert.equal(acc1Graded.phase, 'implementation');
+  assert.equal(acc1Graded.executionRound, 2);
+
+  // Preview round 2 implementation -> must expose incrementalContext (>50% reduction) and omit previous.txt.
+  const r2Preview = await rig.runner.preview(rig.request);
+  assert.equal(r2Preview.state, 'awaiting_confirmation');
+  assert.ok(r2Preview.incrementalContext.reductionRatio > 0.5,
+    `Expected >50% incremental reduction, got ${r2Preview.incrementalContext.reductionRatio}`);
+  assert.ok(r2Preview.incrementalContext.incrementalBytes < r2Preview.incrementalContext.baselineBytes);
+  assert.ok(r2Preview.routingReason);
+  assert.ok(Array.isArray(r2Preview.schedulingRationale.rejectedCandidates));
+  assert.ok(Array.isArray(r2Preview.schedulingRationale.rerouteReasons));
+
+  // Execute round 2 implementation and verify task.dependencies omits previous.txt and filters suggestions.
+  await rig.runner.run(r2Preview.batchId);
+  const deps = rig.seen[0].task.dependencies;
+  assert.equal(deps.some(d => d.file === 'previous.txt'), false, 'previous.txt must not be resent');
+  const corr = JSON.parse(deps.find(d => d.file === 'corrections.json').content);
+  assert.equal(corr.openDefects.length, 1);
+  assert.equal(corr.openDefects[0].rule, 'unsafe_write');
+  assert.equal(corr.keyDiff, '+const x = 1;');
+
+  // Verify workflowView exposes routingReason, schedulingRationale, incrementalContext without leaking secrets.
+  const wv = B.workflowView(rig.store.snapshot(), rig.ledger.view(rig.scope).workflow, {
+    busy: false, stopping: false, preview: r2Preview
+  });
+  assert.equal(wv.preview.routingReason, r2Preview.routingReason);
+  assert.deepEqual(wv.preview.incrementalContext, r2Preview.incrementalContext);
+  assert.ok(wv.preview.schedulingRationale);
+  assert(!/\"(?:nonce|ticket|consents|grant|batchId|operatorUrl|decisionId)\":/.test(JSON.stringify(wv)));
+
+  // 2. summarizeRoundClosure enforced in round-2 acceptance grading.
+  const cand2Saved = rig.store.snapshot().artifacts.at(-1);
+  const ev2 = rig.store.save(JSON.stringify({
+    candidateHash: cand2Saved.sha256, diff: '+atomic rename', dependencies: 'none',
+    tests: { status: 'passed', summary: 'ok' }, packages: []
+  }));
+  rig.store.append(rig.store.snapshot().revision, { type: 'evidence', sha256: ev2.sha256, candidateHash: cand2Saved.sha256 });
+  const p6 = randomUUID();
+  rig.store.append(rig.store.snapshot().revision, { type: 'begin', planId: p6, phase: 'acceptance', inputHash: hash('p6') });
+  const sAcc2 = rig.store.snapshot();
+  // Case A: blocker1 closed, but new blocker2 introduced -> allClosed=false, reject.
+  const accSpec2Bad = Q.reviewSpec(sAcc2, 1);
+  for (const k of Object.keys(accSpec2Bad.checks)) accSpec2Bad.checks[k] = 'checked ' + k;
+  accSpec2Bad.findings = [{ rule: 'security', location: 'file.js:40', candidate: 'escape html', covers: 'xss guard', severity: 'blocker' }];
+  const acc2BadSaved = rig.store.save(JSON.stringify(accSpec2Bad));
+  const reportBad = Q.evaluate(
+    { ...sAcc2, state: 'awaiting_verdict', plans: [...sAcc2.plans], artifacts: [...sAcc2.artifacts, { slot: 1, pool: 'agy', sha256: acc2BadSaved.sha256, file: acc2BadSaved.file, planId: p6, phase: 'acceptance', round: 2 }] },
+    h => h === acc2BadSaved.sha256 ? JSON.stringify(accSpec2Bad) : rig.store.byHash(h)
+  );
+  assert.equal(reportBad.verdict, 'reject');
+  assert.equal(reportBad.roundClosure.counts.closed, 1);
+  assert.equal(reportBad.roundClosure.counts.introduced, 1);
+  assert.equal(reportBad.roundClosure.allClosed, false);
+
+  // Case B: blocker1 closed, 0 remaining, 0 introduced -> allClosed=true, verify.
+  const accSpec2Good = Q.reviewSpec(sAcc2, 1);
+  for (const k of Object.keys(accSpec2Good.checks)) accSpec2Good.checks[k] = 'checked ' + k;
+  accSpec2Good.findings = [];
+  const acc2GoodSaved = rig.store.save(JSON.stringify(accSpec2Good));
+  const reportGood = Q.evaluate(
+    { ...sAcc2, state: 'awaiting_verdict', plans: [...sAcc2.plans], artifacts: [...sAcc2.artifacts, { slot: 1, pool: 'agy', sha256: acc2GoodSaved.sha256, file: acc2GoodSaved.file, planId: p6, phase: 'acceptance', round: 2 }] },
+    h => h === acc2GoodSaved.sha256 ? JSON.stringify(accSpec2Good) : rig.store.byHash(h)
+  );
+  assert.equal(reportGood.verdict, 'verify');
+  assert.equal(reportGood.roundClosure.counts.closed, 1);
+  assert.equal(reportGood.roundClosure.counts.remaining, 0);
+  assert.equal(reportGood.roundClosure.counts.introduced, 0);
+  assert.equal(reportGood.roundClosure.allClosed, true);
+});

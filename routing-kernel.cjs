@@ -52,6 +52,7 @@ function assembleIncrementalContext({baseRequest='',openDefects=[],keyDiff='',an
   return status!=='closed'&&(sev==='blocker'||sev==='required');
  }).map(d=>({
   ...(d.id!==undefined?{id:d.id}:{}),
+  ...(d.rule!==undefined?{rule:d.rule}:{}),
   severity:d.severity??d.level??'blocker',
   location:d.location??'',
   summary:d.summary??d.candidate??d.message??''

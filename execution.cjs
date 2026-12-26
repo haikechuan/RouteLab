@@ -222,8 +222,8 @@ function resolveRoutes(s,row,telemetry,snapshot,{previousRoute,escalate=0,taskMe
     ...(compactFailure?{compactError:compactFailure}:{}),
     ...(upgrade&&result.cascadeStep?{cascadeStep:result.cascadeStep,passProbJump:Math.round((pick.passProb-previous.v2.passProb)*10000)/10000}:{})}};
  }
- if(Object.keys(routes).length)return {decision:'ALLOW',routes};
- return hold(result.rejections?.length?result.reason:snapshot.reason??'no_eligible_v2_candidate');
+ if(Object.keys(routes).length)return {decision:'ALLOW',routes,rejections:result.rejections??[]};
+ return {...hold(result.rejections?.length?result.reason:snapshot.reason??'no_eligible_v2_candidate'),rejections:result.rejections??[]};
 }
 function recommendRouteV2(s,pool,row,telemetry,options={}){
  if(!s?.pools?.[pool]||!telemetry)return hold('missing_pool_or_telemetry');
@@ -581,7 +581,7 @@ function makePreparer(ledger,p,profile){
    const part=s.parts[k],previousRoute=attempts[original[k]];
    const options={previousRoute,escalate:previousRoute?.attempt??0,taskMeta:taskMetaOf(part)};
    const result=resolveRoutes(s,row,t,snap,options);
-   part.dispatch={routes:result.routes??{},reason:result.reason};
+   part.dispatch={routes:result.routes??{},reason:result.reason,rejections:result.rejections??[]};
    const role5d=toRole5D(roleIds[row.role]),diff5d=toDifficulty5D(row.level);
    for(const [pool,route] of Object.entries(part.dispatch.routes)){
     if(!route?.assignment)continue;
@@ -598,18 +598,24 @@ function makePreparer(ledger,p,profile){
 
 // Each branch sees the same complete model inventory. Only after admission
 // do we price the scoped resource holds and outstanding operator approvals.
-function waveOptions({profile,ledger,limits,telemetry,branches,shared,minimum=0}){
+function waveOptions({profile,ledger,limits,telemetry,branches,shared,minimum=0},diagnostics=null){
  const prepare=makePreparer(ledger,limits,profile);
  const base=B.resources({profile,telemetry,strict:true}).s;
  const snapshot=snapshotFor(base,telemetry,shared);
  return branches.map((branch,index)=>{
   const s=R.copy(base),role=(s.roleIds||R.defaultRoles).indexOf(branch.role);
-  if(role<0)return [];
+  if(role<0){diagnostics?.rejectedCandidates.push({branch:index+1,reason:'unknown_role'});return [];}
   s.telemetry=telemetry;
   s.parts=[{...branch,role,after:[],minAbility:Math.max(minimum,branch.minAbility??0)}];
   const prep=prepare(s,{materials:branch.materials,snapshot});
+  for(const rej of s.parts[0].dispatch.rejections||[]){
+   diagnostics?.rejectedCandidates.push({branch:index+1,...rej});
+  }
   const task=prep.requests[0];
-  if(prep.shared.revision!==shared.revision||!W.fitsPrompt(task))return [];
+  if(prep.shared.revision!==shared.revision||!W.fitsPrompt(task)){
+   diagnostics?.rejectedCandidates.push({branch:index+1,reason:prep.shared.revision!==shared.revision?'revision_changed':W.PAYLOAD_BUDGET_EXCEEDED});
+   return [];
+  }
   const list=[];
   for(const [pool,route] of Object.entries(s.parts[0].dispatch.routes)){
    const a=A.get(pool);
@@ -645,10 +651,32 @@ function waveOptions({profile,ledger,limits,telemetry,branches,shared,minimum=0}
  });
 }
 const branchChecks=new WeakMap();
-function solveWorkflowWave(input,constraints){
- const options=waveOptions({...input,minimum:constraints.review?constraints.minimum:0});
+function solveWorkflowWaveDetailed(input,constraints){
+ const diagnostics={rejectedCandidates:[],rerouteReasons:[],budgetBottleneck:null};
+ const options=waveOptions({...input,minimum:constraints.review?constraints.minimum:0},diagnostics);
  const {budgetGroups,poolGroups}=input.shared;
- return R.selectWave(options,{...constraints,budgetGroups,poolGroups});
+ const selected=R.selectWave(options,{...constraints,budgetGroups,poolGroups});
+ if(constraints.acceptance&&constraints.authors?.length){
+  if(selected?.some(x=>!constraints.authors.includes(x.pool)))diagnostics.rerouteReasons.push('same_author_isolation');
+  else if(selected?.length)diagnostics.rerouteReasons.push('same_pool_fresh_context');
+ }
+ if(selected?.some(x=>x.risks?.some(r=>r.kind==='near_redline')))diagnostics.rerouteReasons.push('near_redline_guard');
+ if(selected&&options.some(list=>list.some(c=>selected.every(s=>s.pool!==c.pool)&&c.budgetGroupId!==selected[0].budgetGroupId))){
+  if(diagnostics.rejectedCandidates.length)diagnostics.rerouteReasons.push('rejected_candidate_avoided');
+ }
+ if(!selected){
+  const hasCallsGap=constraints.calls<input.branches.length;
+  const hasTokensGap=constraints.tokens<=0||options.every(list=>list.some(c=>c.expectedTokens>constraints.tokens));
+  diagnostics.budgetBottleneck=hasCallsGap&&hasTokensGap?'both':hasCallsGap?'calls':hasTokensGap?'tokens':null;
+ }
+ const routingReason=!selected?'no_eligible_combination':
+  diagnostics.rerouteReasons.includes('same_author_isolation')?'rerouted_for_author_isolation':
+  diagnostics.rerouteReasons.includes('near_redline_guard')?'selected_with_redline_guard':
+  'selected_lowest_ecp_within_budget';
+ return {selected,rationale:{...diagnostics,routingReason}};
+}
+function solveWorkflowWave(input,constraints){
+ return solveWorkflowWaveDetailed(input,constraints).selected;
 }
 
 function settleOptsFor(rec){
@@ -1059,4 +1087,4 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
  return {begin,status,cancel,prepare,evaluate,
   budget:t=>budgetOf(t,ledger),limits:{...p},wait:()=>completion,close:()=>{if(current)cancel(current.planId)}};
 }
-module.exports={executor,waveOptions,solveWorkflowWave,executeBranch,recommendRouteV2,readings,formats,files,manifest,policy,environment,boundaries,evaluateDecision,resetsOf,budgetOf,toRole5D,toDifficulty5D,toEffort5D};
+module.exports={executor,waveOptions,solveWorkflowWave,solveWorkflowWaveDetailed,executeBranch,recommendRouteV2,readings,formats,files,manifest,policy,environment,boundaries,evaluateDecision,resetsOf,budgetOf,toRole5D,toDifficulty5D,toEffort5D};

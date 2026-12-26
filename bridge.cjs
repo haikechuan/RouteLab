@@ -119,6 +119,8 @@ function workflowView(s,workflow,{busy,stopping,preview,result}){
    ...(preview.options?.length?{options:preview.options}:{}),
    ...(preview.collaborationType?{collaborationType:preview.collaborationType}:{}),
    ...(preview.routingReason?{routingReason:preview.routingReason}:{}),
+   ...(preview.schedulingRationale?{schedulingRationale:preview.schedulingRationale}:{}),
+   ...(preview.incrementalContext?{incrementalContext:preview.incrementalContext}:{}),
    ...(preview.timeoutSeconds&&preview.timeoutSeconds<180?{timeoutHint:'长任务建议超时 ≥ 300 秒'}:{}),
    assignments:preview.assignments,prompts:preview.decisions?.map(d=>d.prompt),timeoutSeconds:preview.timeoutSeconds}}:{}),
   ...(result?{last:{state:result.state,planId:result.planId,receipts:result.receipts,tokens:result.tokens,
