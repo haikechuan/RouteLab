@@ -361,7 +361,17 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
    throw codedError('无效预算上下文','INVALID_BUDGET_CONTEXT');
   assertNoForbiddenKeys(budgetContext,adapters);
   const task=validateTaskProfile(taskProfile,adapters);
+  if(taskProfile.runId===undefined&&budgetContext.runId!==undefined)
+   task.runId=validateTaskProfile({...taskProfile,runId:budgetContext.runId},adapters).runId;
   const shared=resolveShared(budgetContext);
+  const context={
+   workflowId:budgetContext.workflowId??null,
+   workflowLimits:structuredClone(shared?.workflow?.limits??budgetContext.workflowLimits??null),
+   runId:task.runId,role:task.role,difficulty:task.difficulty,
+   budgetVersion:budgetContext.budgetVersion??shared?.revision??null,
+   revision:shared?.revision??budgetContext.revision,
+   ...(budgetContext.resets?{resets:structuredClone(budgetContext.resets)}:{})
+  };
   const allCandidates=buildCandidates(budgetContext,shared,task);
   const reserve=computeReserve(budgetContext);
   let v2Pick=null;
@@ -400,7 +410,7 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
   if(!eligible.length){
    const anyFrozen=allCandidates.some(c=>c.frozen);
    const record={
-    decision:'HOLD_AND_ESCALATE',
+    ...context,model:null,decision:'HOLD_AND_ESCALATE',
     reason:anyFrozen?'all_candidate_groups_frozen':'no_eligible_candidate',
     selection:null,
     budgetBreakdown:{
@@ -548,9 +558,10 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
    bottleneck
   };
   const record={
+   ...context,model:completionFeasible?cand.model:null,
    decision,
    reason,
-   selection:{
+   selection:!completionFeasible?null:{
     adapterId:cand.adapterId,
     poolId:cand.poolId,
     budgetGroupId:cand.budgetGroupId,
@@ -581,6 +592,8 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
  }
 
  function reserve(callId,plan={}){
+  if(plan.decision==='HOLD_AND_ESCALATE'||plan.budgetBreakdown?.completionFeasible===false)
+   throw codedError('暂停计划不可预留','HOLD_AND_ESCALATE');
   if(!ledger)throw codedError('内核未绑定账本','NO_LEDGER');
   if(typeof callId!=='string'||adapters.isForbiddenKey(callId))
    return {ok:false,status:'denied',code:adapters.isForbiddenKey(callId)?'FORBIDDEN_KEY':'INVALID_CALL_ID',callId};
@@ -599,8 +612,8 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
    apiCents:plan.apiCents??0,
    ...(plan.revision!==undefined?{revision:plan.revision}:{}),
    ...(plan.level!==undefined?{level:plan.level}:{}),
-   ...(plan.workflowId!==undefined?{workflowId:plan.workflowId}:{}),
-   ...(plan.workflowLimits!==undefined?{workflowLimits:plan.workflowLimits}:{}),
+   ...(plan.workflowId!=null?{workflowId:plan.workflowId}:{}),
+   ...(plan.workflowLimits!=null?{workflowLimits:plan.workflowLimits}:{}),
    ...(plan.resets!==undefined?{resets:plan.resets}:{}),
    ...(sel.model?{model:sel.model}:{}),
    ...(plan.role?{role:plan.role}:{}),
@@ -628,8 +641,10 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
  function submit(callId,args={}){
   if(!ledger)throw codedError('内核未绑定账本','NO_LEDGER');
   const reg=callRegistry.get(callId);
-  const id=args.id??reg?.poolId;
-  return ledger.submit(callId,{id,model:args.model??reg?.model,effort:args.effort??reg?.reasoningEffort,task:args.task});
+  if(!reg||[['id',reg.poolId],['model',reg.model],['effort',reg.reasoningEffort]].some(
+   ([key,value])=>args[key]!==undefined&&args[key]!==value))
+   throw codedError('提交与预留路由不符','ROUTE_MISMATCH');
+  return ledger.submit(callId,{id:reg.poolId,model:reg.model,effort:reg.reasoningEffort,task:args.task});
  }
 
  function settle(callId,receipt={}){
@@ -703,8 +718,8 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
   if(!isSafeNonNegInt(blockerCount))throw codedError('blockerCount 必须为安全非负整数','INVALID_SAFE_INTEGER');
 
   const reg=callRegistry.get(callId)??{};
-  const runId=outcome.runId??reg.runId??'default';
-  const role=outcome.role??reg.role??'general';
+  const runId=reg.runId??outcome.runId??'default';
+  const role=reg.role??outcome.role??'general';
   if(!ROLES.includes(role))throw codedError('无效任务角色','INVALID_ROLE');
   const lk=lockKey(runId,role);
   if(reg.adapterId&&reg.model){
