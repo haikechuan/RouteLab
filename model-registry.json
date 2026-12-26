@@ -117,9 +117,12 @@
         "status": "verified",
         "stage": "graduated",
         "adapterFingerprint": "b70eceb517619cfea1fceb036383f2865f1c0749493dfec4c91b56c136a9f0d7",
-        "verifiedAt": "2026-12-25",
+        "verifiedAt": "2026-12-26",
         "probeSummary": {
           "mode": "verify_model_1shot",
+          "verifyRuleVersion": "strict-1shot-v2",
+          "actualModel": null,
+          "cliVersion": null,
           "usageSource": "official_receipt",
           "usageBounds": {
             "outputMin": 1,
@@ -286,9 +289,12 @@
         "status": "verified",
         "stage": "graduated",
         "adapterFingerprint": "b70eceb517619cfea1fceb036383f2865f1c0749493dfec4c91b56c136a9f0d7",
-        "verifiedAt": "2026-12-25",
+        "verifiedAt": "2026-12-26",
         "probeSummary": {
           "mode": "verify_model_1shot",
+          "verifyRuleVersion": "strict-1shot-v2",
+          "actualModel": null,
+          "cliVersion": null,
           "usageSource": "official_receipt",
           "usageBounds": {
             "outputMin": 1,
@@ -344,9 +350,12 @@
         "status": "verified",
         "stage": "graduated",
         "adapterFingerprint": "b70eceb517619cfea1fceb036383f2865f1c0749493dfec4c91b56c136a9f0d7",
-        "verifiedAt": "2026-12-25",
+        "verifiedAt": "2026-12-26",
         "probeSummary": {
           "mode": "verify_model_1shot",
+          "verifyRuleVersion": "strict-1shot-v2",
+          "actualModel": null,
+          "cliVersion": null,
           "usageSource": "official_receipt",
           "usageBounds": {
             "outputMin": 1,
