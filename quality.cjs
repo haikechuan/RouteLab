@@ -24,6 +24,7 @@ const dimensions={
 };
 const blockers=['security','auth','crypto','sql_concat','complex_parser','timezone','float_money',
  'retry_without_backoff','unsafe_write','irreversible_migration','ignored_reuse','defect'];
+const ruleMinSeverity=Object.freeze(Object.fromEntries(blockers.map(rule=>[rule,'blocker'])));
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const idPattern=/^(?:@[a-z0-9_.-]+\/)?[a-z0-9_.-]+(?:\/[a-z0-9_.-]+)?@[0-9a-z][0-9a-z._+-]{0,63}$/i;
 const text=(s,max=600)=>typeof s==='string'&&s.trim().length>0&&s.length<=max&&!s.includes('\0');
@@ -110,13 +111,11 @@ function classifySeverity(item,{phase='plan_review',color='red'}={}){
  if(phase==='plan_review'&&isOutOfPhaseDesignDemand(item)){
   return {severity:'suggestion',outOfPhase:true};
  }
- if(item?.severity&&DEFECT_SEVERITIES.includes(item.severity)){
-  const protectedBlocker=blockers.includes(item.rule)&&TRUE_BLOCKER_PATTERN.test([item.location||'',item.covers||'',item.candidate||''].join(' '));
-  return {severity:protectedBlocker&&item.severity==='suggestion'?'blocker':item.severity,outOfPhase:false};
- }
- if(color==='red')return {severity:'blocker',outOfPhase:false};
- if(color==='yellow_open')return {severity:'required',outOfPhase:false};
- return {severity:'suggestion',outOfPhase:false};
+ const minimum=ruleMinSeverity[item.rule]??(color==='yellow_open'?'required':color==='red'?'blocker':'suggestion');
+ // Ordered most severe first. A reviewer can only raise the system floor.
+ const model=DEFECT_SEVERITIES.includes(item.severity)?item.severity:minimum;
+ const severity=DEFECT_SEVERITIES[Math.min(DEFECT_SEVERITIES.indexOf(minimum),DEFECT_SEVERITIES.indexOf(model))];
+ return {severity,outOfPhase:false};
 }
 function classify(item,zeroDependencies){
  shape(item,['rule','location','candidate','covers'],['lines','tradeoff','severity']);
@@ -209,7 +208,8 @@ function evaluate(s,content){
   rule:'external_rejected',location:design?'方案依赖':'实际依赖变更',candidate:card.id,
   covers:s.zeroDependencies?'仅允许仓库已有实现和标准库':'五项准入存在失败项',color:'red',severity:'blocker',outOfPhase:false
  });
- const blockingFindings=findings.filter(x=>['red','yellow_open'].includes(x.color)&&!x.outOfPhase&&x.severity!=='suggestion');
+ const inPhase=findings.filter(x=>!x.outOfPhase);
+ const blockingFindings=inPhase.filter(x=>x.severity==='blocker'||x.severity==='required');
  const severityCounts={blocker:0,required:0,suggestion:0};
  let outOfPhaseFiltered=0;
  for(const x of findings){
