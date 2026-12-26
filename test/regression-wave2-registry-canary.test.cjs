@@ -648,3 +648,47 @@ test('#07 workflow automatically attributes a protocol fault to the exact family
   assert.equal(v.canaryStats[bad.familyId].qualityPasses, 0);
   assert.deepEqual(v.abilityResidualDetails, {});
 });
+
+test('quota parallel wave samples both sides but cannot contribute to burn learning', async t => {
+  const w = await workflow(t);
+  const job = await w.wave();
+  assert.equal(w.scans(), 3); // preview, confirmed re-quote, settlement
+  assert.equal(job.last.receipts.length, 2);
+  for (const r of job.last.receipts) {
+    assert.equal(r.before[r.pool][0].remaining - r.after[r.pool][0].remaining, 1);
+    assert.equal(r.quotaSample.contaminated, true);
+    assert.equal(r.quotaSample.recorded, false);
+  }
+  assert.deepEqual(w.reopen().view().quotaBurnMedians, {});
+});
+
+for (const scenario of ['isolated', 'overlap', 'reset']) {
+  test('quota workflow ' + scenario + ' is checked against journal overlap and reset identity', async t => {
+    const w = await workflow(t, { [scenario]: true });
+    const job = await w.implement();
+    const r = job.last.receipts[0];
+    const samples = w.reopen().view().quotaBurnMedians;
+    assert.ok(r.quotaSample);
+    if (scenario === 'isolated') {
+      assert.equal(r.quotaSample.recorded, true);
+      assert.equal(r.quotaSample.contaminated, false);
+      assert.deepEqual(samples[r.pool + '|' + r.familyId], { pct5hPer10k: 16.6667, pct7dPer10k: 16.6667, samples: 1 });
+    } else {
+      assert.equal(r.quotaSample.recorded, false);
+      assert.equal(r.quotaSample.reason, scenario === 'reset' ? 'crossed_reset' : 'not_isolated');
+      if (scenario === 'overlap') assert.equal(r.quotaSample.contaminated, true);
+      assert.deepEqual(samples, {});
+    }
+  });
+}
+
+test('quota ledger refuses a contaminated flag and duplicate sample even with isolatedCalls=1', t => {
+  const { ledger, reopen } = journal(t), id = callId();
+  charge(ledger, id);
+  const sample = { id, pool: 'mcode', familyId: previewId, tokens: usage.total, delta5h: 1, isolatedCalls: 1 };
+  assert.equal(ledger.recordQuotaSample({ ...sample, contaminated: true }).recorded, false);
+  assert.equal(ledger.view().revision, 3);
+  assert.equal(ledger.recordQuotaSample(sample).recorded, true);
+  assert.equal(reopen().recordQuotaSample(sample).recorded, false);
+  assert.equal(ledger.view().revision, 4);
+});

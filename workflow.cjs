@@ -193,6 +193,26 @@ function inputs(s,store,request,format){
  }));
  return {branches,review,minimum};
 }
+function measureQuota(ledger,receipt,before,after,sinceRevision,parallel){
+ const {pool,callId:id,familyId,model,usage}=receipt;
+ const skip=(reason,contaminated=false)=>({recorded:false,reason,contaminated});
+ if(parallel)return skip('not_isolated',true);
+ if(!after||!before||!(Date.parse(after.at)>=Date.parse(before.at)))return skip('scan_unavailable');
+ if(receipt.usageStatus!=='confirmed'||receipt.state!=='generated'||!usage?.total)return skip('unconfirmed');
+ const deltas={};
+ for(const [minutes,key] of [[300,'delta5h'],[10080,'delta7d']]){
+  const a=before[pool]?.find(w=>w.minutes===minutes);
+  const b=after[pool]?.find(w=>w.minutes===minutes);
+  if(!a||!b||!Number.isFinite(a.remaining)||!Number.isFinite(b.remaining))continue;
+  if(a.group!==b.group||a.reset!==b.reset||b.remaining>a.remaining||
+     (Date.parse(a.reset)>Date.parse(before.at)&&Date.parse(a.reset)<=Date.parse(after.at)))return skip('crossed_reset');
+  deltas[key]=Math.round((a.remaining-b.remaining)*10000)/10000;
+ }
+ if(!Object.keys(deltas).length)return skip('no_window_delta');
+ if(!Object.values(deltas).some(n=>n>0)&&(usage.total<500||before.at===after.at))return skip('no_measurable_burn');
+ const result=ledger.recordQuotaSample({id,pool,familyId,model,tokens:usage.total,...deltas,sinceRevision});
+ return {...result,contaminated:result.reason==='not_isolated'};
+}
 function createWave({store,ledger,scan,work,authorize,profile,limits=E.environment()}){
  const policy=E.policy(limits);
  requireState(typeof scan==='function'&&typeof work==='function');
@@ -232,7 +252,7 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
   const round=roundOf(s);
   const intent={workflowId:s.workflowId,revision:s.revision,phase:s.phase,version:s.version,round,
    planHash:s.planHash,collaborationType,assignments,limits:shared.workflow.limits,timeoutSeconds:policy.timeoutSeconds};
-  return {intent,selected,inputHash:sha(JSON.stringify(intent)),scope,resets,revision:shared.revision};
+  return {intent,selected,inputHash:sha(JSON.stringify(intent)),scope,resets,revision:shared.revision,before:E.readings(telemetry)};
  }
  async function preview(request,{format='js',signal=new AbortController().signal}={}){
   requireState(!busy);busy=true;pending=null;
@@ -281,6 +301,7 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
    if(!approval)return {state:plan.state};
    pending=null;
    strictWaveGrant(approval,plan);
+   const sinceRevision=ledger.view().revision;
    const q=await quote(request,format,signal);
    if(!q.intent)return q;
    if(q.inputHash!==inputHash||Date.now()>=expires)return {state:'replan_required'};
@@ -309,6 +330,10 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
    });
    const results=await Promise.allSettled(q.selected.map((x,i)=>
     E.executeBranch({ledger,work,limits:policy,signal,onDiagnostic},x,receipts[i])));
+   let after=null;
+   if(!signal.aborted){
+    try{after=E.readings(await scan(signal))}catch{} // Telemetry loss cannot reverse a settled charge.
+   }
    const artifacts=[],isolatedCandidates=[];
    let interrupted=false;
    for(const [i,result] of results.entries()){
@@ -330,6 +355,10 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
      }
      catch{interrupted=true;r.state='output_failed'}
     }
+   }
+   for(const r of receipts){
+    r.before=q.before;r.after=after;
+    r.quotaSample=measureQuota(ledger,r,q.before,after,sinceRevision,receipts.length>1);
    }
    const unaccountedCalls=receipts.filter(r=>r.usageStatus==='unknown').length;
    const confirmedTokens=receipts.reduce((n,r)=>n+(r.usage?.total??0),0);

@@ -515,7 +515,7 @@ function apply(s,e){
    }
   }
   recordHold(s,id,d);
-  s.records.set(id,{id,...d,estimate:d.estimate??d.tokens,state:'reserved',at});
+  s.records.set(id,{id,...d,estimate:d.estimate??d.tokens,state:'reserved',at,reservedSeq:e.seq});
  }else if(type==='quality_feedback'){
   if(!allowedKeys(d,['familyId','roleGroup','passed','priorPassProb','signalSource'],['pool','model','difficulty','effort','blockerCount','faultKind'])||
     !SAFE_META_VAL(d.familyId)||!ROLE_GROUPS.includes(d.roleGroup)||typeof d.passed!=='boolean'||
@@ -1075,12 +1075,12 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   return recordQualityFeedback({id,pool:call.pool,familyId:call.familyId,model:call.model,role:call.role,
    passed:false,priorPassProb:0.5,signalSource:'explicit_quality',faultKind:'adapter_fault'});
  }
- function recordQuotaSample({id,pool,familyId,model,tokens,delta5h=null,delta7d=null,isolatedCalls=1,crossedReset=false}={}){
+ function recordQuotaSample({id,pool,familyId,model,tokens,delta5h=null,delta7d=null,isolatedCalls=1,crossedReset=false,contaminated=false,sinceRevision}={}){
   assertCallId(id,'无效配额样本编号。');
   assertPool(pool);
   const normFamily=assertFamily(familyId,model,pool);
   if(!integer(tokens)||tokens<=0)throw codedError('tokens 必须为安全正整数。','INVALID_SAFE_INTEGER');
-  if(isolatedCalls!==1)return {ok:false,recorded:false,reason:'not_isolated'};
+  if(contaminated!==false||isolatedCalls!==1)return {ok:false,recorded:false,reason:'not_isolated'};
   if(crossedReset===true||(delta5h!==null&&(!Number.isFinite(delta5h)||delta5h<0))||(delta7d!==null&&(!Number.isFinite(delta7d)||delta7d<0)))
    return {ok:false,recorded:false,reason:'crossed_reset'};
   const pct5hPer10k=delta5h!==null?Math.min(1000,round4((delta5h/tokens)*10000)):null;
@@ -1092,10 +1092,23 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    ...(delta5h!==null?{delta5h:Math.min(1000,round4(delta5h))}:{}),
    ...(delta7d!==null?{delta7d:Math.min(1000,round4(delta7d))}:{})
   };
-  return change(()=>({
-   event:{id,type:'quota_sample',data},
-   result:{ok:true,recorded:true,pool,familyId:normFamily,pct5hPer10k,pct7dPer10k}
-  }));
+  return change(s=>{
+   const skip=reason=>({result:{ok:false,recorded:false,reason}});
+   if(s.quotaSamples.some(row=>row.id===id))return skip('duplicate_sample');
+   const call=s.records.get(id);
+   if(call){
+    if(call.state!=='confirmed'||!LEARNABLE_SOURCES.has(call.usageSource)||call.tokens!==tokens||
+       call.pool!==pool||(call.familyId&&call.familyId!==normFamily))return skip('receipt_mismatch');
+    const start=sinceRevision??call.reservedSeq-1;
+    if(!integer(start)||start>=call.reservedSeq)return skip('not_isolated');
+    // An overlapping process may have both started and settled between scans.
+    for(const other of s.records.values()){
+     if(other.id!==id&&other.state!=='not_submitted'&&(other.settledSeq??Infinity)>start)return skip('not_isolated');
+    }
+   }
+   return {event:{id,type:'quota_sample',data},
+    result:{ok:true,recorded:true,pool,familyId:normFamily,pct5hPer10k,pct7dPer10k}};
+  });
  }
  return {reserve,reserveCall,reserveWave,closeInterrupted,submit,settle,settleCall,recordQualityFeedback,recordAdapterFault,recordQuotaSample,view,recover,poolIsolated:isolated};
 }
