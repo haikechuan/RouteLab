@@ -4,7 +4,9 @@ RouteLab 把同一批子任务分配给本机可用的 Coding Agent。当前会�
 
 本版内置[七种角色与旧配置迁移](调度规则说明.md)，每轮最多六项任务。支持[单池单次放行](EXECUTION.md)和[分池账本](LEDGER.md)。DeepSeek Harness 的登录与独立余额查询需分别核对，详见[适配器说明](ADAPTERS.md)。首次试用请指定独立的 `ROUTELAB_HOME`，避免新旧服务共写同一账本。
 
-**v0.8.0-beta.1 公测版** · [发布说明](RELEASE-v0.8.0-beta.1.md) · [运行版本](package.json) · [版本变化与回档](CHANGELOG.md) · [下阶段清单](NEXT.md) · [测试数据和下一步](验证报告.md) · [基准原始数据](bench/results.json)
+**v1.0.0 正式版** · [运行版本](package.json) · [版本变化与回档](CHANGELOG.md) · [下阶段清单](NEXT.md) · [测试数据和下一步](验证报告.md) · [基准原始数据](bench/results.json)
+
+当前已实机验证平台：**Windows（Windows x64 / Node.js 24+）**。macOS / Linux 真机实测列入 `v1.1` 路线图。
 
 本仓库采用 [MITNC-1.0 (MIT + NO CLAUDE)](LICENSE) 源码可用协议。使用和再分发前请阅读完整条款，尤其是第 2 条的排除范围。协议原文来自 [the-shop/mitnc](https://github.com/the-shop/mitnc)。
 
@@ -31,7 +33,7 @@ node local-server.cjs
 
 确保所有入口使用同一目录和配置。实验台同时显示「跨计划总剩余」与「各池独立剩余」。MCP 的 `routelab_status` 返回 `shared.global.remaining` 和 `shared.pools.<池名>.remaining`。跨计划次数和 Token 默认各自未设限，未设限字段为 `null`。每池默认仍有 4 次、80,000 Token。单计划另受 `ROUTELAB_MAX_CALLS` 和 `ROUTELAB_STOP_TOKENS` 限制。详见[窗口与记账](LEDGER.md)。
 
-### 公测已知限制
+### 已知使用注意
 
 1. **插件无法替代宿主自身的 Shell 权限隔离。** 宿主独立发出的命令、外部工具调用和网络请求可能绕过审批与记账。需要统一派单时，请在宿主侧限制这些权限。
 2. **首次调用的 Token 预估可能低于实际消耗。** 同一账本窗口内，同一资源池、原始估值相同的后续任务会按已确认的较高实耗抬高预留下限。已经发出的请求仍可能超出预留。受控执行按适配器预估启动输入、依赖文本和输出，实耗以有效回执为准。
@@ -59,6 +61,19 @@ node local-server.cjs
 v0.6.0 起，先看进度中的 `unaccountedCalls`。一次调用已提交但缺少有效用量时，调度器停止派单，保留此前文件和 `confirmedTokens`，将 `tokens` 标为 `null`。请先核对平台用量再决定是否新建计划。仅需查看效果时可运行 `node bench/contract.cjs`，它使用模拟回执。
 
 在 v0.4.0 的 Windows Alma 会话中，DeepSeek Flash 完成拆解，Antigravity 生成计算脚本。首步实际用量触发切换，Codex 接手网页并引用脚本。该例使用单独设置的测试阈值，详见[工程记录](验证报告.md)。该历史样例未使用 DSH。v0.8 的 DSH 与 Codex 实测见[本版记录](验证报告.md)。
+
+## v1.0.0 已知边界与 v1.1 路线图
+
+- **已验证平台声明**：`v1.0.0` 当前仅在 **Windows x64（Node.js 24+）** 完成实机验证；macOS / Linux 跨平台真机实测列入 `v1.1`，不声明未实测平台结论。
+- **Wave 2 Phase 2B 复验边界**：现有 9/9 非 Codex 已登记模型已完成 `strict-1shot-v2` 实机复验；4 款 Codex 模型（`gpt-6.3-astra`、`gpt-6.2-sol`、`gpt-6.1-terra`、`gpt-6-luna`）待补测。
+- **v1.1 范围冻结延后项**：
+  - `#14` Qoder / OpenCode 真机适配：`v1.0.0` 强制锁定为 `probe_only`，严禁进入严格模式可用候选池。
+  - `#15` 大文件分段审查汇总：`v1.0.0` 上游单候选文件硬上限收紧至 `40,000` 字节（为下游 `64,000` 字节审查提示词硬预留 `24,000` 字节），超限明确返回 `PAYLOAD_BUDGET_EXCEEDED`。
+  - `#22` 账本快照与增量读取：维持现有事件回放机制。
+  - `#23` 5 万条事件分段归档：`v1.0.0` 仅在账本事件数达到 `40,000` 条时输出告警日志。
+  - `#24` 多文件清单与分批交付：维持单候选文件交付契约。
+  - `#25` 断线后工作流完整恢复：维持现有审批状态机。
+  - `#26` 前端完整准入管理界面：`v1.0.0` 仅通过 CLI/JSON 暴露状态字段。
 
 ## 本机接入
 
