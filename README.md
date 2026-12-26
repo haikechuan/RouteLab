@@ -12,6 +12,12 @@ RouteLab 把同一批子任务分配给本机可用的 Coding Agent。当前会�
 
 开发前和阶段切换时运行 `node checkpoint.cjs`，只读检查 Codex 的 5 小时窗口。剩余不超过 1% 时提示收尾。它不常驻、不自动提交，也不会替你调用模型。
 
+## 实测资料与公开版本
+
+公开注册表和复验报告只保留准入结论、适配器指纹和统一的用量范围。`usageBounds` 表示这批回执满足输出为 1 至 128 个 Token、总量至少覆盖该上限的条件。范围值不能用来估算单次开销。DSH 与 MiniMax Code 还会按模型和适配器核对随附的复验报告。
+
+如需保留自己的逐次回执，请先将 `model-registry.json` 复制到仓库外的私有目录，将 `ROUTELAB_MODEL_REGISTRY` 设为副本的绝对路径。验证和运行时使用同一副本。`--verify-model` 会把精确用量写入所选注册表。发布前运行 `node --test test/regression-wave2-registry-canary.test.cjs`，检查公开副本是否混入私人读数。
+
 ## 本机实验台
 
 下载并解压完整源码，使用 Node.js 24 或更新版本，无需安装依赖。Windows 双击 [启动RouteLab.cmd](启动RouteLab.cmd)，也可在项目根目录运行 `node local-server.cjs`，用本机浏览器打开终端显示的私有链接。只读探测后可加载 AA 示例、模拟分工或按本机资源规划。真实请求由操作人在独立页面核对后单独批准，关闭终端会停止服务。详见[共享预算与恢复](LEDGER.md)。

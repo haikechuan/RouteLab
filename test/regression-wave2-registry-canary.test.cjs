@@ -818,3 +818,54 @@ for (const [id, provider] of [['mcode', 'other'], ['dsh', 'custom']]) {
     assert.equal(strictState({ [id]: info }).verified[id], false);
   });
 }
+
+test('release keeps receipt checks without private usage or reset times', () => {
+  const report = JSON.parse(fs.readFileSync(path.join(root, 'reports/wave2-13models-reverify.json'), 'utf8'));
+  const reg = JSON.parse(source);
+  assert.deepEqual(Object.keys(report).sort(), ['models','platform','summary','verifyRuleVersion']);
+  const active = Object.entries(reg.families).filter(([,m]) => m.status === 'active');
+  assert.equal(report.summary.verifiedStrictV2, active.length);
+  assert.equal(report.models.length, active.length);
+  for (const [id,m] of active) {
+    const saved = report.models.find(row => row.familyId === id);
+    const p = m.verification.probeSummary;
+    assert.equal(saved.adapterFingerprint, A.computeAdapterFingerprint(m.adapterId));
+    assert.equal(p.verifyRuleVersion, 'strict-1shot-v2');
+    assert.deepEqual(saved.probeSummary, p);
+    assert.deepEqual(p.usageBounds, {outputMin:1, outputMax:128, totalMin:128});
+  }
+  const privateField = /"(?:\w*tokens\w*|durationMs|\w*reset\w*|\w*quota\w*|\w*delta\w*)"\s*:/i;
+  assert.doesNotMatch(JSON.stringify(report), privateField);
+  for (const m of Object.values(reg.families)) {
+    assert.doesNotMatch(JSON.stringify(m.verification || {}), privateField);
+  }
+});
+
+test('redacted receipt cannot be used with conflicting counts, invalid bounds or a different model', async t => {
+  for (const [pool,id] of [['dsh','deepseek-flash'],['mcode','MiniMax-M4']]) {
+    const f = registry(t);
+    assert.ok((await readPool(pool, f)).models.includes(id));
+    for (const update of [
+      (v,p) => { p.outputTokens = 0; },
+      (v,p) => { p.totalTokens = 128; },
+      (v,p) => { p.usageBounds.outputMax = 129; },
+      (v,p) => { p.usageBounds.totalMin = 1; },
+      (v,p) => { delete p.usageBounds; },
+      (v,p) => { delete p.verifyRuleVersion; },
+      (v,p) => { p.usageSource = 'manual_estimate'; },
+      v => { v.verifiedAt = '2001-01-01'; }
+    ]) {
+      const data = JSON.parse(source);
+      const v = data.families[id].verification;
+      update(v,v.probeSummary);
+      fs.writeFileSync(f.registryPath, JSON.stringify(data));
+      assert.ok(!(await readPool(pool, f)).models.includes(id));
+    }
+  }
+  const f = registry(t);
+  apply(f);
+  const reg = JSON.parse(read(f));
+  reg.families[previewId].verification = reg.families['MiniMax-M4'].verification;
+  fs.writeFileSync(f.registryPath, JSON.stringify(reg));
+  assert.ok(!(await readPool('mcode', f)).models.includes(previewId));
+});

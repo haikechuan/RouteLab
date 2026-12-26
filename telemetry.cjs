@@ -460,6 +460,30 @@ function dshIdentity(env){
 }
 // Capability flags prove argument support only. A current, fingerprint-bound
 // one-shot receipt must exist for the specific model used by the scheduler.
+// Raw receipts remain local. A redacted summary is usable only when it matches
+// the shipped verification report for this exact model and adapter.
+function verifiedProbeUsage(id,f){
+ const v=f.verification,p=v.probeSummary;
+ if(!Object.hasOwn(p,'usageBounds')){
+  return Number.isSafeInteger(p.outputTokens)&&p.outputTokens>0&&p.outputTokens<=128&&
+   Number.isSafeInteger(p.totalTokens)&&p.totalTokens>=p.outputTokens;
+ }
+ const {isDeepStrictEqual}=require('node:util');
+ if(p.verifyRuleVersion!=='strict-1shot-v2'||v.stage!=='graduated'||
+    Object.hasOwn(p,'outputTokens')||Object.hasOwn(p,'totalTokens')||
+    !isDeepStrictEqual(p.usageBounds,{outputMin:1,outputMax:128,totalMin:128}))return false;
+ try{
+  const report=require('./reports/wave2-13models-reverify.json');
+  const records=report.models.filter(m=>m.familyId===id);
+  const row=records[0];
+  return records.length===1&&report.verifyRuleVersion===p.verifyRuleVersion&&
+   row.pool===f.pool&&row.adapterId===f.adapterId&&row.vendor===f.vendor&&row.slot===f.slot&&
+   row.status===f.status&&row.verificationStatus===v.status&&row.stage===v.stage&&
+   row.adapterFingerprint===v.adapterFingerprint&&row.verifiedAt===v.verifiedAt&&
+   isDeepStrictEqual(row.probeSummary,p);
+ }catch{return false}
+}
+
 function verifiedLedgerModels(adapter,env=process.env){
  if(adapter.id==='mcode'&&(env.ROUTELAB_MCODE_PROVIDER||'minimax')!=='minimax')return new Set();
  if(adapter.id==='dsh'&&(env.ROUTELAB_DSH_PROVIDER||'deepseek-official')!=='deepseek-official')return new Set();
@@ -471,8 +495,7 @@ function verifiedLedgerModels(adapter,env=process.env){
   const f=reg?.families?.[id],v=f?.verification,p=v?.probeSummary;
   if(!A.matchesRegistryIdentity(adapter.id,id,f)||reg.retired?.includes(id)||f.status!=='active'||f.belowBar||
      v?.status!=='verified'||v.adapterFingerprint!==fp||p?.mode!=='verify_model_1shot'||
-     !Number.isSafeInteger(p.outputTokens)||p.outputTokens<=0||p.outputTokens>128||
-     !Number.isSafeInteger(p.totalTokens)||p.totalTokens<p.outputTokens||
+     !verifiedProbeUsage(id,f)||
      !['official_receipt','completed_responses'].includes(p.usageSource)||
      !A.validateAdapterContract(adapter.id,id,f.defaultEffort).ok)ids.delete(id);
  }
