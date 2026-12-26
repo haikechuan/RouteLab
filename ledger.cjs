@@ -403,16 +403,51 @@ function parseReset(value){
 // The adapter's fixed input is paid even for tiny tasks. Preserve the role estimate
 // as a cold-start floor. Historical totals already include the earlier inputs.
 const outputPrior=estimate=>Math.ceil(estimate/4);
-function taskBand(memory,pool,level,estimate,floor=0,dependencyTokens=0){
+const MEMORY_5D_LEVELS=[
+ {level:1,cap:0.85,k:3,key:(a,m,r,d,e)=>[a,m,r,d,e].join('|')},
+ {level:2,cap:0.55,k:5,key:(a,m,r,d,e)=>[a,'*',r,d,e].join('|')},
+ {level:3,cap:0.35,k:7,key:(a,m,r,d,e)=>[a,'*',r,'*',e].join('|')}
+];
+function lookupMemory5D(ctx5d){
+ if(!ctx5d?.memory5d||!ctx5d.adapterId||!ctx5d.role||!ctx5d.difficulty||!ctx5d.reasoningEffort)return null;
+ const mem=ctx5d.memory5d,model=ctx5d.model||'*';
+ for(const spec of MEMORY_5D_LEVELS){
+  const k=spec.key(ctx5d.adapterId,model,ctx5d.role,ctx5d.difficulty,ctx5d.reasoningEffort);
+  const found=mem instanceof Map?mem.get(k):(typeof mem==='object'&&Object.hasOwn(mem,k)?mem[k]:undefined);
+  if(found&&found.samples>0){
+   return {stat:found,fallbackLevel:spec.level,weight:Math.min(spec.cap,found.samples/(found.samples+spec.k))};
+  }
+ }
+ return null;
+}
+function taskBand(memory,pool,level,estimate,floor=0,dependencyTokens=0,ctx5d=null){
  const startupTokens=A.get(pool)?.startupTokens??0;
  const outputTokens=outputPrior(estimate);
  const input=startupTokens+dependencyTokens;
  const prior=Math.max(estimate,startupTokens+outputTokens)+dependencyTokens;
  const band=estimateBand(memory,pool,level,prior,floor);
- const expected=Math.max(band.expected,input,floor);
- const shift=expected-band.expected;
- return {...band,low:band.low+shift,expected,high:band.high+shift,
-  startupTokens,dependencyTokens,outputTokens,prior};
+ const expectedCold=Math.max(band.expected,input,floor);
+ const shift=expectedCold-band.expected;
+ const hit=lookupMemory5D(ctx5d);
+ if(hit&&hit.stat.samples>=2){
+  const priorInput=Math.max(startupTokens,estimate-outputTokens)+dependencyTokens;
+  const blendedInput=Math.max(dependencyTokens,Math.round((1-hit.weight)*priorInput+hit.weight*hit.stat.ewmaInput));
+  const blendedOutput=Math.max(100,Math.round((1-hit.weight)*outputTokens+hit.weight*hit.stat.ewmaOutput));
+  const expected=Math.max(input,floor,blendedInput+blendedOutput);
+  return {
+   low:Math.max(500,Math.min(expected,Math.round(expected*0.7))),
+   expected,
+   high:Math.max(expected,Math.round(expected*1.35)),
+   samples:hit.stat.samples,source:'memory5d',
+   startupTokens,dependencyTokens,outputTokens:blendedOutput,prior,
+   memory5d:{samples:hit.stat.samples,fallbackLevel:hit.fallbackLevel,
+    weight:Math.round(hit.weight*10000)/10000,ewmaInput:hit.stat.ewmaInput,ewmaOutput:hit.stat.ewmaOutput}
+  };
+ }
+ return {...band,low:band.low+shift,expected:expectedCold,high:band.high+shift,
+  startupTokens,dependencyTokens,outputTokens,prior,
+  ...(hit?{memory5d:{samples:hit.stat.samples,fallbackLevel:hit.fallbackLevel,
+   weight:Math.round(hit.weight*10000)/10000,ewmaInput:hit.stat.ewmaInput,ewmaOutput:hit.stat.ewmaOutput}}:{})};
 }
 // A workflow is a lifetime ceiling, independent of every rolling window.
 // Only reserve events introduce limits. Replaying a release never resets them.
@@ -876,9 +911,16 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    const effectiveRem=Math.min(rem.tokens,bg?.remaining.tokens??Infinity);
    const floor=v.floors[pool]?.[estimate]??0;
    if(dependencyTokens!==undefined&&!integer(dependencyTokens))return {result:'denied'};
+   const safeModel=model!==undefined&&SAFE_META_VAL(model)?model:undefined;
+   const safeRole=role!==undefined&&ROLE_5D.includes(role)?role:undefined;
+   const safeDiff=difficulty!==undefined&&DIFF_5D.includes(difficulty)?difficulty:undefined;
+   const safeEffort=reasoningEffort!==undefined&&EFFORT_5D.includes(reasoningEffort)?reasoningEffort:undefined;
+   const ctx5d=safeRole&&safeDiff&&safeEffort
+    ?{memory5d:v.memory5d,adapterId:identity.adapterId,model:safeModel??'*',role:safeRole,difficulty:safeDiff,reasoningEffort:safeEffort}
+    :null;
    const band=dependencyTokens===undefined
     ?estimateBand(v.memory,pool,level??inferLevel({estimate}),estimate,floor)
-    :taskBand(v.memory,pool,level??inferLevel({estimate}),estimate,floor,dependencyTokens);
+    :taskBand(v.memory,pool,level??inferLevel({estimate}),estimate,floor,dependencyTokens,ctx5d);
    if(override==='borderline'&&band.expected>Math.min(total.tokens??Infinity,w?.remaining.tokens??Infinity))return {result:'denied'};
    const minimum=override==='borderline'?band.low:(level||dependencyTokens!==undefined||band.samples>=3)?band.expected:Math.max(estimate,floor);
    if(tokens<minimum||override==='borderline'&&(tokens!==effectiveRem||tokens>=band.expected))return {result:'denied'};
@@ -892,12 +934,12 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    if(level&&LEVELS.includes(level))data.level=level;
    if(override&&OVERRIDES.includes(override))data.override=override;
    if(ps.resetSource==='official')data.windowUntil=Date.parse(ps.until);
-   if(model!==undefined&&SAFE_META_VAL(model))data.model=model;
+   if(safeModel)data.model=safeModel;
    const family=normalizeFamilyId(familyId??data.model,pool);
    if(family)data.familyId=family;
-   if(role!==undefined&&ROLE_5D.includes(role))data.role=role;
-   if(difficulty!==undefined&&DIFF_5D.includes(difficulty))data.difficulty=difficulty;
-   if(reasoningEffort!==undefined&&EFFORT_5D.includes(reasoningEffort))data.reasoningEffort=reasoningEffort;
+   if(safeRole)data.role=safeRole;
+   if(safeDiff)data.difficulty=safeDiff;
+   if(safeEffort)data.reasoningEffort=safeEffort;
    return {event:{id,type:'reserve',data},result:'reserved'};
   },{resets:resolvedResets});
  }

@@ -69,6 +69,21 @@ function clampEffortForAgent(agent,modelId,effort,telemetry){
  }
  return effort;
 }
+const ROLE_5D_MAP=Object.freeze({
+ proposal:'proposal',architecture:'proposal',review:'review',acceptance:'acceptance',
+ implementation:'implementation',coding:'implementation',frontend:'implementation',backend:'implementation',
+ testing:'general',docs:'general',general:'general'
+});
+const DIFF_5D_MAP=Object.freeze({easy:'low',normal:'medium',hard:'high',low:'low',medium:'medium',high:'high'});
+const EFFORT_5D_VALID=new Set(['off','low','medium','high','xhigh']);
+function toRole5D(role){return Object.hasOwn(ROLE_5D_MAP,role)?ROLE_5D_MAP[role]:'general'}
+function toDifficulty5D(level){return Object.hasOwn(DIFF_5D_MAP,level)?DIFF_5D_MAP[level]:'medium'}
+function toEffort5D(effort,level='normal'){
+ if(EFFORT_5D_VALID.has(effort))return effort;
+ if(effort==='max'||effort==='ultra')return 'xhigh';
+ if(effort==='minimal')return 'low';
+ return level==='hard'?'high':level==='easy'?'low':'medium';
+}
 const taskMetaOf=part=>({
  text:part.text,riskText:part.riskText??part.text,role:part.role,highRisk:Boolean(part.highRisk),blocking:Boolean(part.blocking),
  privacy:part.privacy,attachments:part.attachments,contextTokens:part.contextTokens,requiredSpecialties:part.requiredSpecialties,
@@ -518,10 +533,17 @@ function makePreparer(ledger,p,profile){
     :outputPrior(described[original.indexOf(source)].n);
    return sum+count;
   },0));
+  const roleIds=s.roleIds||R.defaultRoles;
   const bands={};
   for(const id of R.all(s)){
-   bands[id]=described.map(({level,n},i)=>
-    taskBand(shared.memory,id,level,n,shared.floors[id]?.[n]??0,dependencies[i]));
+   const adapterId=A.identityOf(id).adapterId;
+   bands[id]=described.map(({level,n,role},i)=>{
+    const role5d=toRole5D(roleIds[role]);
+    const diff5d=toDifficulty5D(level);
+    const effort5d=toEffort5D(null,level);
+    return taskBand(shared.memory,id,level,n,shared.floors[id]?.[n]??0,dependencies[i],
+     {memory5d:shared.memory5d,adapterId,model:'*',role:role5d,difficulty:diff5d,reasoningEffort:effort5d});
+   });
   }
   s.executionBudget={
    floors:shared.floors,
@@ -539,6 +561,14 @@ function makePreparer(ledger,p,profile){
    const options={previousRoute,escalate:previousRoute?.attempt??0,taskMeta:taskMetaOf(part)};
    const result=resolveRoutes(s,row,t,snap,options);
    part.dispatch={routes:result.routes??{},reason:result.reason};
+   const role5d=toRole5D(roleIds[row.role]),diff5d=toDifficulty5D(row.level);
+   for(const [pool,route] of Object.entries(part.dispatch.routes)){
+    if(!route?.assignment)continue;
+    bands[pool][k]=taskBand(shared.memory,pool,row.level,row.n,shared.floors[pool]?.[row.n]??0,dependencies[k],{
+     memory5d:shared.memory5d,adapterId:route.assignment.adapterId,model:route.model,
+     role:role5d,difficulty:diff5d,reasoningEffort:toEffort5D(route.effort,row.level)
+    });
+   }
    return {s,row,telemetry:t,shared,options};
   });
   return {original,requests,shared:safeSummary(shared),poolTokens,planRemTokens,resets,consent,attempts,checks};
@@ -832,8 +862,11 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
    const adapter=A.get(id);
    const ledgerOverride=prep.consent.allowBorderline?'borderline':undefined;
    job.stage='ledger';
+   const role5d=toRole5D((s.roleIds||R.defaultRoles)[row.role]);
+   const diff5d=toDifficulty5D(row.level);
+   const effort5d=toEffort5D(route.effort,row.level);
    const outcome=ledger.reserve({id:key,pool:id,tokens:row.reservedTokens,estimate:row.n,apiCents:hold,revision:shared.revision,
-    model:route.model,familyId:route.v2.familyId,
+    model:route.model,familyId:route.v2.familyId,role:role5d,difficulty:diff5d,reasoningEffort:effort5d,
     level:row.level,dependencyTokens:row.estimateBand.dependencyTokens,override:ledgerOverride,windowUntil:resets[id],resets});
    if(outcome==='changed'&&++conflicts<=5){
     t=await refresh();continue;
@@ -954,4 +987,4 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
  return {begin,status,cancel,prepare,evaluate,
   budget:t=>budgetOf(t,ledger),limits:{...p},wait:()=>completion,close:()=>{if(current)cancel(current.planId)}};
 }
-module.exports={executor,waveOptions,solveWorkflowWave,executeBranch,recommendRouteV2,readings,formats,files,manifest,policy,environment,boundaries,evaluateDecision,resetsOf,budgetOf};
+module.exports={executor,waveOptions,solveWorkflowWave,executeBranch,recommendRouteV2,readings,formats,files,manifest,policy,environment,boundaries,evaluateDecision,resetsOf,budgetOf,toRole5D,toDifficulty5D,toEffort5D};

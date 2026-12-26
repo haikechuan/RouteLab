@@ -149,10 +149,15 @@ function transition(state,event){
 function estimate(nodes,shared){
  requireState(Array.isArray(nodes)&&nodes.length>0);
  const first={low:0,expected:0,high:0,calls:0},full={...first},stages={};
- for(const {phase,pool,level,estimate,dependencyTokens=0} of nodes){
+ for(const {phase,pool,level,estimate,dependencyTokens=0,model,reasoningEffort} of nodes){
   requireState(phases.includes(phase)&&A.has(pool)&&!A.get(pool).legacy&&['easy','normal','hard'].includes(level)&&
    Number.isSafeInteger(estimate)&&estimate>0&&Number.isSafeInteger(dependencyTokens)&&dependencyTokens>=0);
-  const band=taskBand(shared.memory,pool,level,estimate,shared.floors[pool]?.[estimate]??0,dependencyTokens);
+  const ctx5d=shared?.memory5d?{
+   memory5d:shared.memory5d,adapterId:A.identityOf(pool).adapterId,model:model||'*',
+   role:phaseToRole(phase),difficulty:LEVEL_DIFF_MAP[level]??'medium',
+   reasoningEffort:E.toEffort5D(reasoningEffort,level)
+  }:null;
+  const band=taskBand(shared.memory,pool,level,estimate,shared.floors[pool]?.[estimate]??0,dependencyTokens,ctx5d);
   const stage=stages[phase]??={low:0,expected:0,high:0,calls:0};
   for(const k of Object.keys(first)){
    const n=k==='calls'?1:band[k];
@@ -355,7 +360,7 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
    const holds=q.selected.map((x,i)=>({...q.scope,pool:x.pool,id:planId+':'+(i+1)+':1',
     tokens:x.reservedTokens,estimate:x.estimate,level:x.level,dependencyTokens:x.band.dependencyTokens,
     model:x.route.model,familyId:x.route.v2?.familyId,role:phaseToRole(phase),difficulty:LEVEL_DIFF_MAP[x.level]??'medium',
-    ...(x.route.effort&&EFFORT_5D_SET.has(x.route.effort)?{reasoningEffort:x.route.effort}:{}),
+    reasoningEffort:E.toEffort5D(x.route.effort,x.level),
     override:x.risks.some(r=>r.kind==='borderline_budget')?'borderline':undefined,resets:q.resets}));
    const outcome=ledger.reserveWave(holds,q.revision);
    if(outcome!=='reserved')return {state:'replan_required',reason:outcome};

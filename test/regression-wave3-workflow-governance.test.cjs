@@ -281,3 +281,90 @@ test('3.2 #18 bilingual EN/ZH high-risk keyword matrix escalates reviewFloor and
     assert.equal(r.allowCascade, true, `benign cascade: ${benign}`);
   }
 });
+
+test('3.3 unified 5D memory writes and cost estimation across serial executor and workflow preview', async t => {
+  const dir = makeTemp(t);
+  const ledger = openLedger({ dir: path.join(dir, 'ledger'), env: { ROUTELAB_POOL_TOKENS: '500000' } });
+  const runner = E.executor({
+    dir, ledger,
+    scan: async () => makeTelemetry({ agy: { state: 'missing', models: [], windows: [] } }),
+    work: async () => ({
+      content: 'const answer = 42;',
+      usage: { input: 28000, output: 9000, total: 37000 }
+    })
+  });
+  const part = { text: 'implement utility', role: 2, level: 'normal', after: [], format: 'js' };
+
+  // Run 1: serial executor populates memory5d with split ewmaInput / ewmaOutput.
+  const id1 = randomUUID();
+  approve(dir, id1);
+  runner.begin(id1, { parts: [part] });
+  await runner.wait();
+  const job1 = runner.status(id1);
+  assert.equal(job1.state, 'completed');
+  assert.equal(job1.receipts[0].estimateBand.source, 'prior');
+  const keys1 = Object.keys(ledger.view().memory5d);
+  assert.ok(keys1.some(k => k.startsWith('codex|') && k.includes('|implementation|medium|')));
+
+  // Run 2: second confirmed sample builds samples=2 in memory5d.
+  const id2 = randomUUID();
+  approve(dir, id2);
+  runner.begin(id2, { parts: [part] });
+  await runner.wait();
+  const job2 = runner.status(id2);
+  assert.equal(job2.state, 'completed');
+
+  // Run 3: serial executor reservation now visibly shifts to source='memory5d' reflecting higher EWMA.
+  const id3 = randomUUID();
+  approve(dir, id3);
+  runner.begin(id3, { parts: [part] });
+  await runner.wait();
+  const job3 = runner.status(id3);
+  assert.equal(job3.state, 'completed');
+  const band3 = job3.receipts[0].estimateBand;
+  assert.equal(band3.source, 'memory5d');
+  assert.ok(band3.samples >= 2);
+  assert.ok(band3.expected > job1.receipts[0].estimateBand.expected,
+    `Expected memory5d estimate ${band3.expected} > cold start ${job1.receipts[0].estimateBand.expected}`);
+
+  // Workflow preview also uses the exact same 5D memory estimator and passes reserveWave.
+  const wfBase = makeTemp(t);
+  const wfId = randomUUID();
+  const wfLedger = openLedger({ dir: path.join(wfBase, 'ledger'), env: { ROUTELAB_POOL_TOKENS: '500000' } });
+  for (let i = 0; i < 3; i++) {
+    const cid = randomUUID() + ':1:1';
+    assert.equal(wfLedger.reserve({
+      id: cid, pool: 'codex', tokens: 45000, estimate: 18000, level: 'normal',
+      model: 'gpt-6.1-terra', role: 'proposal', difficulty: 'medium', reasoningEffort: 'low',
+      dependencyTokens: 0
+    }), 'reserved');
+    wfLedger.submit(cid, { id: 'codex' });
+    wfLedger.settle(cid, 'confirmed', 42000, 0, false, {
+      usageSource: 'official_receipt', inputTokens: 30000, outputTokens: 12000
+    });
+  }
+  const store = openWorkflowStore({ base: wfBase, workflowId: wfId });
+  const req = 'Design modular scheduler';
+  store.append(0, {
+    type: 'create', workflowId: wfId, workflowLimits: { calls: 10, tokens: 300000 },
+    requestHash: hash(req), privacy: 'any', level: 'normal', highRisk: false, zeroDependencies: true
+  });
+  const wfRunner = WF.createWave({
+    store, ledger: wfLedger,
+    scan: async () => makeTelemetry(),
+    authorize: plan => ({ batchId: plan.batchId, consents: [] }),
+    work: async args => {
+      assert.equal(consume(args.grant, args), true);
+      args.onSubmission(true);
+      return { content: 'proposal ok', usage: { input: 1000, output: 500, total: 1500 } };
+    }
+  });
+  const plan = await wfRunner.preview(req);
+  assert.equal(plan.state, 'awaiting_confirmation');
+  const codexAssign = plan.assignments.find(a => a.pool === 'codex');
+  assert.ok(codexAssign, 'codex branch expected');
+  const est5d = WF.estimate([{ phase: 'proposals', pool: 'codex', level: 'normal', estimate: 18000, model: codexAssign.model, reasoningEffort: codexAssign.effort }], wfLedger.view());
+  assert.ok(est5d.first.expected > 20000);
+  const done = await wfRunner.run(plan.batchId);
+  assert.equal(done.state, 'awaiting_draft');
+});
