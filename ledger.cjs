@@ -1111,7 +1111,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   });
  }
  function recordAdapterFault(id,error){
-  if(!['protocol','worker_tool','worker_failed','empty_output','missing_usage','invalid_usage','model_replacement',
+  if(!['protocol','protocol_error','overflow','worker_tool','worker_failed','empty_output','missing_usage','invalid_usage','model_replacement',
        'missing','launch','transport','adapter_fault','unknown_adapter'].includes(error))return;
   const call=read().records.get(id);
   if(!call?.model)return;
