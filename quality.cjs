@@ -15,7 +15,7 @@ const STAGE_GATE_MATRIX=Object.freeze({
   forbids:Object.freeze([])
  })
 });
-const TRUE_BLOCKER_PATTERN=/__proto__|constructor|prototype|isSafeInteger|安全整数|溢出|overflow|重复|duplicate|callId|unknown|未知|除零|zero|budget|预算|ratio|remaining|security|auth|crypto|sql|unsafe_write|负数|非有限|NaN|Infinity/i;
+const TRUE_BLOCKER_PATTERN=/__proto__|constructor|prototype|isSafeInteger|安全整数|溢出|overflow|重复|duplicate|callId|unknown|未知|除零|zero|budget|预算|ratio|remaining|security|auth|authentication|authorization|crypto|encryption|credential|privilege|csrf|xss|sql|sql[\s_-]?injection|unsafe_write|负数|非有限|NaN|Infinity/i;
 const OUT_OF_PHASE_DESIGN_DEMAND=/仅计划无实现|无实现与测试结果|补交实际单文件|补交.*\.[a-z]{1,4}.*自测|缺实际源码|未提交.*(?:源码|实现文件|diff|测试运行|自测输出)/i;
 const dimensions={
  engineering:['reuse','selection','delivery'],

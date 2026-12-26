@@ -165,7 +165,7 @@ function estimate(nodes,shared){
 // A wave is internal to the broker. No approval flags, parent identities,
 // worker paths or budget overrides are accepted from a task or MCP caller.
 const {randomUUID,createHash}=require('node:crypto');
-const R=require('./router.js'),E=require('./execution.cjs');
+const R=require('./router.js'),E=require('./execution.cjs'),W=require('./workers.cjs');
 const {strictGrant,strictWaveGrant}=require('./approve.cjs');
 const sha=value=>createHash('sha256').update(value).digest('hex');
 function inputs(s,store,request,format){
@@ -258,6 +258,24 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
    const blockedState=lookahead.bottleneck==='tokens'?'paused':'budget_stop';
    return {state:blockedState,decision:'HOLD_AND_ESCALATE',reason:'insufficient_workflow_budget',
     lookahead,shortfall:lookahead.shortfall,options:lookahead.options};
+  }
+  for(const b of branches){
+   for(const mat of b.materials||[]){
+    if(mat.file.startsWith('candidate-')||mat.file==='previous.txt'){
+     const check=W.checkCandidateBudget(mat.content);
+     if(!check.ok){
+      return {state:'paused',decision:'HOLD_AND_ESCALATE',reason:W.PAYLOAD_BUDGET_EXCEEDED,
+       errorCode:W.PAYLOAD_BUDGET_EXCEEDED,payloadBudget:{...check,file:mat.file},lookahead};
+     }
+    }
+   }
+   const promptCheck=W.measurePromptBudget({target:'branch.'+b.format,request:b.text,role:b.role,dependencies:b.materials});
+   if(!promptCheck.ok){
+    return {state:'paused',decision:'HOLD_AND_ESCALATE',reason:W.PAYLOAD_BUDGET_EXCEEDED,
+     errorCode:W.PAYLOAD_BUDGET_EXCEEDED,
+     payloadBudget:{...promptCheck,file:'prompt',maxCandidateBytes:W.MAX_CANDIDATE_FILE_BYTES,
+      reservedOverheadBytes:W.REVIEW_OVERHEAD_RESERVE_BYTES},lookahead};
+   }
   }
   const acceptance=s.phase==='acceptance';
   const selected=E.solveWorkflowWave({profile,ledger,limits:policy,telemetry,branches,shared},
@@ -407,8 +425,10 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
      priorPassProb:Number.isFinite(sel.route.v2?.passProb)?sel.route.v2.passProb:0.85
     };
    }else if(!reason&&phase==='acceptance')recordAcceptance();
+   const payloadFail=receipts.find(r=>r.errorCode===W.PAYLOAD_BUDGET_EXCEEDED);
    return {state:next.state,phase:next.phase,planId,receipts,artifacts,
     ...(isolatedCandidates.length?{isolatedCandidates}:{}),
+    ...(payloadFail?{errorCode:W.PAYLOAD_BUDGET_EXCEEDED,reason:W.PAYLOAD_BUDGET_EXCEEDED,payloadBudget:payloadFail.payloadBudget}:{}),
     unaccountedCalls,confirmedTokens,
     tokens:unaccountedCalls?null:confirmedTokens,workflow:ledger.view(q.scope).workflow};
   }finally{busy=false}

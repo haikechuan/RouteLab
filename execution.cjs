@@ -219,7 +219,7 @@ function files(parts){
  });
 }
 function valid(name,content){
- if(typeof content!=='string'||!content.trim()||content.includes('\0')||Buffer.byteLength(content)>65536)return false;
+ if(typeof content!=='string'||!content.trim()||content.includes('\0')||!W.checkCandidateBudget(content).ok)return false;
  try{
   if(name.endsWith('.json'))JSON.parse(content);
   if(name.endsWith('.html')&&!/<(?:html|body|main)\b/i.test(content))return false;
@@ -661,6 +661,15 @@ async function executeBranch({ledger,work,limits,signal,onDiagnostic},candidate,
  }
  if(signal.aborted)rec.state='cancelled';
  if(rec.state!=='returned'||rec.usageStatus!=='confirmed')return null;
+ if(!task.files&&typeof response.content==='string'){
+  const sizeCheck=W.checkCandidateBudget(response.content);
+  if(!sizeCheck.ok){
+   rec.state='payload_budget_exceeded';
+   rec.errorCode=W.PAYLOAD_BUDGET_EXCEEDED;
+   rec.payloadBudget=sizeCheck;
+   return null;
+  }
+ }
  if(!outputs(task,response.content)){rec.state='invalid_output';return null}
  rec.state='generated';
  return response.content;
@@ -900,6 +909,17 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
    }
    if(signal.aborted){rec.state='cancelled';return stop('cancelled')}
    if(id==='ds'&&rec.usage)ctx.cost+=Math.max(rec.estimatedCents,rec.after.dsCents===null?0:rec.before.dsCents-rec.after.dsCents);
+   if(!response.error&&!task.files&&typeof response.content==='string'){
+    const sizeCheck=W.checkCandidateBudget(response.content);
+    if(!sizeCheck.ok){
+     rec.state=W.PAYLOAD_BUDGET_EXCEEDED;
+     rec.errorCode=W.PAYLOAD_BUDGET_EXCEEDED;
+     rec.payloadBudget=sizeCheck;
+     job.errorCode=W.PAYLOAD_BUDGET_EXCEEDED;
+     job.payloadBudget=sizeCheck;
+     return stop('paused',W.PAYLOAD_BUDGET_EXCEEDED);
+    }
+   }
    const entries=response.error?null:outputs(task,response.content);
    if(!entries){
     rec.state=response.error||'invalid_output';

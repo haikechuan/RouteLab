@@ -798,7 +798,7 @@
   // Internal workflow ranking. Review competence and separate branches
   // are constraints, not extra points in the ordinary coverage objective.
   function reviewFloor(level,text,highRisk=false){
-    return level==='hard'||highRisk||/鉴权|认证|权限|加密|密钥|支付|退款|资金|金额|敏感数据|并发|事务|迁移|authenticat|authoriz|credential|payment|refund|encrypt|concurren|migration/i.test(text)?90:80;
+    return level==='hard'||highRisk||/鉴权|认证|权限|加密|解密|密钥|口令|密码|越权|注入|跨站|支付|退款|资金|金额|敏感数据|并发|死锁|竞态|事务|迁移|\b(?:authenticat\w*|authoriz\w*|encrypt\w*|decrypt\w*|credential\w*|privilege\w*|csrf|xss|sql[\s_-]?injection|sqli|command[\s_-]?injection|ssrf|path[\s_-]?traversal|oauth|jwt|rbac|acl|password\w*|secret\w*|private[\s_-]?key|payment\w*|refund\w*|billing|pii|sensitive[\s_-]?data|concurren\w*|deadlock\w*|race[\s_-]?condition|migration\w*)\b/i.test(text)?90:80;
   }
   function selectWave(options,{authors=[],review=false,acceptance=false,minimum=80,tokens,calls,budgetGroups=null,poolGroups=null}){
     if(![1,2].includes(options.length)||options.length>calls)return null;
@@ -907,7 +907,7 @@
     if(declaredLevel==='normal')inferred='normal';
     const reasons=[];
     let allowCascade=true;
-    const secRe=/鉴权|认证|权限|加密|密钥|支付|退款|资金|数据库迁移|CI\s*密钥|\b(?:authenticat|authoriz|credential|payment|refund|encrypt|migration|secret)\b/i;
+    const secRe=/鉴权|认证|权限|加密|解密|密钥|口令|密码|越权|注入|跨站|支付|退款|资金|敏感数据|数据库迁移|CI\s*密钥|\b(?:authenticat\w*|authoriz\w*|encrypt\w*|decrypt\w*|credential\w*|privilege\w*|csrf|xss|sql[\s_-]?injection|sqli|command[\s_-]?injection|ssrf|path[\s_-]?traversal|oauth|jwt|rbac|acl|password\w*|secret\w*|private[\s_-]?key|payment\w*|refund\w*|billing|pii|sensitive[\s_-]?data|migration\w*)\b/i;
     const concRe=/并发|死锁|分布式|竞态|事务|一致性|\b(?:concurrency|concurrent|deadlock|distributed|race condition|idempotency)\b/i;
     const visRe=/截图|视觉|UI\s*对比|页面对比|DOM\s*定位|\b(?:screenshot|visual|vision|computer[- ]use)\b/i;
     const hardRe=/重构|架构|性能优化|高可用|安全审计|红队|\b(?:refactor|architecture|red[- ]?team|security audit)\b/i;
