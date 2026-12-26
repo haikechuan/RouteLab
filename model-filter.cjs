@@ -837,15 +837,20 @@ function recalculatePartition({
   enforceVerification = true,
   canaryStats = null
 } = {}) {
-  if (!prevSnapshot || !prevSnapshot.pools || !Object.hasOwn(prevSnapshot.pools, poolId)) {
+  if (!prevSnapshot?.pools) {
     return buildRoutingSnapshot({ telemetry, ledgerView, registry, nowMs, adapterFingerprints, enforceVerification, canaryStats });
   }
   const next = JSON.parse(JSON.stringify(prevSnapshot));
+  if (!Object.hasOwn(next.pools, poolId)) return next;
+  // Scope changes (including a Partner opt-in) require a full refresh.
+  const enabledPools = new Set(Object.keys(prevSnapshot.pools).filter(id =>
+    prevSnapshot.pools[id].enabled || id === 'agyPartner'));
   const full = buildRoutingSnapshot({
     telemetry,
     ledgerView,
     registry,
     nowMs,
+    enabledPools,
     anchorPolicy: prevSnapshot.anchorPolicy || 'prefer_subscription',
     adapterFingerprints,
     enforceVerification,
@@ -863,7 +868,9 @@ function recalculatePartition({
     ...(targetPool.excluded || []).filter(e => !freshSlotFamilyIds.has(e.familyId || e.id)),
     ...(freshPool.excluded || []).filter(e => freshSlotFamilyIds.has(e.familyId || e.id))
   ];
-  targetPool.enabled = Boolean(!targetPool.frozen && targetPool.activeFamilies.length > 0 && freshPool.enabled !== false);
+  targetPool.frozen = Boolean(targetPool.frozen || freshPool.frozen);
+  targetPool.enabled = Boolean(targetPool.enabled && !targetPool.frozen &&
+    targetPool.activeFamilies.length > 0 && freshPool.enabled);
   next.recalculatedPartition = { poolId, slot, at: new Date(nowMs).toISOString() };
   return next;
 }

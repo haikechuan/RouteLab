@@ -338,3 +338,56 @@ test('#12 dsh merges only matching signed families when the CLI lacks a director
   fs.writeFileSync(f.registryPath, JSON.stringify(data));
   assert.ok(!(await readPool('dsh', f)).models.includes(modelId));
 });
+
+test('#16 pending CLI and model keep firstSeenAt and seenCount across process restarts and expire after 7 days', t => {
+  const home = temp(t), agentRoot = path.join(home, 'agents');
+  fs.mkdirSync(path.join(agentRoot, 'mock-unknown'), { recursive: true });
+  function discover(at) {
+    const opts = { agentRoot, scanAgentRoot: true, nowMs: at, codex: { models: ['gpt-test-unknown'] } };
+    const code = 'console.log(JSON.stringify(require("./telemetry.cjs").detectPendingEvaluation(' + JSON.stringify(opts) + ')))';
+    const r = spawnSync(process.execPath, ['-e', code], { cwd: root, encoding: 'utf8', windowsHide: true,
+      env: { ...process.env, ROUTELAB_HOME: home, ROUTELAB_IN_PROBE: '1' } });
+    assert.ifError(r.error);
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  }
+  const first = discover(nowMs), last = discover(nowMs + 7 * 86400000 + 1);
+  for (const key of ['models', 'clis']) {
+    assert.equal(first[key][0].stale, false);
+    assert.equal(first[key][0].seenCount, 1);
+    assert.equal(last[key][0].firstSeenAt, first[key][0].firstSeenAt);
+    assert.equal(last[key][0].seenCount, 2);
+    assert.equal(last[key][0].stale, true);
+  }
+  const requests = MF.buildFactRequests({ telemetry: { pendingEvaluation: last }, nowMs: nowMs + 7 * 86400000 + 1 });
+  assert.equal(requests.stalePending.models.length, 1);
+  assert.equal(requests.stalePending.clis.length, 1);
+  assert.ok(!requests.requests.some(r => r.kind === 'unknown_discovery_request'));
+});
+
+test('#17 incremental refresh preserves disabled pool and all unrelated partitions', t => {
+  const registryData = JSON.parse(source);
+  const telemetry = { mcode: { state: 'ok', cliReady: true, loginState: 'operator_confirmed',
+    models: ['MiniMax-M3.1-Flash'], protocolCheck } };
+  const opts = { telemetry, nowMs, registry: registryData, poolId: 'mcode', slot: 'workhorse' };
+  const prevSnapshot = MF.buildRoutingSnapshot({ ...opts, enabledPools: new Set(['codex', 'agyPartner']) });
+  assert.ok(prevSnapshot.pools.mcode.activeFamilies.length);
+  assert.equal(prevSnapshot.pools.mcode.enabled, false);
+  const next = MF.recalculatePartition({ ...opts, prevSnapshot });
+  assert.equal(next.pools.mcode.enabled, false);
+  for (const id of ['codex', 'agyPartner', 'agy', 'dsh']) assert.deepEqual(next.pools[id], prevSnapshot.pools[id]);
+});
+
+test('#17 incremental refresh carries a new freeze forward, never thaws it on stale input', () => {
+  const opts = { telemetry: { mcode: { state: 'ok', models: ['MiniMax-M3.1-Flash'], protocolCheck,
+    cliReady: true, loginState: 'operator_confirmed' } }, nowMs, poolId: 'mcode', slot: 'workhorse' };
+  const prevSnapshot = MF.buildRoutingSnapshot(opts);
+  assert.equal(prevSnapshot.pools.mcode.enabled, true);
+  const next = MF.recalculatePartition({ ...opts, prevSnapshot, ledgerView: { blockedGroups: ['mcode'] } });
+  assert.equal(next.pools.mcode.frozen, true);
+  assert.equal(next.pools.mcode.enabled, false);
+  const stale = MF.recalculatePartition({ ...opts, prevSnapshot: next });
+  assert.equal(stale.pools.mcode.frozen, true);
+  assert.equal(stale.pools.mcode.enabled, false);
+  assert.equal(prevSnapshot.pools.mcode.frozen, false);
+});

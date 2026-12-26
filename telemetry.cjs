@@ -69,14 +69,42 @@ function parseAgyModelCatalog(rawOut){
  return {models,modelCatalog};
 }
 const PENDING_STALE_MS=7*86400000;
-const defaultPendingTracker=new Map();
+function pendingTracker(){
+ const {ensure,home}=require('./ledger.cjs');
+ const dir=home(),file=path.join(dir,'pending-evaluation.json');
+ const entries=new Map();
+ if(ensure(dir,false)){
+  const st=fs.lstatSync(file,{throwIfNoEntry:false});
+  if(st){
+   if(!st.isFile())throw Error('待评估记录路径无效。');
+   for(const [key,value] of JSON.parse(fs.readFileSync(file,'utf8'))){
+    if(typeof key!=='string'||!Number.isFinite(Date.parse(value?.firstSeenAt))||
+       !Number.isSafeInteger(value.seenCount)||value.seenCount<1)throw Error('待评估记录无效。');
+    entries.set(key,value);
+   }
+  }
+ }
+ function save(){
+  ensure(dir,true);
+  const tmp=file+'.'+require('node:crypto').randomUUID();
+  fs.writeFileSync(tmp,JSON.stringify([...entries]),{flag:'wx',mode:0o600,flush:true});
+  try{fs.renameSync(tmp,file)}catch(err){fs.unlinkSync(tmp);throw err}
+ }
+ return {entries,save};
+}
 function touchPending(tracker,key,nowMs){
  const prev=tracker.get(key);
  const entry={firstSeenAt:prev?prev.firstSeenAt:new Date(nowMs).toISOString(),seenCount:prev?prev.seenCount+1:1};
  tracker.set(key,entry);
  return {...entry,stale:Math.max(0,nowMs-Date.parse(entry.firstSeenAt))>PENDING_STALE_MS};
 }
-function detectPendingEvaluation({codex,agy,dsh,mcode,agentRoot=process.env.ROUTELAB_AGENT_ROOT||'',scanAgentRoot=Boolean((agentRoot||process.env.ROUTELAB_AGENT_ROOT)&&!process.env.ROUTELAB_IN_PROBE),seenMap=defaultPendingTracker,nowMs=Date.now()}={}){
+function detectPendingEvaluation({codex,agy,dsh,mcode,agentRoot=process.env.ROUTELAB_AGENT_ROOT||'',scanAgentRoot=Boolean((agentRoot||process.env.ROUTELAB_AGENT_ROOT)&&!process.env.ROUTELAB_IN_PROBE),seenMap,nowMs=Date.now()}={}){
+ let tracker;
+ function touch(key){
+  if(seenMap===null)return {};
+  if(seenMap===undefined)tracker??=pendingTracker();
+  return touchPending(seenMap??tracker.entries,key,nowMs);
+ }
  let reg=null;
  try{reg=MF.loadModelRegistry()}catch{}
  const retiredSet=new Set(reg?.retired||[]);
@@ -87,14 +115,14 @@ function detectPendingEvaluation({codex,agy,dsh,mcode,agentRoot=process.env.ROUT
  const seenModel=new Set();
  for(const [poolId,src,isAgy] of [['codex',codex,false],['agy',agy,true],['dsh',dsh,false],['mcode',mcode,false]]){
   for(const rawId of Array.isArray(src?.models)?src.models:[]){
-   if(typeof rawId!=='string'||!rawId.trim()||MF.isForbiddenKey(rawId))continue;
+   if(!validName(rawId)||!rawId.trim()||MF.isForbiddenKey(rawId))continue;
    const famId=isAgy?MF.parseAgyModelId(rawId).familyId:rawId;
    if(retiredSet.has(rawId)||retiredSet.has(famId)||isNonAtomic(rawId))continue;
    if(!familyMap.has(famId)){
     const key=poolId+':'+famId;
     if(!seenModel.has(key)){
      seenModel.add(key);
-     const meta=seenMap?touchPending(seenMap,'model:'+key,nowMs):{};
+     const meta=touch('model:'+key);
      pendingModels.push({poolId,modelId:rawId,familyId:famId,...meta});
     }
    }
@@ -112,13 +140,14 @@ function detectPendingEvaluation({codex,agy,dsh,mcode,agentRoot=process.env.ROUT
      const name=entry.name.toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/i,'');
      if(!name||knownTokens.has(name)||name.startsWith('.'))continue;
      if(entry.isDirectory()||/\.(exe|cmd|bat)$/i.test(entry.name)){
-      const meta=seenMap?touchPending(seenMap,'cli:'+entry.name,nowMs):{};
+      const meta=touch('cli:'+entry.name);
       pendingClis.push({name:entry.name,source:'local_agent_dir',disposition:'pending_evaluation',...meta});
      }
     }
    }
   }catch{}
  }
+ tracker?.save();
  return {models:pendingModels.slice(0,40),clis:pendingClis.slice(0,20)};
 }
 const validName=x=>typeof x==='string'&&x.length<=120&&/^[\p{L}\p{M}\p{N}_ .:/+@()&,–\[\]-]+$/u.test(x);
