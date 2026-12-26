@@ -73,12 +73,20 @@ function advise({parts,question=''},opts,loaded=resources(opts)){
 }
 // Internal, read-only preview. Scopes are supplied by the operator, never MCP arguments.
 function previewWorkflow(ledger,{workflowId,workflowLimits},nodes,resets,opts){
+ const WF=require('./workflow.cjs');
  const shared=ledger.view({workflowId,workflowLimits,resets});
- const projection=require('./workflow.cjs').estimate(nodes,shared);
+ const projection=WF.estimate(nodes,shared);
  const {workflow,global}=shared;
  const fits=({calls,expected})=>!workflow.unknown&&calls<=Math.min(workflow.remaining.calls,global.remaining.calls??Infinity)&&
   expected<=Math.min(workflow.remaining.tokens,global.remaining.tokens??Infinity);
- const out={workflow,global,...projection,firstFits:fits(projection.first),fullFits:fits(projection.full),executed:false};
+ const budgetLookahead=WF.lookaheadWorkflowBudget(
+  {phase:opts?.phase??'proposals',level:opts?.level??'normal',allowPartialPhases:Boolean(opts?.partialPhaseOnly)},
+  shared,
+  {allowPartialPhases:Boolean(opts?.partialPhaseOnly)}
+ );
+ const out={workflow,global,...projection,firstFits:fits(projection.first),fullFits:fits(projection.full),
+  budgetLookahead,minFirstPassCalls:budgetLookahead.minCalls,tokenRange:budgetLookahead.tokens,
+  shortfall:budgetLookahead.shortfall,options:budgetLookahead.options,lookahead:budgetLookahead,executed:false};
  if(opts?.budgetView){
   const kernel=createKernel({ledger});
   out.lookahead=kernel.advise(
@@ -105,6 +113,10 @@ function workflowView(s,workflow,{busy,stopping,preview,result}){
   round:require('./workflow.cjs').roundOf(s),workflow,level:s.level,privacy:s.privacy,zeroDependencies:s.zeroDependencies,
   artifacts:s.artifacts.map(({phase,round,slot,pool,sha256})=>({phase,round,slot,pool,sha256})),reviews:s.reviews,
   ...(preview?{preview:{state:preview.state,reason:preview.reason,planId:preview.planId,
+   ...(preview.decision?{decision:preview.decision}:{}),
+   ...(preview.lookahead?{lookahead:preview.lookahead}:{}),
+   ...(preview.shortfall?{shortfall:preview.shortfall}:{}),
+   ...(preview.options?.length?{options:preview.options}:{}),
    ...(preview.collaborationType?{collaborationType:preview.collaborationType}:{}),
    ...(preview.routingReason?{routingReason:preview.routingReason}:{}),
    ...(preview.timeoutSeconds&&preview.timeoutSeconds<180?{timeoutHint:'长任务建议超时 ≥ 300 秒'}:{}),

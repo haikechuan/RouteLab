@@ -20,15 +20,17 @@ function roundOf(s){
 function transition(state,event){
  const e=event;
  if(!state){
-  fields(e,'type','workflowId','workflowLimits','requestHash',...['level','privacy','highRisk','zeroDependencies'].filter(k=>Object.hasOwn(e,k)));
+  fields(e,'type','workflowId','workflowLimits','requestHash',...['level','privacy','highRisk','zeroDependencies','allowPartialPhases'].filter(k=>Object.hasOwn(e,k)));
   requireState((e.level===undefined||['easy','normal','hard'].includes(e.level))&&
    (e.privacy===undefined||['local_only','any'].includes(e.privacy))&&
    (e.highRisk===undefined||typeof e.highRisk==='boolean')&&
-   (e.zeroDependencies===undefined||typeof e.zeroDependencies==='boolean'));
+   (e.zeroDependencies===undefined||typeof e.zeroDependencies==='boolean')&&
+   (e.allowPartialPhases===undefined||typeof e.allowPartialPhases==='boolean'));
   requireState(e.type==='create'&&digest(e.requestHash));
   checkWorkflow(e);
   return {workflowId:e.workflowId,workflowLimits:{...e.workflowLimits},requestHash:e.requestHash,revision:1,
-   level:e.level??'normal',privacy:e.privacy??'any',highRisk:e.highRisk??false,zeroDependencies:e.zeroDependencies??false,phase:'proposals',state:'ready',
+   level:e.level??'normal',privacy:e.privacy??'any',highRisk:e.highRisk??false,zeroDependencies:e.zeroDependencies??false,
+   allowPartialPhases:e.allowPartialPhases??false,phase:'proposals',state:'ready',
    version:0,reviewRound:0,executionRound:0,plans:[],artifacts:[],reviews:[],authors:[]};
  }
  const s=structuredClone(state);
@@ -121,6 +123,19 @@ function transition(state,event){
    fields(e,'type','evidenceHash');
    requireState(at('awaiting_handoff')&&digest(e.evidenceHash));
    s.handoffHash=e.evidenceHash;s.state='completed';
+   break;
+  case 'expand_budget':
+   fields(e,'type','workflowLimits');
+   requireState(at('ready')&&s.plans.length===0);
+   checkWorkflow({workflowId:s.workflowId,workflowLimits:e.workflowLimits});
+   requireState(e.workflowLimits.calls>=s.workflowLimits.calls&&e.workflowLimits.tokens>=s.workflowLimits.tokens&&
+    (e.workflowLimits.calls>s.workflowLimits.calls||e.workflowLimits.tokens>s.workflowLimits.tokens));
+   s.workflowLimits={...e.workflowLimits};
+   break;
+  case 'allow_partial_phases':
+   fields(e,'type','allowPartialPhases');
+   requireState(at('ready')&&typeof e.allowPartialPhases==='boolean');
+   s.allowPartialPhases=e.allowPartialPhases;
    break;
   case 'cancel':
    fields(e,'type');requireState(!at('running'));s.state='cancelled';break;
@@ -217,7 +232,7 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
  const policy=E.policy(limits);
  requireState(typeof scan==='function'&&typeof work==='function');
  let pending,busy=false,lastImplRoute=null;
- async function quote(request,format,signal){
+ async function quote(request,format,signal,{partialPhaseOnly=false}={}){
   const s=store.snapshot();
   requireState(s?.state==='ready'&&['md','txt','js','json','html','css','py'].includes(format));
   if(s.privacy==='local_only')return {state:'privacy_stop'};
@@ -228,13 +243,26 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
   const resets=E.resetsOf(telemetry);
   const shared=ledger.view({...scope,resets}),left=shared.workflow.remaining;
   if(shared.workflow.unknown)return {state:'reconciliation_required'};
+  const lookahead=lookaheadWorkflowBudget(s,shared,{
+   branchCount:branches.length,
+   level:s.level||'normal',
+   allowPartialPhases:Boolean(s.allowPartialPhases||partialPhaseOnly)
+  });
   const calls=Math.min(policy.maxCalls,left.calls,shared.global.remaining.calls??Infinity);
   const tokens=Math.min(policy.stopAfterTokens,left.tokens,shared.global.remaining.tokens??Infinity);
-  if(calls<branches.length||!tokens)return {state:'budget_stop'};
+  if(calls<branches.length||!tokens){
+   return {state:'budget_stop',decision:'HOLD_AND_ESCALATE',reason:'insufficient_workflow_budget',
+    lookahead,shortfall:lookahead.shortfall,options:lookahead.options};
+  }
+  if(!lookahead.feasible){
+   const blockedState=lookahead.bottleneck==='tokens'?'paused':'budget_stop';
+   return {state:blockedState,decision:'HOLD_AND_ESCALATE',reason:'insufficient_workflow_budget',
+    lookahead,shortfall:lookahead.shortfall,options:lookahead.options};
+  }
   const acceptance=s.phase==='acceptance';
   const selected=E.solveWorkflowWave({profile,ledger,limits:policy,telemetry,branches,shared},
    {calls,tokens,authors:s.authors,review,acceptance,minimum});
-  if(!selected)return {state:'paused',decision:'HOLD_AND_ESCALATE',reason:'no_eligible_combination'};
+  if(!selected)return {state:'paused',decision:'HOLD_AND_ESCALATE',reason:'no_eligible_combination',lookahead};
   const assignments=selected.map((x,i)=>{
    const ident=A.identityOf(x.pool,shared.poolGroups);
    return {
@@ -251,13 +279,13 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
   const collaborationType=A.collaborationKind(collabPools,shared.poolGroups);
   const round=roundOf(s);
   const intent={workflowId:s.workflowId,revision:s.revision,phase:s.phase,version:s.version,round,
-   planHash:s.planHash,collaborationType,assignments,limits:shared.workflow.limits,timeoutSeconds:policy.timeoutSeconds};
+   planHash:s.planHash,collaborationType,assignments,limits:shared.workflow.limits,timeoutSeconds:policy.timeoutSeconds,lookahead};
   return {intent,selected,inputHash:sha(JSON.stringify(intent)),scope,resets,revision:shared.revision,before:E.readings(telemetry)};
  }
- async function preview(request,{format='js',signal=new AbortController().signal}={}){
+ async function preview(request,{format='js',signal=new AbortController().signal,partialPhaseOnly=false}={}){
   requireState(!busy);busy=true;pending=null;
   try{
-   const q=await quote(request,format,signal);
+   const q=await quote(request,format,signal,{partialPhaseOnly});
    if(!q.intent)return q;
    const planId=randomUUID(),batchId=randomUUID();
    const decisions=q.intent.assignments.flatMap(x=>x.risks.map(r=>({
@@ -266,7 +294,7 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
      attempt:1,calls:1,maxTokens:x.reservedTokens,expectedTokens:x.expectedTokens})
    })));
    const plan={...q.intent,planId,batchId,decisions,state:decisions.length?'confirmation_required':'awaiting_confirmation'};
-   pending={plan,inputHash:q.inputHash,request,format,expires:Date.now()+900000};
+   pending={plan,inputHash:q.inputHash,request,format,partialPhaseOnly,expires:Date.now()+900000};
    return structuredClone(plan);
   }finally{busy=false}
  }
@@ -292,7 +320,7 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
  async function run(batchId,{signal=new AbortController().signal}={}){
   requireState(!busy&&pending&&pending.plan.batchId===batchId);
   busy=true;
-  const {plan,inputHash,request,format,expires}=pending;
+  const {plan,inputHash,request,format,partialPhaseOnly,expires}=pending;
   const {planId,phase}=plan;
   try{
    signal.throwIfAborted();
@@ -302,7 +330,7 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
    pending=null;
    strictWaveGrant(approval,plan);
    const sinceRevision=ledger.view().revision;
-   const q=await quote(request,format,signal);
+   const q=await quote(request,format,signal,{partialPhaseOnly});
    if(!q.intent)return q;
    if(q.inputHash!==inputHash||Date.now()>=expires)return {state:'replan_required'};
    signal.throwIfAborted();
@@ -404,4 +432,45 @@ function remainingStagesForPhase(phase){
  if(phase==='implementation')return [{role:'acceptance',count:1,criticality:'blocking'}];
  return [];
 }
-module.exports={transition,estimate,roundOf,MAX_ROUNDS,createWave,phaseToRole,remainingStagesForPhase};
+const LOOKAHEAD_OPTIONS=Object.freeze(['expand_budget','terminate','partial_phase_only']);
+function lookaheadWorkflowBudget(s,shared,{branchCount,level=s?.level||'normal',allowPartialPhases=Boolean(s?.allowPartialPhases)}={}){
+ const K=require('./routing-kernel.cjs');
+ const phase=s?.phase||'proposals';
+ const currentCalls=Number.isSafeInteger(branchCount)&&branchCount>0
+  ?branchCount:(['proposals','plan_review'].includes(phase)?2:1);
+ const futureStages=remainingStagesForPhase(phase);
+ const futureCalls=futureStages.reduce((n,st)=>n+st.count,0);
+ const minCalls=currentCalls+futureCalls;
+ const currentCrit=(phase==='implementation'||phase==='acceptance')&&(Boolean(s?.highRisk)||level==='hard')?'blocking':'normal';
+ const difficulty=LEVEL_DIFF_MAP[level]??'medium';
+ const memory5d=shared?.memory5d??null;
+ const rawStages=[
+  {phase,role:phaseToRole(phase),count:currentCalls,criticality:currentCrit},
+  ...futureStages.map(st=>({role:st.role,count:st.count,criticality:st.criticality??'normal'}))
+ ];
+ let expected=0;
+ const stages=rawStages.map(st=>{
+  const effort=st.criticality==='blocking'?'high':'low';
+  const est=K.estimateCost5D({memory5d,adapterId:'dsh',model:'*',role:st.role,difficulty,reasoningEffort:effort});
+  const stageExpected=st.count*est.tokens;
+  expected+=stageExpected;
+  return {
+   ...st,difficulty,reasoningEffort:effort,perCallTokens:est.tokens,
+   low:Math.round(stageExpected*0.65),expected:stageExpected,high:Math.round(stageExpected*1.4)
+  };
+ });
+ const tokens={low:Math.round(expected*0.65),expected,high:Math.round(expected*1.4)};
+ const availCalls=Math.min(shared?.workflow?.remaining?.calls??0,shared?.global?.remaining?.calls??Infinity);
+ const availTokens=Math.min(shared?.workflow?.remaining?.tokens??0,shared?.global?.remaining?.tokens??Infinity);
+ const shortfall={calls:Math.max(0,minCalls-availCalls),tokens:Math.max(0,tokens.expected-availTokens)};
+ const callsFeasible=availCalls>=minCalls;
+ const tokensFeasible=availTokens>=tokens.expected;
+ const feasible=allowPartialPhases?(availCalls>=currentCalls&&availTokens>0):(callsFeasible&&tokensFeasible);
+ const bottleneck=feasible?null:(!callsFeasible&&!tokensFeasible?'both':!callsFeasible?'calls':'tokens');
+ return {
+  viewMode:'explicit_stages',phase,currentCalls,futureCalls,minCalls,stages,tokens,
+  available:{calls:availCalls,tokens:availTokens},shortfall,feasible,bottleneck,
+  allowPartialPhases:Boolean(allowPartialPhases),options:feasible?[]:[...LOOKAHEAD_OPTIONS]
+ };
+}
+module.exports={transition,estimate,roundOf,MAX_ROUNDS,createWave,phaseToRole,remainingStagesForPhase,lookaheadWorkflowBudget};
