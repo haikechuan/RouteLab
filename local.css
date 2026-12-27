@@ -62,6 +62,16 @@ dialog{width:min(92%,550px);color:inherit;max-height:88vh;overflow:auto;padding:
 #flow-review pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;background:#f4f7fa;font-size:13px}
 #flow-review label{display:block;margin:14px 0}
 #flow-review input{width:auto;margin-right:8px}
+#feedback-dialog{width:min(94%,860px);overflow-wrap:anywhere}
+#feedback-dialog pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;background:#f4f7fa;font-size:12px;max-height:240px;overflow:auto}
+.fb-controls{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin:12px 0}
+.fb-controls label{display:flex;flex-direction:column;gap:4px;min-width:150px}
+.fb-optin{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 12px;background:#f4f7fa;border-radius:8px;margin:8px 0}
+.fb-optin small{margin-right:auto}
+.fb-check{display:block;margin:12px 0}
+.fb-check input{width:auto;margin-right:8px}
+#fb-status:not(:empty){padding:9px 14px;border-radius:8px;background:#fff1df;color:#7c461b;margin:10px 0}
+#fb-status.good:not(:empty){background:var(--pale);color:var(--brand)}
 dialog::backdrop{background:#102a2570}
 #scope{margin:14px 0}
 footer{border-top:1px solid var(--edge);padding:16px 0 30px}

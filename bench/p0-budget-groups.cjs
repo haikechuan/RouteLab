@@ -4,6 +4,8 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('nod
 const {randomUUID}=require('node:crypto'),{spawnSync}=require('node:child_process');
 const A=require('../adapters.cjs');
 const K=require('../routing-kernel.cjs');
+const MF=require('../model-filter.cjs');
+const {createRoutingKernel}=K;
 const R=require('../router.js');
 const {openLedger,validateGroupLimits}=require('../ledger.cjs');
 const {openWorkflowStore,hash}=require('../workflow-store.cjs');
@@ -191,6 +193,30 @@ async function testCollaborationTypeAndWaveSelect(root){
  const req='Design an offline ledger check';
  const dshOk={state:'ok',models:['deepseek-flash'],cliReady:true,loginState:'operator_confirmed',walletBinding:'unbound',capabilities:{structured:true}};
  const codexOk={state:'ok',models:['gpt-6.2-sol'],windows:[300,10080].map(minutes=>({minutes,remaining:90,reset:null}))};
+
+ const liveSnap=MF.buildRoutingSnapshot({
+  telemetry:{at:new Date().toISOString(),codex:{state:'missing',models:[],windows:[]},agy:{state:'missing',models:[],windows:[]},dsh:dshOk,dsh2:dshOk,ds:{state:'noKey',models:[]}},
+  enabledPools:new Set(['dsh','dsh2'])
+ });
+ assert.equal(liveSnap.pools.dsh2,undefined,'Live snapshot must not admit unregistered clone pool dsh2');
+
+ // Offline multi-window same-group collaboration via L1 kernel (no monkey-patching dispatchSnapshot).
+ const simLedger=openLedger({dir:path.join(root,'sim-same-group'),env:{},
+  poolGroups:{dsh:'acct-dsh',dsh2:'acct-dsh'},
+  budgetGroups:{'acct-dsh':{maxCalls:4,maxTokens:160000}}});
+ const simKernel=createRoutingKernel({ledger:simLedger});
+ const sameGroupPlan=simKernel.advise({role:'proposal',difficulty:'medium'},{
+  mode:'offline_sim',
+  candidates:[
+   {poolId:'dsh',adapterId:'dsh',budgetGroupId:'acct-dsh',model:'deepseek-flash',ability:88},
+   {poolId:'dsh2',adapterId:'dsh',budgetGroupId:'acct-dsh',model:'deepseek-flash',ability:88}
+  ],
+  workflowBudget:{calls:4,tokens:160000}
+ });
+ assert.equal(sameGroupPlan.decision,'ALLOW');
+ assert.equal(sameGroupPlan.selection.collaborationType,'same_group_multi_window');
+ assert.equal(sameGroupPlan.selection.budgetGroupId,'acct-dsh');
+ assert.equal(sameGroupPlan.selection.adapterId,'dsh');
 
  const makePreview=async(codexState,env={})=>{
   const origSnap=K.dispatchSnapshot;

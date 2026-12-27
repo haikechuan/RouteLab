@@ -249,6 +249,7 @@ function testGate4HardCapabilityEnumLock() {
       'strong-base': {
         vendor: 'minimax', pool: 'mcode', adapterId: 'mcode', slot: 'workhorse', status: 'active',
         thinkingMode: 'switchable', efforts: ['low'], defaultEffort: 'low',
+        contextWindow: 256000, maxOutput: 65536,
         costPer1M: { input: 0.2, output: 0.8, cacheRead: 0.05 }, quotaWeight: 0.3,
         specialties: ['coding'],
         rawBenchmarks: { terminalBench: { score: 75, version: '2026.12' } },
@@ -258,6 +259,7 @@ function testGate4HardCapabilityEnumLock() {
       'weak-soft-tag': {
         vendor: 'minimax', pool: 'mcode', adapterId: 'mcode', slot: 'workhorse', status: 'active',
         thinkingMode: 'switchable', efforts: ['low'], defaultEffort: 'low',
+        contextWindow: 256000, maxOutput: 65536,
         costPer1M: { input: 0.5, output: 2.0, cacheRead: 0.1 }, quotaWeight: 0.5,
         specialties: ['fast_cn_edit', 'super_magic_tag'],
         rawBenchmarks: { terminalBench: { score: 65, version: '2026.12' } },
@@ -267,6 +269,7 @@ function testGate4HardCapabilityEnumLock() {
       'weak-hard-vision': {
         vendor: 'minimax', pool: 'mcode', adapterId: 'mcode', slot: 'workhorse', status: 'active',
         thinkingMode: 'switchable', efforts: ['low'], defaultEffort: 'low',
+        contextWindow: 256000, maxOutput: 65536,
         costPer1M: { input: 0.5, output: 2.0, cacheRead: 0.1 }, quotaWeight: 0.5,
         specialties: ['vision'],
         rawBenchmarks: { terminalBench: { score: 65, version: '2026.12' } },
@@ -284,6 +287,25 @@ function testGate4HardCapabilityEnumLock() {
   });
   assert(g.standby.some(x => x.familyId === 'weak-soft-tag' && x.dominatedBy === 'strong-base'), 'Soft tag must NOT prevent Pareto dominance');
   assert(g.active.some(x => x.familyId === 'weak-hard-vision'), 'Hard capability enum (vision) MUST be protected');
+
+  // Missing explicit raw windows MUST NOT serve as dominance evidence
+  const regMissing = structuredClone(reg);
+  for (const id of ['strong-base', 'weak-soft-tag']) {
+    delete regMissing.families[id].contextWindow;
+    delete regMissing.families[id].maxOutput;
+  }
+  const gMissing = MF.filterPoolModels({
+    poolId: 'mcode', adapterId: 'mcode',
+    rawModels: ['strong-base', 'weak-soft-tag'],
+    protocolCheck: { headless: true, disableToolsVerified: true, officialUsageReceipt: true },
+    registry: regMissing,
+    adapterFingerprints: fps
+  });
+  assert(gMissing.active.some(x => x.familyId === 'weak-soft-tag'), 'Missing raw windows must keep weak-soft-tag active');
+  assert(!gMissing.standby.some(x => x.familyId === 'weak-soft-tag'), 'Missing raw windows must not place weak-soft-tag in standby');
+  const missCover = MF.satisfiesCapabilityAndWindowCover(regMissing.families['strong-base'], regMissing.families['weak-soft-tag']);
+  assert.equal(missCover.ok, false);
+  assert.equal(missCover.reason, 'incomparable_missing_raw_window');
 }
 
 function testCanaryColdStartAndAdapterFaultIsolation(base) {
@@ -311,8 +333,8 @@ function testCanaryColdStartAndAdapterFaultIsolation(base) {
     schemaVersion: 2, verifiedAt: '2026-12-25', retired: [], nonAtomicPatterns: ['orchestrator'],
     families: {
       'MiniMax-Canary': {
-        vendor: 'minimax', pool: 'mcode', adapterId: 'mcode', slot: 'frontier', status: 'active',
-        thinkingMode: 'switchable', efforts: ['high'], defaultEffort: 'high',
+        vendor: 'minimax', pool: 'mcode', adapterId: 'mcode', slot: 'workhorse', status: 'active',
+        thinkingMode: 'switchable', efforts: ['low'], defaultEffort: 'low',
         costPer1M: { input: 0.1, output: 0.3, cacheRead: 0.02 }, quotaWeight: 0.2,
         specialties: ['coding'], rawBenchmarks: { terminalBench: { score: 90, version: '2026.12' } },
         sources: ['https://example.com/c'],
@@ -351,8 +373,33 @@ function testCanaryColdStartAndAdapterFaultIsolation(base) {
   const gradSnap = MF.buildRoutingSnapshot({ telemetry: tel, ledgerView: l2.view(), registry: cReg, nowMs: now, adapterFingerprints: fps });
   const gEntry = gradSnap.pools.mcode.activeFamilies.find(f => f.familyId === 'MiniMax-Canary');
   assert.equal(gEntry.stage, 'active_eligible');
-  const gradHard = R.solveWaveV2([{ text: '重构并发事务', role: 'backend', level: 'hard', highRisk: true, preferredPool: 'mcode' }], gradSnap);
-  assert(gradHard.assignments[0], 'Graduated model should serve hard/highRisk tasks');
+  // Negative case: graduating a workhorse/low model removes canary_low_risk_only,
+  // but it must still be rejected on hard/highRisk by the pass-probability risk gate.
+  const gradHardLow = R.solveWaveV2([{ text: '重构并发事务', role: 'backend', level: 'hard', highRisk: true, preferredPool: 'mcode' }], gradSnap);
+  assert.equal(gradHardLow.assignments[0], null);
+  assert.equal(gradHardLow.unassignable[0].reason, 'below_min_pass');
+
+  // Positive case: a frontier/high canary is blocked while canary, then admitted on hard/highRisk after 3 confirmed calls.
+  const dir3 = path.join(base, 'ledger-canary-grad-frontier');
+  const l3 = openLedger({ dir: dir3, env: {}, clock: () => now });
+  const fReg = structuredClone(cReg);
+  fReg.families['MiniMax-Canary'].slot = 'frontier';
+  fReg.families['MiniMax-Canary'].efforts = ['high'];
+  fReg.families['MiniMax-Canary'].defaultEffort = 'high';
+  const freshFrontier = MF.buildRoutingSnapshot({ telemetry: tel, registry: fReg, nowMs: now, adapterFingerprints: fps });
+  const blockedFrontier = R.solveWaveV2([{ text: '重构并发事务', role: 'backend', level: 'hard', highRisk: true, preferredPool: 'mcode' }], freshFrontier);
+  assert.equal(blockedFrontier.assignments[0], null);
+  assert.equal(blockedFrontier.unassignable[0].reason, 'canary_low_risk_only');
+  for (let i = 0; i < 3; i++) {
+    now += 1000;
+    const id = randomUUID() + ':1:1';
+    assert.equal(l3.reserve({ id, pool: 'mcode', tokens: 2000, estimate: 1500, model: 'MiniMax-Canary', familyId: 'MiniMax-Canary' }), 'reserved');
+    l3.submit(id, { id: 'mcode' });
+    assert.equal(l3.settleCall(id, { state: 'confirmed', tokens: 1200, inputTokens: 900, outputTokens: 300, usageSource: 'official_receipt' }).ok, true);
+  }
+  const gradFrontier = MF.buildRoutingSnapshot({ telemetry: tel, ledgerView: l3.view(), registry: fReg, nowMs: now, adapterFingerprints: fps });
+  const gradHard = R.solveWaveV2([{ text: '重构并发事务', role: 'backend', level: 'hard', highRisk: true, preferredPool: 'mcode' }], gradFrontier);
+  assert(gradHard.assignments[0], 'Graduated frontier/high model should serve hard/highRisk tasks');
 }
 
 function testIncrementalPartitionAndPendingTtl(base) {

@@ -21,3 +21,10 @@ node_modules/
 .routelab-runs/
 *.bak
 *.tmp
+
+# Local report files and usage counters
+feedback-exports/
+routelab-feedback-report-v1.json
+routelab-feedback-report-v1.md
+feedback-optin-counters.json
+.tmp-optin-*

@@ -160,7 +160,7 @@ function session(opts={}){
    if(!fields(args,['planId'])||!saved.has(planId))throw Error('没有此计划。请使用本进程返回的 planId。');
    data=saved.get(planId);
   }
-  const answer=B.advise(data,{...current,planId},loaded);
+  const answer=B.advise(data,{...current,planId,isReplan:name==='routelab_replan'},loaded);
   if(!saved.has(planId)){
    if(!opts.preview&&!opts.runner){
    // Replanning only needs role, level, dependency and the token estimate derived from text.

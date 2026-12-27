@@ -15,6 +15,9 @@ const help='RouteLab '+version+'\n'+
   '  node cli.cjs --apply-fact-proposal 提案.json [--confirm-diff 摘要] [--ack-anomaly] [--verify] [--registry 文件] [--snapshot-dir 目录]\n'+
   '  node cli.cjs --verify-model <poolId:modelId> [--effort 强度] [--dry-run] [--registry 文件] [--snapshot-dir 目录]\n'+
   '  node cli.cjs --rollback-registry [--snapshot 快照名] [--registry 文件] [--snapshot-dir 目录]\n'+
+  '  node cli.cjs --export-feedback [--local-details] [--format both|json|md] [--out 独立输出目录] [--window all|30d|7d] [--baseline-model 旗舰模型族] [--ledger-dir 目录]\n'+
+  '  默认仅输出区间摘要。--local-details 含精确用量，请勿上传本机详报。\n'+
+  '  node cli.cjs --feedback-plan-stats <status|on|off|reset>\n'+
   '  node cli.cjs --help | --version\n'+
   '--alma 额外读取本机 Alma 模型与月度用量，默认不访问宿主接口。\n'+
   '默认采集本机资源。单独指定 --profile 时只读取快照。--scan 和 --desktop 总会采集。\n'+
@@ -30,7 +33,9 @@ function options(args){
    board:flag,alma:flag,gateway:flag,execute:{type:'string'},autoloop:{type:'string'},
    'fact-requests':flag,'apply-fact-proposal':{type:'string'},'confirm-diff':{type:'string'},
    'ack-anomaly':flag,verify:flag,'verify-model':{type:'string'},model:{type:'string'},effort:{type:'string'},'dry-run':flag,
-   'rollback-registry':flag,snapshot:{type:'string'},registry:{type:'string'},'snapshot-dir':{type:'string'}
+   'rollback-registry':flag,snapshot:{type:'string'},registry:{type:'string'},'snapshot-dir':{type:'string'},
+   'export-feedback':flag,'local-details':flag,format:{type:'string'},out:{type:'string'},window:{type:'string'},
+   'baseline-model':{type:'string'},'ledger-dir':{type:'string'},'feedback-plan-stats':{type:'string'}
   }});
  }catch{
   // Parser diagnostics may contain an accidentally supplied task or credential.
@@ -39,11 +44,21 @@ function options(args){
  const {values:v,tokens}=parsed;
  const names=tokens.filter(t=>t.kind==='option').map(t=>t.name);
  if(new Set(names).size!==names.length)throw Error('不允许重复指定参数。');
- if(v.help||v.version||v.autoloop!==undefined){
-  if(names.length!==1)throw Error('帮助、版本与宿主模式必须单独使用。');
+ if(v.help||v.version||v.autoloop!==undefined||v['feedback-plan-stats']!==undefined){
+  if(names.length!==1)throw Error('帮助、版本、宿主模式与纯规划统计开关必须单独使用。');
+  if(v['feedback-plan-stats']!==undefined&&!['status','on','off','reset'].includes(v['feedback-plan-stats']))
+   throw Error('无效 --feedback-plan-stats 参数，可选值：status、on、off、reset。');
   return v;
  }
- const modes=['config','codex','dsh','scan','desktop','stdin','fact-requests','apply-fact-proposal','verify-model','rollback-registry'].filter(name=>v[name]!==undefined&&v[name]!==false);
+ const modes=['config','codex','dsh','scan','desktop','stdin','fact-requests','apply-fact-proposal','verify-model','rollback-registry','export-feedback'].filter(name=>v[name]!==undefined&&v[name]!==false);
+ const exportOpts=['local-details','format','out','window','baseline-model','ledger-dir'];
+ if(!v['export-feedback']&&exportOpts.some(k=>v[k]!==undefined))throw Error('--local-details、--format、--out、--window、--baseline-model、--ledger-dir 仅用于 --export-feedback。');
+ if(v['export-feedback']){
+  const forbidden=['demo','live','verified-only','profile','alma','board','gateway','execute','dry-run','confirm-diff','ack-anomaly','verify','snapshot','registry','snapshot-dir','effort','model'];
+  if(forbidden.some(k=>v[k]!==undefined&&v[k]!==false))throw Error('--export-feedback 与采集、模拟、执行或注册表写参数互斥。');
+  if(v.format!==undefined&&!['both','json','md'].includes(v.format))throw Error('无效 --format 参数，可选值：both、json、md。');
+  if(v.window!==undefined&&!['all','30d','7d'].includes(v.window))throw Error('无效 --window 参数，可选值：all、30d、7d。');
+ }
  if(v['dry-run']){
   require('./registry-ops.cjs').checkDryRun({dryRun:true,confirmDiff:v['confirm-diff'],snapshotDir:v['snapshot-dir'],
    snapshotFile:v.snapshot,verify:v.verify,rollback:v['rollback-registry'],write:v.execute!==undefined,ackAnomaly:v['ack-anomaly']});
@@ -54,14 +69,15 @@ function options(args){
  if(modes.length>1)throw Error('请只选一个输出或输入模式。');
  if([v.demo,v.live,v['verified-only']].filter(Boolean).length>1)throw Error('资源来源选项互斥。');
  for(const [key,label] of [
-  ['profile','配置路径'],['apply-fact-proposal','提案文件路径'],['registry','注册表路径'],['snapshot-dir','快照目录']
+  ['profile','配置路径'],['apply-fact-proposal','提案文件路径'],['registry','注册表路径'],['snapshot-dir','快照目录'],
+  ['out','输出目录'],['ledger-dir','账本目录']
  ]){
   if(v[key]!==undefined){
    if(!v[key].trim()||/[\x00-\x1f\x7f]/.test(v[key]))throw Error('请提供有效的'+label+'。');
    v[key]=path.resolve(v[key]);
   }
  }
- if(v.demo&&(v.profile||v.scan||v.desktop||v.alma||v['fact-requests']||v['apply-fact-proposal']||v['verify-model']||v['rollback-registry']))throw Error('模拟模式与本机采集、配置文件互斥。');
+ if(v.demo&&(v.profile||v.scan||v.desktop||v.alma||v['fact-requests']||v['apply-fact-proposal']||v['verify-model']||v['rollback-registry']||v['export-feedback']))throw Error('模拟模式与本机采集、配置文件互斥。');
  if(v.gateway&&(!(v.config||v.codex||v.dsh)||names.length!==2))throw Error('--gateway 仅与一种宿主配置输出选项搭配。');
  if(v.execute!==undefined){
   if(!(v.config||v.codex||v.dsh)||v.demo||!v.execute.trim())throw Error('--execute 仅用于打印本机执行配置。');
@@ -155,6 +171,9 @@ async function main(args){
  const v=options(args);
  if(v.help)return help;
  if(v.version)return version;
+ if(v['feedback-plan-stats']!==undefined){
+  return JSON.stringify(require('./feedback-export.cjs').managePlanOnlyOptIn({op:v['feedback-plan-stats']}),null,2);
+ }
  if(v['fact-requests']){
   const MF=require('./model-filter.cjs');
   const reg=v.registry?MF.loadModelRegistry(v.registry):MF.loadModelRegistry();
@@ -194,6 +213,31 @@ async function main(args){
   const ops=require('./registry-ops.cjs');
   return JSON.stringify(ops.rollbackModelRegistry({...regOpts(v),...(v.snapshot?{snapshotFile:v.snapshot}:{})}),null,2);
  }
+ if(v['export-feedback']){
+  const FE=require('./feedback-export.cjs');
+  const format=v.format||'both';
+  const res=FE.exportFeedbackToDir({
+   ...(v['ledger-dir']?{ledgerDir:v['ledger-dir']}:{}),
+   ...(v.out?{outDir:v.out}:{}),
+   format,
+   localDetails:v['local-details']===true,
+   window:v.window||'all',
+   ...(v['baseline-model']?{baselineModel:v['baseline-model']}:{})
+  });
+  if(v.out){
+   return JSON.stringify({
+    ok:true,
+    written:res.written,
+    jsonSha256:res.jsonSha256,
+    mdSha256:res.mdSha256,
+    schemaVersion:res.report.schemaVersion,
+    localOnly:v['local-details']===true
+   },null,2);
+  }
+  if(format==='md')return res.mdText.trimEnd();
+  if(format==='json')return res.jsonText.trimEnd();
+  return JSON.stringify({ok:true,schemaVersion:res.report.schemaVersion,report:res.report},null,2);
+ }
  if(v.config||v.codex||v.dsh)return config(v);
  return plan(v);
 }
@@ -202,6 +246,8 @@ if(require.main===module){
  main(args).then(out=>{if(out!==undefined)console.log(out)}).catch(err=>{
   if(args.some(a=>a==='--autoloop'||a.startsWith('--autoloop='))){
    console.log(JSON.stringify({error:'RouteLab 未生成建议。请检查规则、上下文与本地配置。未执行任务。'}));
-  }else{console.error(err.message);process.exitCode=1}
+  }else{const exporting=args.some(a=>/^--(?:export-feedback|feedback-plan-stats|local-details)(?:=|$)/.test(a));
+   const safe=exporting&&err?.syscall?'本机反馈文件读写失败，请检查目录权限。':err.message;
+   console.error(safe);process.exitCode=Number.isInteger(err?.exitCode)?err.exitCode:1}
  });
 }

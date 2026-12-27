@@ -444,6 +444,21 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
     r.before=q.before;r.after=after;
     r.quotaSample=measureQuota(ledger,r,q.before,after,sinceRevision,receipts.length>1);
    }
+   if(phase==='implementation'&&q.intent.incrementalContext&&holds.length===1&&receipts[0]?.usageStatus==='confirmed'&&typeof ledger.recordReworkCompression==='function'){
+    const ic=q.intent.incrementalContext;
+    ledger.recordReworkCompression({
+     id:holds[0].id,
+     round:plan.round,
+     baselineBytes:ic.baselineBytes,
+     incrementalBytes:ic.incrementalBytes,
+     savedBytes:ic.savedBytes,
+     baselineTokens:ic.baselineTokens,
+     incrementalTokens:ic.incrementalTokens,
+     estimatedSavedTokens:ic.estimatedSavedTokens??ic.savedTokens,
+     droppedDefects:ic.droppedDefects??0,
+     estimator:ic.estimator??'utf8_bytes_div_3_payload_delta'
+    });
+   }
    const unaccountedCalls=receipts.filter(r=>r.usageStatus==='unknown').length;
    const confirmedTokens=receipts.reduce((n,r)=>n+(r.usage?.total??0),0);
    const reason=unaccountedCalls?'reconciliation_required':signal.aborted?'cancelled':interrupted?'interrupted':

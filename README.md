@@ -4,9 +4,9 @@ RouteLab 把同一批子任务分配给本机可用的 Coding Agent。当前会�
 
 本版内置[七种角色与旧配置迁移](调度规则说明.md)，每轮最多六项任务。支持[单池单次放行](EXECUTION.md)和[分池账本](LEDGER.md)。DeepSeek Harness 的登录与独立余额查询需分别核对，详见[适配器说明](ADAPTERS.md)。首次试用请指定独立的 `ROUTELAB_HOME`，避免新旧服务共写同一账本。
 
-**v1.0.0 正式版** · [运行版本](package.json) · [版本变化与回档](CHANGELOG.md) · [下阶段清单](NEXT.md) · [测试数据和下一步](验证报告.md) · [基准原始数据](bench/results.json)
+**v1.1.0-preview.1 本地预览版** · [运行版本](package.json) · [版本变化与回档](CHANGELOG.md) · [下阶段清单](NEXT.md) · [测试数据和下一步](验证报告.md) · [v1.0.0 基准原始数据](bench/results.json)
 
-当前已实机验证平台：**Windows（Windows x64 / Node.js 24+）**。macOS / Linux 真机实测列入 `v1.1` 路线图。
+本预览版仅使用离线样例验证。以下 v1.0.0 实机记录只说明历史验证范围。
 
 本仓库采用 [MITNC-1.0 (MIT + NO CLAUDE)](LICENSE) 源码可用协议。使用和再分发前请阅读完整条款，尤其是第 2 条的排除范围。协议原文来自 [the-shop/mitnc](https://github.com/the-shop/mitnc)。
 
@@ -68,7 +68,22 @@ v0.6.0 起，先看进度中的 `unaccountedCalls`。一次调用已提交但缺
 
 在 v0.4.0 的 Windows Alma 会话中，DeepSeek Flash 完成拆解，Antigravity 生成计算脚本。首步实际用量触发切换，Codex 接手网页并引用脚本。该例使用单独设置的测试阈值，详见[工程记录](验证报告.md)。该历史样例未使用 DSH。v0.8 的 DSH 与 Codex 实测见[本版记录](验证报告.md)。
 
-## v1.0.0 已知边界与 v1.1 路线图
+## 本地反馈和隐私
+
+在本机实验台选择「导出反馈」，先查看摘要。默认只给出已确认调用次数区间和质量反馈覆盖区间，少于 3 次不显示调用区间。已反馈与未反馈两组都至少有 3 次时才显示覆盖区间。7 天和 30 天都按 UTC 自然日计算，包含今天。
+
+需要核对账单时，单独勾选「本机详报」。详报含精确 Token、费用、使用日期、环境和低频保护后的模型分组。JSON 还含配额指标。五小时、七天两个窗口分别需要至少 3 个有效样本。预览后若内容改变，请重新确认。公开反馈只写问题描述和合成示例，勿上传详报、原始日志或账户截图。
+
+```sh
+node cli.cjs --export-feedback --format md --window 7d
+node cli.cjs --feedback-plan-stats status
+```
+
+命令行默认将摘要输出到标准输出。只有显式加 `--local-details` 才生成详报，避免把它输出到共享终端或 CI 日志。需要落盘时加 `--out` 和本机独立目录的绝对路径，目录必须在 Git 工作区、账本和注册表之外。不会覆盖同名文件，不会自动联网或发送报告。
+
+仅规划统计默认关闭。`--feedback-plan-stats on` 开启聚合计数，`off` 停止新增且保留历史，`reset` 清空计数并保持开关状态。计数与账本分开存放。精确统计仅进入本机详报。
+
+## v1.0.0 已知边界与后续路线图
 
 - **已验证平台声明**：`v1.0.0` 当前仅在 **Windows x64（Node.js 24+）** 完成实机验证；macOS / Linux 跨平台真机实测列入 `v1.1`，不声明未实测平台结论。
 - **Wave 2 Phase 2B 复验结果**：全部 **13/13** active 已登记模型（9/9 非 Codex + 4/4 Codex）均已完成 `strict-1shot-v2` 实机复验并落盘签章，详见 [reports/wave2-13models-reverify.json](reports/wave2-13models-reverify.json)。

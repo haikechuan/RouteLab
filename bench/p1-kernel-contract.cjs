@@ -21,6 +21,12 @@ function testStandaloneClosedLoop(root){
  const kernel=B.createKernel({ledger});
  const simCands=[{poolId:'dsh',adapterId:'dsh',budgetGroupId:'grp-main',model:'deepseek-flash',ability:90,availableEfforts:['off','low','high']}];
 
+ // 0) Default live mode without verified snapshot MUST HOLD_AND_ESCALATE (never fabricate candidates).
+ const liveNoSnap=B.adviseTask(kernel,{role:'proposal',difficulty:'medium',criticality:'normal',runId:'live-neg'},
+  {workflowBudget:{calls:10,tokens:200000}});
+ assert.equal(liveNoSnap.decision,'HOLD_AND_ESCALATE');
+ assert.equal(liveNoSnap.selection,null);
+
  // 1) Mock orchestrator calls advise -> reserve -> submit -> settle(confirmed) -> recordQualityFeedback.
  const call1=key();
  const plan1=B.adviseTask(kernel,{role:'proposal',difficulty:'medium',criticality:'normal',runId:'mock-1',meta:{traceId:'t-1'}},

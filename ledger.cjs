@@ -27,6 +27,7 @@ const DRIFT_WINDOW_SIZE=8;
 const DRIFT_RESIDUAL_THRESHOLD=-0.18;
 const DRIFT_COOLDOWN_MS=24*60*60*1000;
 const ALL_EFFORTS_V2=Object.freeze(['off','minimal','low','medium','high','xhigh','max','ultra']);
+const REWORK_ESTIMATORS=Object.freeze(['utf8_bytes_div_3_payload_delta']);
 const round4=n=>Math.round(n*10000)/10000;
 const envSlug=id=>id.toUpperCase().replace(/[^A-Z0-9]/g,'_');
 const getOrSet=(map,key,make)=>{if(!map.has(key))map.set(key,make());return map.get(key)};
@@ -214,7 +215,8 @@ const hash=raw=>createHash('sha256').update(raw).digest('hex');
 const terminal=r=>['confirmed','not_submitted'].includes(r.state);
 const zero=()=>({calls:0,tokens:0,apiCents:0});
 const integer=(n,max=1e12)=>Number.isSafeInteger(n)&&n>=0&&n<=max;
-const corrupt=()=>{throw Error('共享账本异常，已停止派单。请保留原目录并核对记录。')};
+const corrupt=()=>{throw codedError('共享账本异常，已停止派单。请保留原目录并核对记录。','LEDGER_CORRUPT')};
+const eventFileName=i=>String(i).padStart(9,'0');
 const keys=(obj,list)=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&
  Object.keys(obj).length===list.length&&list.every(k=>Object.hasOwn(obj,k));
 const allowedKeys=(obj,req,opt=[])=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&
@@ -577,6 +579,19 @@ function apply(s,e){
   if(d.delta7d!==undefined&&!validBurn(d.delta7d))corrupt();
   if(d.pct5hPer10k===undefined&&d.pct7dPer10k===undefined)corrupt();
   s.quotaSamples.push({id,at,...d});
+ }else if(type==='rework_compression'){
+  if(!allowedKeys(d,['round','baselineBytes','incrementalBytes','savedBytes','baselineTokens','incrementalTokens','estimatedSavedTokens','droppedDefects','estimator'])||
+    !integer(d.round,100)||d.round<2||
+    !integer(d.baselineBytes,1e9)||!integer(d.incrementalBytes,1e9)||!integer(d.savedBytes,1e9)||
+    d.baselineBytes!==d.incrementalBytes+d.savedBytes||
+    !integer(d.baselineTokens,1e9)||!integer(d.incrementalTokens,1e9)||!integer(d.estimatedSavedTokens,1e9)||
+    d.estimatedSavedTokens>d.baselineTokens||
+    !integer(d.droppedDefects,10000)||
+    !REWORK_ESTIMATORS.includes(d.estimator))corrupt();
+  if(!s.reworkCompressionIds.has(id)){
+   s.reworkCompressionIds.add(id);
+   s.reworkCompressions.push({id,at,...d});
+  }
  }else{
   if(!r||terminal(r))corrupt();
   if(type==='confirmed'&&at>=s.until){s.from=at;s.until=at+PERIOD}
@@ -774,6 +789,25 @@ function consume(grant,{id,model,effort,task}){
  grants.delete(grant);
  return g.id===id&&g.model===model&&g.effort===effort&&g.task===task;
 }
+function readJournalReadOnly(dir=path.join(home(),'ledger')){
+ const s={seq:0,at:0,prev:'start',records:new Map(),poolWindows:new Map(),groupWindows:new Map(),owners:new Map(),flows:new Map(),qualityEvents:[],qualityIds:new Set(),quotaSamples:[],reworkCompressions:[],reworkCompressionIds:new Set(),until:0};
+ const root=ensure(dir,false);
+ if(!root)return {exists:false,root:null,state:s};
+ const list=fs.readdirSync(root);
+ const files=list.filter(f=>/^\d{9}\.json$/.test(f)).sort();
+ if(list.some(f=>!/^(\d{9}\.(?:json|ok)|\.pending-[a-f0-9-]{36})$/.test(f)||
+  (f.endsWith('.ok')&&Number(f.slice(0,9))>files.length))||files.length>50000)corrupt();
+ for(const f of files){
+  if(f!==eventFileName(s.seq+1)+'.json')corrupt();
+  const file=path.join(root,f),st=fs.lstatSync(file);
+  if(!st.isFile()||st.size>2048)corrupt();
+  const raw=fs.readFileSync(file,'utf8');
+  let record;try{record=JSON.parse(raw)}catch{corrupt()}
+  if(!keys(record,['event','digest'])||hash(JSON.stringify(record.event))!==record.digest)corrupt();
+  apply(s,record.event);
+ }
+ return {exists:true,root,state:s};
+}
 function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIsolated,env=process.env,budgetGroups,poolGroups}={}){
  const supplied=limits!==undefined||poolIsolated===false;
  const resolvedLimits=limits??caps(env);
@@ -815,25 +849,8 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
  const resolveIdentity=pool=>A.identityOf(pool,poolGroupMap);
  const options={poolIsolated:isolated,env,totals,poolGroupMap,groupConfigs};
  let highest=0;
- const name=i=>String(i).padStart(9,'0');
  function read(){
-  const s={seq:0,at:0,prev:'start',records:new Map(),poolWindows:new Map(),groupWindows:new Map(),owners:new Map(),flows:new Map(),qualityEvents:[],qualityIds:new Set(),quotaSamples:[],until:0};
-  const root=ensure(dir,false);
-  if(root){
-   const list=fs.readdirSync(root);
-   const files=list.filter(f=>/^\d{9}\.json$/.test(f)).sort();
-   if(list.some(f=>!/^(\d{9}\.(?:json|ok)|\.pending-[a-f0-9-]{36})$/.test(f)||
-    (f.endsWith('.ok')&&Number(f.slice(0,9))>files.length))||files.length>50000)corrupt();
-   for(const f of files){
-    if(f!==name(s.seq+1)+'.json')corrupt();
-    const file=path.join(root,f),st=fs.lstatSync(file);
-    if(!st.isFile()||st.size>2048)corrupt();
-    const raw=fs.readFileSync(file,'utf8');
-    let record;try{record=JSON.parse(raw)}catch{corrupt()}
-    if(!keys(record,['event','digest'])||hash(JSON.stringify(record.event))!==record.digest)corrupt();
-    apply(s,record.event);
-   }
-  }
+  const {state:s}=readJournalReadOnly(dir);
   if(s.seq<highest)corrupt();
   highest=s.seq;
   return s;
@@ -846,7 +863,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    if(!op.event)return op.result;
    const event={seq:s.seq+1,prev:s.prev,at,...op.event};
    apply(s,event);
-   const file=path.join(root,name(event.seq)),tmp=path.join(root,'.pending-'+randomUUID());
+   const file=path.join(root,eventFileName(event.seq)),tmp=path.join(root,'.pending-'+randomUUID());
    const fd=fs.openSync(tmp,'wx',0o600);
    try{
     try{fs.writeFileSync(fd,JSON.stringify({event,digest:s.prev}));fs.fsyncSync(fd)}finally{fs.closeSync(fd)}
@@ -1153,7 +1170,22 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
     result:{ok:true,recorded:true,pool,familyId:normFamily,pct5hPer10k,pct7dPer10k}};
   });
  }
- return {reserve,reserveCall,reserveWave,closeInterrupted,submit,settle,settleCall,recordQualityFeedback,recordAdapterFault,recordQuotaSample,view,recover,poolIsolated:isolated};
+ function recordReworkCompression({id,round,baselineBytes,incrementalBytes,savedBytes,baselineTokens,incrementalTokens,estimatedSavedTokens,droppedDefects=0,estimator='utf8_bytes_div_3_payload_delta'}={}){
+  assertCallId(id,'无效返工压缩编号。');
+  if(!integer(round,100)||round<2)throw codedError('无效返工轮次。','INVALID_SAFE_INTEGER');
+  if(!integer(baselineBytes,1e9)||!integer(incrementalBytes,1e9)||!integer(savedBytes,1e9)||baselineBytes!==incrementalBytes+savedBytes)
+   throw codedError('无效返工压缩字节指标。','INVALID_SAFE_INTEGER');
+  if(!integer(baselineTokens,1e9)||!integer(incrementalTokens,1e9)||!integer(estimatedSavedTokens,1e9)||estimatedSavedTokens>baselineTokens)
+   throw codedError('无效返工压缩 Token 指标。','INVALID_SAFE_INTEGER');
+  if(!integer(droppedDefects,10000))throw codedError('无效被过滤缺陷数。','INVALID_SAFE_INTEGER');
+  if(!REWORK_ESTIMATORS.includes(estimator))throw codedError('无效返工压缩估算器标识。','INVALID_ESTIMATOR');
+  const data={round,baselineBytes,incrementalBytes,savedBytes,baselineTokens,incrementalTokens,estimatedSavedTokens,droppedDefects,estimator};
+  return change(s=>{
+   if(s.reworkCompressionIds.has(id))return {result:{ok:true,id,duplicate:true,recorded:false}};
+   return {event:{id,type:'rework_compression',data},result:{ok:true,id,recorded:true}};
+  });
+ }
+ return {dir,reserve,reserveCall,reserveWave,closeInterrupted,submit,settle,settleCall,recordQualityFeedback,recordAdapterFault,recordQuotaSample,recordReworkCompression,view,recover,poolIsolated:isolated};
 }
-module.exports={openLedger,checkWorkflow,consume,home,ensure,PERIOD,estimateBand,taskBand,outputPrior,poolCap,validateGroupLimits,USAGE_SOURCES,LEARNABLE_SOURCES,
- ROLE_GROUPS,QUALITY_SIGNAL_SOURCES,FAULT_KINDS,CANARY_GRADUATION_CALLS,CANARY_TRIP_FAULTS,DRIFT_WINDOW_SIZE,DRIFT_RESIDUAL_THRESHOLD,DRIFT_COOLDOWN_MS,trimmedMedian7,roleToGroup,normalizeFamilyId};
+module.exports={openLedger,readJournalReadOnly,checkWorkflow,consume,home,ensure,PERIOD,estimateBand,taskBand,outputPrior,poolCap,validateGroupLimits,USAGE_SOURCES,LEARNABLE_SOURCES,
+ ROLE_GROUPS,QUALITY_SIGNAL_SOURCES,FAULT_KINDS,REWORK_ESTIMATORS,CANARY_GRADUATION_CALLS,CANARY_TRIP_FAULTS,DRIFT_WINDOW_SIZE,DRIFT_RESIDUAL_THRESHOLD,DRIFT_COOLDOWN_MS,trimmedMedian7,roleToGroup,normalizeFamilyId};

@@ -28,10 +28,10 @@ async function api(action,params={}){
  if(!res.ok)throw Error(out.error||'操作失败');
  return out;
 }
-function handle(node,fn){
+function handle(node,fn,disabledAfter=()=>false){
  node.onclick=async()=>{
   node.disabled=true;note('');
-  try{await fn()}catch(e){note(e.message)}finally{node.disabled=false}
+  try{await fn()}catch(e){note(e.message)}finally{node.disabled=disabledAfter()}
  };
  return node;
 }
@@ -279,6 +279,104 @@ handle($('send'),async()=>{
  $('review').close();
  await api('confirm',{id:selected.preview.planId,nonce:selected.nonce,consent:true,...(selected.pendingConsent?{consentOptions:selected.pendingConsent}:{})});await refresh();
 });
+let fbPreview=null,fbOptInEnabled=false,fbRevision=0;
+function fbNote(text,ok=false){
+ const box=$('fb-status');
+ box.textContent=text||'';
+ box.className=ok?'good':'';
+}
+function renderFbOptIn(st){
+ fbOptInEnabled=Boolean(st?.enabled);
+ $('fb-optin-label').textContent='纯规划模式统计（独立于账本 · 不存任务正文）：'+(fbOptInEnabled?'已开启':'默认关闭')+' · 累计 '+num(st?.totalPlanRequests||0)+' 次规划 / '+num(st?.totalPlannedTasks||0)+' 项任务';
+ $('fb-optin-toggle').textContent=fbOptInEnabled?'关闭纯规划统计':'开启纯规划统计';
+}
+async function refreshFbOptIn(){
+ const st=await api('feedback_plan_stats',{op:'status'});
+ renderFbOptIn(st);
+}
+function resetFbPreview(){
+ fbRevision++;
+ fbPreview=null;
+ $('fb-preview-wrap').hidden=true;
+ $('fb-reviewed').checked=false;
+ $('fb-save').disabled=true;
+ $('fb-digest').textContent='';
+ $('fb-md').textContent='';
+ $('fb-json').textContent='';
+}
+async function loadFbPreview(){
+ resetFbPreview();
+ fbNote('正在本机只读生成预览…',true);
+ const windowMode=$('fb-window').value;
+ const revision=fbRevision,localDetails=$('fb-details').checked;
+ const baselineModel=localDetails?$('fb-baseline').value||null:null;
+ const out=await api('export_feedback_preview',{window:windowMode,baselineModel,localDetails});
+ if(revision!==fbRevision)return;
+ if(Array.isArray(out.availableBaselines)&&$('fb-baseline').options.length===1){
+  for(const id of out.availableBaselines)$('fb-baseline').append(new Option(id,id));
+ }
+ fbPreview={localDetails,digest:out.previewDigest,window:out.window,baselineModel:out.baselineModel};
+ $('fb-digest').textContent='预览摘要 '+out.previewDigest.slice(0,16)+'… · JSON SHA-256 '+out.jsonSha256.slice(0,12)+'… · '+(localDetails?'本机详报，请勿公开':'区间摘要');
+ $('fb-md').textContent=out.mdText;
+ $('fb-json').textContent=out.jsonText;
+ $('fb-preview-wrap').hidden=false;
+ fbNote('预览已生成（未写入磁盘）。请审阅后勾选确认再保存。',true);
+}
+handle($('export-feedback'),async()=>{
+ resetFbPreview();
+ $('fb-details').checked=false;
+ $('fb-baseline').disabled=true;
+ $('feedback-dialog').showModal();
+ await refreshFbOptIn().catch(e=>fbNote(e.message));
+ await loadFbPreview().catch(e=>fbNote(e.message));
+});
+handle($('fb-optin-toggle'),async()=>{
+ try{
+  const nextOp=fbOptInEnabled?'off':'on';
+  const st=await api('feedback_plan_stats',{op:nextOp});
+  renderFbOptIn(st);
+  resetFbPreview();
+  fbNote(st.enabled?'已开启纯规划模式聚合统计（仅存日期与枚举计数）。':'已关闭纯规划模式聚合统计。',true);
+ }catch(e){fbNote(e.message)}
+});
+handle($('fb-optin-reset'),async()=>{
+ try{
+  const st=await api('feedback_plan_stats',{op:'reset'});
+  renderFbOptIn(st);
+  resetFbPreview();
+  fbNote('已清空纯规划模式聚合计数。',true);
+ }catch(e){fbNote(e.message)}
+});
+handle($('fb-preview'),async()=>{
+ try{await loadFbPreview()}catch(e){fbNote(e.message)}
+});
+$('fb-details').onchange=()=>{
+ $('fb-baseline').disabled=!$('fb-details').checked;
+ resetFbPreview();fbNote('报告范围已变，请重新生成预览。');
+};
+$('feedback-dialog').addEventListener('close',resetFbPreview);
+$('fb-format').onchange=()=>{$('fb-reviewed').checked=false;$('fb-save').disabled=true};
+$('fb-window').onchange=()=>{resetFbPreview();fbNote('参数已变更，请重新生成预览。')};
+$('fb-baseline').onchange=()=>{resetFbPreview();fbNote('参数已变更，请重新生成预览。')};
+$('fb-reviewed').onchange=()=>{$('fb-save').disabled=!(fbPreview&&$('fb-reviewed').checked)};
+$('fb-close').onclick=()=>$('feedback-dialog').close();
+handle($('fb-save'),async()=>{
+ if(!fbPreview||!$('fb-reviewed').checked)return;
+ try{
+  const out=await api('export_feedback_save',{
+   window:fbPreview.window,
+   localDetails:fbPreview.localDetails,
+   baselineModel:fbPreview.baselineModel,
+   format:$('fb-format').value,
+   previewDigest:fbPreview.digest,
+   reviewed:true
+  });
+  resetFbPreview();
+  fbNote('已保存到本机数据目录 '+out.exportSubdir+'（文件：'+out.written.join('、')+'）。',true);
+ }catch(e){
+  resetFbPreview();fbNote(e.message);
+ }
+},()=>!(fbPreview&&$('fb-reviewed').checked));
 function lost(e){$('connection').textContent='未连接';note(e.message)}
 (async()=>{
  if(!key)throw Error('请使用启动器打开本人操作页面。');

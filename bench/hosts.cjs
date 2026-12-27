@@ -22,12 +22,23 @@ async function dsh(){
  const dir=path.join(root,'.local-tools/dsh/node_modules/@deepseek-ai/dsh-mcp-client');
  const bridge=await import(pathToFileURL(path.join(dir,'lib/index.js')).href);
  const defs=new Map(),dispose=[];
- // Supply just the host registry and lifetime hooks; the transport and tool executors are the shipped plugin.
- const ctx={root:{},logger:console,tools:{register(def){defs.set(def.name,def);return ()=>defs.delete(def.name)}},
-  effect(f){dispose.push(f())}};
+ const tools={register(def){defs.set(def.name,def);return ()=>defs.delete(def.name)}};
+ // Newer clients use Cordis fibers to own registrations and teardown.
+ const resolveClient=require('node:module').createRequire(require('node:fs').realpathSync(path.join(dir,'lib/index.js')));
+ let cordis;
+ try{cordis=resolveClient.resolve('@deepseek-ai/cordis')}catch(e){if(e.code!=='MODULE_NOT_FOUND')throw e}
+ let ctx;
+ if(cordis){
+  const {Context}=await import(pathToFileURL(cordis).href);
+  ctx=new Context();
+  ctx.provide('tools',tools);
+  dispose.push(()=>ctx.fiber.dispose());
+ }else{
+  ctx={root:{},logger:console,tools,effect(f){dispose.push(f())}};
+ }
  try{
   await bridge.apply(ctx,{transport:'stdio',serverName:'routelab',command:process.execPath,args,cwd:root,env:require('../probes.cjs').childEnv(),
-    toolCallTimeoutMs:12000,failOnStartupError:true});
+    startupTimeoutMs:12000,toolCallTimeoutMs:12000,closeTimeoutMs:5000,failOnStartupError:true});
   await verify('DeepSeek Harness MCP client '+require(path.join(dir,'package.json')).version,
    (k,a)=>defs.get('mcp__routelab__'+k).execute(a,{signal:AbortSignal.timeout(12000)}));
  }finally{for(const close of dispose.reverse())await close()}

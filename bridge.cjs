@@ -47,6 +47,17 @@ function advise({parts,question=''},opts,loaded=resources(opts)){
  s.parts=parts;
  const prepared=opts?.runner?.prepare(s,{profileCents:loaded.profileCents});
  const p=R.plan(s);
+ if(!opts?.runner&&!opts?.demo&&!opts?.isReplan&&opts?.recordPlanStats!==false&&!process.env.ROUTELAB_IN_WORKER){
+  try{
+   const optInPath=require('node:path').join(require('./ledger.cjs').home(),'feedback-optin-counters.json');
+   if(fs.existsSync(optInPath)){
+    require('./feedback-export.cjs').recordPlanOnlyStats({
+     items:p.rows.map(t=>({poolId:t.id,roleId:roleId(s,t),levelKey:t.level})),
+     paused:p.paused,review:p.review
+    },{filePath:optInPath});
+   }
+  }catch{} // Optional local counters must never interrupt planning.
+ }
  const evalOut=opts?.runner?.evaluate?opts.runner.evaluate(s,p,prepared,opts.planId):null;
  const bandFor=t=>t.estimateBand??(t.id==='stop'&&evalOut?.decision?.task===t.index+1?evalOut.decision.estimateBand:null);
  const board=opts?.preview?.({...s,question},source,opts.planId);

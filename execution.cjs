@@ -193,7 +193,7 @@ function resolveRoutes(s,row,telemetry,snapshot,{previousRoute,escalate=0,taskMe
   if(!previous.v2)return hold('missing_previous_assignment');
   result=R.escalateCandidateV2(task,{...previous.v2,modelId:previous.model,effort:previous.effort,failure},snapshot,policy);
   if(!result.ok){
-   if(isFormatRetry&&result.reason==='no_monotonic_jump_candidate'){
+   if(isFormatRetry&&(result.reason==='no_monotonic_jump_candidate'||result.nonQualityFailure)){
     const rank=R.rankCandidatesV2({...task,preferredPool:previous.pool},snapshot,policy);
     const same=rank.ranked.filter(p=>p.poolId===previous.pool&&p.modelId===previous.model);
     if(!same.length)return hold(result.reason);

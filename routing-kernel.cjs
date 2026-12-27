@@ -59,14 +59,22 @@ function assembleIncrementalContext({baseRequest='',openDefects=[],keyDiff='',an
  }));
  const packet={request:baseRequest,openDefects:retained,keyDiff,anchors};
  const text=JSON.stringify(packet);
- const baselineText=JSON.stringify({request:baseRequest,previousFullHistory,defects:openDefects,keyDiff,anchors});
- const baselineBytes=Buffer.byteLength(baselineText,'utf8');
+ const estimator='utf8_bytes_div_3_payload_delta';
+ const droppedDefects=openDefects.length-retained.length;
  const incrementalBytes=Buffer.byteLength(text,'utf8');
- const baselineTokens=Math.ceil(baselineBytes/3);
- const incrementalTokens=Math.ceil(incrementalBytes/3);
- const savedTokens=Math.max(0,baselineTokens-incrementalTokens);
- const reductionRatio=baselineTokens>0?Math.round((savedTokens/baselineTokens)*10000)/10000:0;
- return {packet,text,stats:{baselineBytes,incrementalBytes,baselineTokens,incrementalTokens,savedTokens,reductionRatio}};
+ let savedBytes=0,baselineBytes=incrementalBytes,baselineTokens=Math.ceil(incrementalBytes/3),incrementalTokens=baselineTokens,estimatedSavedTokens=0,reductionRatio=0;
+ if(!(previousFullHistory===''&&droppedDefects===0)){
+  const historyBytes=Buffer.byteLength(previousFullHistory,'utf8');
+  const defectSavedBytes=Math.max(0,Buffer.byteLength(JSON.stringify(openDefects),'utf8')-Buffer.byteLength(JSON.stringify(retained),'utf8'));
+  savedBytes=historyBytes+defectSavedBytes;
+  baselineBytes=incrementalBytes+savedBytes;
+  baselineTokens=Math.ceil(baselineBytes/3);
+  incrementalTokens=Math.ceil(incrementalBytes/3);
+  estimatedSavedTokens=savedBytes>0?Math.max(0,baselineTokens-incrementalTokens):0;
+  reductionRatio=baselineTokens>0?Math.round((estimatedSavedTokens/baselineTokens)*10000)/10000:0;
+ }
+ const savedTokens=estimatedSavedTokens;
+ return {packet,text,stats:{estimator,baselineBytes,incrementalBytes,savedBytes,baselineTokens,incrementalTokens,estimatedSavedTokens,savedTokens,reductionRatio,droppedDefects}};
 }
 const DEFAULT_WATERMARK_RATIO=0.30;
 
@@ -335,6 +343,14 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
   const minEffort=lock?.reasoningEffort??(task.criticality==='blocking'?'high':'off');
   const result=R.rankCandidatesV2({...task,excludePools:[...task.excludePools]},snapshot,{
    mode:ctx.policyMode,anchorPolicy:ctx.anchorPolicy,
+   ruleVersion:ctx.ruleVersion??'v1.1_hardened',
+   ...(ctx.lockThresholds!==undefined?{lockThresholds:ctx.lockThresholds}:{}),
+   ...(ctx.minPassProb!==undefined?{minPassProb:ctx.minPassProb}:{}),
+   ...(ctx.clampFloor!==undefined?{clampFloor:ctx.clampFloor}:{}),
+   ...(ctx.failureWeight!==undefined?{failureWeight:ctx.failureWeight}:{}),
+   ...(ctx.maxCascadeSteps!==undefined?{maxCascadeSteps:ctx.maxCascadeSteps}:{}),
+   ...(ctx.onTrace!==undefined?{onTrace:ctx.onTrace}:{}),
+   ...(ctx.includeTrace===true?{includeTrace:true}:{}),
    constrain({poolSnap:p,modelId,effort,family}){
     if(family.verification?.stage==='canary'&&shared?.canaryStats?.[family.familyId]?.canaryTripped)return null;
     if(REASONING_EFFORTS.indexOf(effort)<REASONING_EFFORTS.indexOf(minEffort))return null;
@@ -365,7 +381,7 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
     availableEfforts:[pick.effort],remaining:{calls:limit('calls'),tokens:limit('tokens')},
     paramDetails:c.paramCapabilities?resolveParamDetails(c.paramCapabilities,adapter):defaultParamDelivery(adapter)});
   }
-  return {eligible:[...choices.values()],reason:result.reason};
+  return {eligible:[...choices.values()],reason:result.reason,...(result.trace?{trace:result.trace}:{})};
  }
 
  function resolveShared(budgetContext){
@@ -459,7 +475,7 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
   const routeTask={...task.meta,...taskProfile,...task,
    text:taskProfile.text??task.meta.text??'',
    blocking:task.criticality==='blocking'||taskProfile.blocking===true||task.meta.blocking===true};
-  const {eligible,reason:ineligibleReason}=buildCandidates(budgetContext,shared,routeTask,mode);
+  const {eligible,reason:ineligibleReason,trace:rankTrace}=buildCandidates(budgetContext,shared,routeTask,mode);
   const reserve=computeReserve(budgetContext);
   if(!eligible.length){
    const anyFrozen=shared?.blockedGroups?.length||budgetContext.candidates?.some(c=>c.frozen)||
@@ -481,6 +497,7 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
     },
     stopOptions:[...ESCALATION_OPTIONS],
     routingPolicy:{lockedReason:null,escalated:false,effortSource:'none'},
+    ...(rankTrace?{trace:rankTrace}:{}),
     meta:task.meta
    };
    decisionTrace.push({at:clock(),role:task.role,decision:record.decision,reason:record.reason});
@@ -639,6 +656,7 @@ function createRoutingKernel({ledger=null,adapters=defaultAdapters,clock=Date.no
     escalated:!!lock,
     effortSource
    },
+   ...(rankTrace?{trace:rankTrace}:{}),
    meta:task.meta
   };
   decisionTrace.push({

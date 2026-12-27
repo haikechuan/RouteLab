@@ -10,9 +10,12 @@ const SLOTS = Object.freeze(['frontier', 'balanced', 'workhorse', 'economy', 'sp
 const STATUSES = Object.freeze(['active', 'legacy', 'retired']);
 const THINKING_MODES = Object.freeze(['forced_on', 'switchable', 'none']);
 const ALLOWED_EFFORTS = Object.freeze(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const RULE_VERSIONS = Object.freeze(['v1.0.0_baseline', 'v1.1_hardened']);
 const DISPOSITIONS = Object.freeze([
   'active',
   'standby_dominated',
+  'lifecycle_legacy_standby',
+  'all_efforts_standby',
   'excluded_protocol',
   'excluded_unverified_adapter',
   'excluded_retired',
@@ -397,6 +400,190 @@ function hardCapabilitiesOf(family) {
   return new Set((family?.specialties || []).filter(s => HARD_CAPABILITY_SET.has(s)));
 }
 
+function billingModalityOf(cand, poolKind = null, poolQuotaMode = null) {
+  const kind = cand?.kind ?? poolKind ?? ((cand?.poolId === 'ollama' || cand?.poolId === 'lmstudio') ? 'local' : 'subscription');
+  const quotaMode = cand?.quotaMode ?? poolQuotaMode ?? (['agy', 'agyPartner', 'codex'].includes(cand?.poolId) ? 'live' : 'ledger');
+  if (kind === 'local') return 'local';
+  if (kind === 'subscription' && quotaMode === 'live') return 'live_sub';
+  return 'ledger_api';
+}
+
+function extractVersionedBenchmarks(cand, effort = null) {
+  const hasPerEffort = Boolean(
+    effort !== null &&
+    cand?.effortBenchmarks &&
+    typeof cand.effortBenchmarks === 'object' &&
+    !Array.isArray(cand.effortBenchmarks) &&
+    Object.hasOwn(cand.effortBenchmarks, effort) &&
+    cand.effortBenchmarks[effort] &&
+    typeof cand.effortBenchmarks[effort] === 'object'
+  );
+  const src = hasPerEffort ? cand.effortBenchmarks[effort] : cand?.rawBenchmarks;
+  const map = new Map();
+  let hasUnversioned = false;
+  if (src && typeof src === 'object' && !Array.isArray(src)) {
+    for (const [bk, bv] of Object.entries(src)) {
+      if (bv === null || bv === undefined) continue;
+      if (typeof bv === 'number' && Number.isFinite(bv)) {
+        hasUnversioned = true;
+        continue;
+      }
+      if (bv && typeof bv === 'object' && !Array.isArray(bv)) {
+        if (typeof bv.score === 'number' && Number.isFinite(bv.score) && bv.score >= 0 && bv.score <= 100 &&
+            typeof bv.version === 'string' && bv.version.trim()) {
+          const metric = (typeof bv.metric === 'string' && bv.metric.trim()) ? bv.metric.trim() : 'score';
+          map.set(`${bk}|${bv.version.trim()}|${metric}`, bv.score);
+        } else {
+          hasUnversioned = true;
+        }
+      }
+    }
+  }
+  return { map, hasPerEffort, hasUnversioned };
+}
+
+function applicableCostVector(cand, modality) {
+  const verb = cand?.outputVerbosity === undefined ? 1.0 : cand.outputVerbosity;
+  if (typeof verb !== 'number' || !Number.isFinite(verb) || verb <= 0) return { ok: false, vec: null };
+  if (modality === 'local') {
+    return { ok: true, vec: { outputVerbosity: verb } };
+  }
+  const c = cand?.costPer1M;
+  if (!c || typeof c !== 'object') return { ok: false, vec: null };
+  if (typeof c.input !== 'number' || !Number.isFinite(c.input) || c.input < 0 ||
+      typeof c.output !== 'number' || !Number.isFinite(c.output) || c.output < 0) {
+    return { ok: false, vec: null };
+  }
+  const peakMult = cand?.peakSchedule?.multiplier ?? 1.0;
+  if (typeof peakMult !== 'number' || !Number.isFinite(peakMult) || peakMult < 1) return { ok: false, vec: null };
+  const hasCache = typeof c.cacheRead === 'number' && Number.isFinite(c.cacheRead) && c.cacheRead >= 0;
+  if (modality === 'live_sub') {
+    const qw = cand?.quotaWeight;
+    if (!hasCache || typeof qw !== 'number' || !Number.isFinite(qw) || qw <= 0) return { ok: false, vec: null };
+    return {
+      ok: true,
+      vec: {
+        costInput: c.input,
+        costOutput: c.output,
+        costCacheRead: c.cacheRead,
+        quotaWeight: qw,
+        peakMultiplier: peakMult,
+        outputVerbosity: verb
+      }
+    };
+  }
+  return {
+    ok: true,
+    hasCache,
+    vec: {
+      costInput: c.input,
+      costOutput: c.output,
+      ...(hasCache ? { costCacheRead: c.cacheRead } : {}),
+      peakMultiplier: peakMult,
+      outputVerbosity: verb
+    }
+  };
+}
+
+function rawWindowOf(cand, field) {
+  const rawKey = field === 'contextWindow' ? 'rawContextWindow' : 'rawMaxOutput';
+  const v = Object.hasOwn(cand || {}, rawKey) ? cand[rawKey] : cand?.[field];
+  return (typeof v === 'number' && Number.isFinite(v) && v > 0) ? v : null;
+}
+
+function satisfiesCapabilityAndWindowCover(better, cand) {
+  const bCtx = rawWindowOf(better, 'contextWindow');
+  const cCtx = rawWindowOf(cand, 'contextWindow');
+  const bOut = rawWindowOf(better, 'maxOutput');
+  const cOut = rawWindowOf(cand, 'maxOutput');
+  if (bCtx === null || cCtx === null || bOut === null || cOut === null) {
+    return { ok: false, reason: 'incomparable_missing_raw_window', strictlyBetterCapOrWindow: false };
+  }
+  const candSpecs = hardCapabilitiesOf(cand);
+  const betterSpecs = hardCapabilitiesOf(better);
+  for (const s of candSpecs) {
+    if (!betterSpecs.has(s)) return { ok: false, reason: 'missing_hard_capability', strictlyBetterCapOrWindow: false };
+  }
+  if (bCtx < cCtx || bOut < cOut) {
+    return { ok: false, reason: 'smaller_raw_window', strictlyBetterCapOrWindow: false };
+  }
+  const strictlyBetterCapOrWindow = betterSpecs.size > candSpecs.size || bCtx > cCtx || bOut > cOut;
+  return { ok: true, reason: null, strictlyBetterCapOrWindow };
+}
+
+function compareAtomicDominance(better, cand, { requireSameSlot = true, requireSamePool = true } = {}) {
+  const bEffort = better?.effort ?? better?.defaultEffort ?? null;
+  const cEffort = cand?.effort ?? cand?.defaultEffort ?? null;
+  if (better.familyId === cand.familyId && bEffort === cEffort) {
+    return { dominates: false, reason: 'same_atomic_candidate' };
+  }
+  if (requireSamePool && better.poolId !== cand.poolId) {
+    return { dominates: false, reason: 'different_pool' };
+  }
+  if (requireSameSlot && better.slot !== cand.slot) {
+    return { dominates: false, reason: 'different_slot' };
+  }
+  if (better.status !== 'active' || better.degraded || better.stage === 'canary') {
+    return { dominates: false, reason: 'dominator_not_eligible' };
+  }
+  const bBench = extractVersionedBenchmarks(better, bEffort);
+  const cBench = extractVersionedBenchmarks(cand, cEffort);
+  // Same-family suicide lock & cross-effort lock when benchmarks are family-level only.
+  if (bEffort !== cEffort && !(bBench.hasPerEffort && cBench.hasPerEffort)) {
+    return {
+      dominates: false,
+      reason: better.familyId === cand.familyId
+        ? 'incomparable_same_family_no_per_effort_benchmark'
+        : 'incomparable_cross_effort_family_level_benchmark'
+    };
+  }
+  const bMod = better.billingModality || billingModalityOf(better);
+  const cMod = cand.billingModality || billingModalityOf(cand);
+  if (bMod !== cMod) {
+    return { dominates: false, reason: 'incomparable_cross_billing_modality' };
+  }
+  const bCost = applicableCostVector(better, bMod);
+  const cCost = applicableCostVector(cand, cMod);
+  if (!bCost.ok || !cCost.ok) {
+    return { dominates: false, reason: 'incomparable_incomplete_cost_vector' };
+  }
+  if (bMod === 'ledger_api' && Boolean(bCost.hasCache) !== Boolean(cCost.hasCache)) {
+    return { dominates: false, reason: 'incomparable_incomplete_cost_vector' };
+  }
+  const strictDims = [];
+  for (const dim of Object.keys(cCost.vec)) {
+    if (bCost.vec[dim] > cCost.vec[dim]) {
+      return { dominates: false, reason: 'higher_cost_dimension' };
+    }
+    if (bCost.vec[dim] < cCost.vec[dim]) strictDims.push('cost:' + dim);
+  }
+  const capCover = satisfiesCapabilityAndWindowCover(better, cand);
+  if (!capCover.ok) {
+    return { dominates: false, reason: capCover.reason };
+  }
+  if (capCover.strictlyBetterCapOrWindow) strictDims.push('cap_or_window');
+  if (cBench.map.size === 0) {
+    return {
+      dominates: false,
+      reason: cBench.hasUnversioned ? 'incomparable_unversioned_benchmark' : 'incomparable_no_benchmarks'
+    };
+  }
+  for (const [key, cScore] of cBench.map) {
+    if (!bBench.map.has(key)) {
+      return { dominates: false, reason: 'incomparable_benchmark_mismatch' };
+    }
+    const bScore = bBench.map.get(key);
+    if (bScore < cScore) {
+      return { dominates: false, reason: 'lower_benchmark_score' };
+    }
+    if (bScore > cScore) strictDims.push('bench:' + key);
+  }
+  if (strictDims.length === 0) {
+    return { dominates: false, reason: 'no_strict_advantage' };
+  }
+  return { dominates: true, reason: 'empirically_dominated', strictDims };
+}
+
 function strictlyDominates(better, candidate) {
   if (better.familyId === candidate.familyId) return false;
   if (better.slot !== candidate.slot) return false;
@@ -433,7 +620,10 @@ function filterPoolModels({
   degradedFamilies = new Set(),
   adapterFingerprints = null,
   enforceVerification = Boolean(adapterFingerprints),
-  canaryStats = null
+  canaryStats = null,
+  ruleVersion = 'v1.1_hardened',
+  poolKind = null,
+  poolQuotaMode = null
 } = {}) {
   const degraded = degradedFamilies instanceof Set ? degradedFamilies : new Set(degradedFamilies || []);
   const retiredSet = new Set(registry?.retired || []);
@@ -575,6 +765,11 @@ function filterPoolModels({
     const slugByEffort = fam.slugEncodedEffort
       ? Object.fromEntries(grp.slugByEffort)
       : Object.fromEntries(efforts.map(e => [e, grp.rawIds[0]]));
+    const rawContextWindow = (typeof fam.contextWindow === 'number' && Number.isFinite(fam.contextWindow) && fam.contextWindow > 0) ? fam.contextWindow : null;
+    const rawMaxOutput = (typeof fam.maxOutput === 'number' && Number.isFinite(fam.maxOutput) && fam.maxOutput > 0) ? fam.maxOutput : null;
+    const resolvedKind = poolKind ?? ((poolId === 'ollama' || poolId === 'lmstudio') ? 'local' : 'subscription');
+    const resolvedQuotaMode = poolQuotaMode ?? (['agy', 'agyPartner', 'codex'].includes(poolId) ? 'live' : 'ledger');
+    const billingModality = billingModalityOf({ poolId, kind: resolvedKind, quotaMode: resolvedQuotaMode });
     candidates.push({
       familyId,
       poolId,
@@ -585,15 +780,21 @@ function filterPoolModels({
       supersededBy: fam.supersededBy || null,
       slugEncodedEffort: Boolean(fam.slugEncodedEffort),
       thinkingMode: fam.thinkingMode,
-      contextWindow: fam.contextWindow || 400000,
+      rawContextWindow,
+      rawMaxOutput,
+      contextWindow: rawContextWindow || 400000,
       contextWindowWarningAt: fam.contextWindowWarningAt || null,
-      maxOutput: fam.maxOutput || 65536,
+      maxOutput: rawMaxOutput || 65536,
       costPer1M: { ...fam.costPer1M },
       peakSchedule: fam.peakSchedule ? { ...fam.peakSchedule } : null,
       quotaWeight: fam.quotaWeight,
       outputVerbosity: fam.outputVerbosity ?? 1.0,
+      kind: resolvedKind,
+      quotaMode: resolvedQuotaMode,
+      billingModality,
       specialties: [...(fam.specialties || [])],
       rawBenchmarks: { ...(fam.rawBenchmarks || {}) },
+      effortBenchmarks: fam.effortBenchmarks ? structuredClone(fam.effortBenchmarks) : null,
       evidenceConfidence: fam.evidenceConfidence || 'medium',
       efforts,
       defaultEffort,
@@ -607,25 +808,92 @@ function filterPoolModels({
     });
   }
 
-  // Gate 4: strictly same-pool, same-slot dominance
+  // Gate 4: dominance filtering (v1.0.0_baseline vs v1.1_hardened atomic同模态帕累托支配)
   const active = [];
-  const activeNonDegraded = candidates.filter(c => c.status === 'active' && !c.degraded);
+  if (ruleVersion === 'v1.0.0_baseline') {
+    const activeNonDegraded = candidates.filter(c => c.status === 'active' && !c.degraded);
+    for (const cand of candidates) {
+      const dominator = activeNonDegraded.find(other => strictlyDominates(other, cand));
+      if (dominator) {
+        const sb = {
+          ...cand,
+          disposition: 'standby_dominated',
+          dominatedBy: dominator.familyId
+        };
+        standby.push(sb);
+        decisions.push({ id: cand.familyId, familyId: cand.familyId, poolId, disposition: 'standby_dominated', dominatedBy: dominator.familyId });
+      } else {
+        const activatedFromStandby = cand.status === 'legacy';
+        const act = {
+          ...cand,
+          disposition: 'active',
+          ...(activatedFromStandby ? { activatedFromStandby: true } : {})
+        };
+        active.push(act);
+        decisions.push({
+          id: cand.familyId,
+          familyId: cand.familyId,
+          poolId,
+          disposition: 'active',
+          ...(activatedFromStandby ? { activatedFromStandby: true } : {})
+        });
+      }
+    }
+    return { poolId, active, standby, excluded, pendingEvaluation, decisions };
+  }
+
+  // v1.1_hardened: atomic (family, effort) dominance + witness sets + lifecycle/canary protection.
+  const atomicUnits = [];
   for (const cand of candidates) {
-    const dominator = activeNonDegraded.find(other => strictlyDominates(other, cand));
-    if (dominator) {
-      const sb = {
-        ...cand,
-        disposition: 'standby_dominated',
-        dominatedBy: dominator.familyId
-      };
-      standby.push(sb);
-      decisions.push({ id: cand.familyId, familyId: cand.familyId, poolId, disposition: 'standby_dominated', dominatedBy: dominator.familyId });
-    } else {
+    for (const effort of cand.efforts) {
+      atomicUnits.push({ ...cand, effort, atomicId: `${poolId}|${cand.familyId}|${effort}` });
+    }
+  }
+  const eligibleDominators = atomicUnits.filter(u => u.status === 'active' && !u.degraded && u.stage !== 'canary');
+  for (const cand of candidates) {
+    const keptEfforts = [];
+    const standbyEfforts = [];
+    const allWitnesses = new Set();
+    let legacyCount = 0;
+    let empCount = 0;
+    for (const effort of cand.efforts) {
+      const unit = { ...cand, effort, atomicId: `${poolId}|${cand.familyId}|${effort}` };
+      if (cand.status === 'legacy') {
+        const sameSlotPeers = eligibleDominators
+          .filter(d => d.familyId !== cand.familyId && d.slot === cand.slot && d.poolId === cand.poolId)
+          .sort((a, b) => ((a.familyId === cand.supersededBy ? 0 : 1) - (b.familyId === cand.supersededBy ? 0 : 1)));
+        const coverWitnesses = sameSlotPeers.filter(d => satisfiesCapabilityAndWindowCover(d, unit).ok);
+        if (coverWitnesses.length > 0) {
+          legacyCount++;
+          const witnesses = coverWitnesses.map(d => ({ atomicId: d.atomicId, poolId: d.poolId, familyId: d.familyId, effort: d.effort }));
+          for (const w of witnesses) allWitnesses.add(w.atomicId);
+          standbyEfforts.push({ effort, atomicId: unit.atomicId, disposition: 'lifecycle_legacy_standby', dominatedBy: coverWitnesses[0].familyId, witnesses });
+          continue;
+        }
+        keptEfforts.push(effort);
+        continue;
+      }
+      const empWitnesses = eligibleDominators.filter(d => compareAtomicDominance(d, unit, { requireSamePool: true, requireSameSlot: true }).dominates);
+      if (empWitnesses.length > 0) {
+        empCount++;
+        const witnesses = empWitnesses.map(d => ({ atomicId: d.atomicId, poolId: d.poolId, familyId: d.familyId, effort: d.effort }));
+        for (const w of witnesses) allWitnesses.add(w.atomicId);
+        standbyEfforts.push({ effort, atomicId: unit.atomicId, disposition: 'standby_dominated', dominatedBy: empWitnesses[0].familyId, witnesses });
+      } else {
+        keptEfforts.push(effort);
+      }
+    }
+    if (keptEfforts.length > 0) {
       const activatedFromStandby = cand.status === 'legacy';
+      const defaultEffort = keptEfforts.includes(cand.defaultEffort) ? cand.defaultEffort : keptEfforts[0];
       const act = {
         ...cand,
+        efforts: keptEfforts,
+        defaultEffort,
+        defaultSlug: cand.slugByEffort?.[defaultEffort] || cand.rawIds[0],
         disposition: 'active',
-        ...(activatedFromStandby ? { activatedFromStandby: true } : {})
+        ...(activatedFromStandby ? { activatedFromStandby: true } : {}),
+        ...(standbyEfforts.length ? { standbyEfforts } : {})
       };
       active.push(act);
       decisions.push({
@@ -633,7 +901,29 @@ function filterPoolModels({
         familyId: cand.familyId,
         poolId,
         disposition: 'active',
-        ...(activatedFromStandby ? { activatedFromStandby: true } : {})
+        ...(activatedFromStandby ? { activatedFromStandby: true } : {}),
+        ...(standbyEfforts.length ? { standbyEfforts: standbyEfforts.map(x => ({ effort: x.effort, disposition: x.disposition, dominatedBy: x.dominatedBy })) } : {})
+      });
+    } else {
+      const disp = (legacyCount > 0 && empCount === 0) ? 'lifecycle_legacy_standby' : 'standby_dominated';
+      const firstDom = standbyEfforts[0]?.dominatedBy || null;
+      const sb = {
+        ...cand,
+        disposition: disp,
+        familySummaryDisposition: 'all_efforts_standby',
+        dominatedBy: firstDom,
+        dominatedByWitnesses: [...allWitnesses],
+        standbyEfforts
+      };
+      standby.push(sb);
+      decisions.push({
+        id: cand.familyId,
+        familyId: cand.familyId,
+        poolId,
+        disposition: disp,
+        familySummaryDisposition: 'all_efforts_standby',
+        dominatedBy: firstDom,
+        dominatedByWitnesses: [...allWitnesses]
       });
     }
   }
@@ -702,7 +992,8 @@ function buildRoutingSnapshot({
   enabledPools = null,
   adapterFingerprints = undefined,
   enforceVerification = true,
-  canaryStats = null
+  canaryStats = null,
+  ruleVersion = 'v1.1_hardened'
 } = {}) {
   const reg = registry || defaultRegistry(nowMs);
   const verifiedMs = Date.parse(reg.verifiedAt);
@@ -752,7 +1043,10 @@ function buildRoutingSnapshot({
       degradedFamilies: degraded,
       adapterFingerprints: resolvedFingerprints,
       enforceVerification,
-      canaryStats: resolvedCanaryStats
+      canaryStats: resolvedCanaryStats,
+      ruleVersion,
+      poolKind: spec.kind,
+      poolQuotaMode: spec.quotaMode
     });
 
     const bgId = ledgerView?.poolGroups?.[spec.poolId] || spec.budgetGroupId;
@@ -804,6 +1098,7 @@ function buildRoutingSnapshot({
 
   return {
     schemaVersion: 2,
+    ruleVersion,
     nowMs,
     anchorPolicy,
     registryVerifiedAt: reg.verifiedAt,
@@ -1035,6 +1330,7 @@ function planFactProposalApply(proposal, currentRegistry = loadModelRegistry(), 
 }
 
 module.exports = {
+  RULE_VERSIONS,
   SLOTS,
   STATUSES,
   THINKING_MODES,
@@ -1044,6 +1340,11 @@ module.exports = {
   CANONICAL_BENCHMARKS,
   PENDING_STALE_DAYS,
   benchmarkScoreOf,
+  billingModalityOf,
+  extractVersionedBenchmarks,
+  satisfiesCapabilityAndWindowCover,
+  compareAtomicDominance,
+  strictlyDominates,
   isForbiddenKey,
   validateRegistry,
   loadModelRegistry,

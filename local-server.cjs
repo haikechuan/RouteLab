@@ -1,6 +1,6 @@
 'use strict';
 const fs=require('node:fs'),http=require('node:http'),net=require('node:net'),path=require('node:path');
-const {randomUUID,randomBytes}=require('node:crypto');
+const {randomUUID,randomBytes,createHash}=require('node:crypto');
 const {session,queue}=require('./mcp.cjs');
 const {executor,environment,resetsOf}=require('./execution.cjs');
 const {openLedger,home,ensure}=require('./ledger.cjs');
@@ -11,7 +11,27 @@ const R=require('./router.js'),T=require('./telemetry.cjs'),B=require('./bridge.
 const {RUN_MODES,sameSecret}=require('./workflow-control.cjs');
 const now=()=>Date.now();
 const ttl=15*60000;
-const HOST_FORBIDDEN_ACTIONS=new Set(['workflow_inspect','workflow_confirm','workflow_cancel','confirm','decide','approve','attest','handoff']);
+const HOST_FORBIDDEN_ACTIONS=new Set(['workflow_inspect','workflow_confirm','workflow_cancel','confirm','decide','approve','attest','handoff','export_feedback_preview','export_feedback_save','feedback_plan_stats']);
+const FEEDBACK_ERROR_MESSAGES=Object.freeze({
+ STALE_PREVIEW:'报告已变化，请重新生成预览并审阅。',
+ INVALID_OUT_DIR:'请使用 Git 工作区和账本以外的独立导出目录。',
+ LEDGER_MISSING:'未找到本地账本目录，不会自动创建空目录。',
+ LEDGER_CORRUPT:'账本损坏或哈希链核验失败，已中止导出，请先核对恢复。',
+ INVALID_WINDOW:'无效时间窗口参数。',
+ INVALID_BASELINE_MODEL:'无效旗舰对照基准模型。',
+ INVALID_FORMAT:'无效导出格式。',
+ FEEDBACK_SENSITIVE_LEAK:'敏感信息兜底扫描未通过，已拒绝落盘。',
+ OUTPUT_TARGET_EXISTS:'目标导出文件已存在，已拒绝覆盖。',
+ OPTIN_COUNTERS_CORRUPT:'纯规划模式计数器文件异常，已拒绝读取或写入。',
+ INVALID_OPTIN_OP:'无效纯规划模式统计操作。'
+});
+function feedbackErr(err){
+ const msg=FEEDBACK_ERROR_MESSAGES[err?.code]||'脱敏反馈导出失败，请检查参数与数据目录。';
+ const out=Error(msg);
+ out.statusCode=400;
+ if(err?.code)out.feedbackCode=err.code;
+ return out;
+}
 function bearerOf(header){
  return typeof header==='string'&&header.startsWith('Bearer ')?header.slice(7):'';
 }
@@ -187,6 +207,53 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
   if(['workflow_inspect','workflow_confirm','workflow_cancel'].includes(action))
    return workflows.operator(body,{token:operatorApprovalToken,role:'operator'});
   if(action==='recover')return {recovered:ledger.recover()};
+  if(action==='feedback_plan_stats'){
+   if(Object.keys(body).some(k=>k!=='action'&&k!=='op'))throw Error('无效纯规划统计参数。');
+   const op=body.op===undefined?'status':body.op;
+   if(typeof op!=='string'||!['status','on','off','reset'].includes(op))throw Error('无效纯规划统计操作。');
+   const FE=require('./feedback-export.cjs');
+   try{
+    return FE.managePlanOnlyOptIn({op,filePath:path.join(base,FE.OPTIN_FILENAME)});
+   }catch(err){throw feedbackErr(err)}
+  }
+  if(action==='export_feedback_preview'||action==='export_feedback_save'){
+   const isSave=action==='export_feedback_save';
+   const allowed=new Set(['action','window','baselineModel','localDetails']);
+   if(isSave)for(const k of ['format','previewDigest','reviewed'])allowed.add(k);
+   if(Object.keys(body).some(k=>!allowed.has(k)))throw Error('无效反馈导出参数。');
+   const windowMode=body.window===undefined?'all':body.window;
+   const baselineModel=body.baselineModel===''?null:(body.baselineModel??null);
+   const localDetails=body.localDetails===undefined?false:body.localDetails;
+   if(typeof windowMode!=='string'||typeof localDetails!=='boolean'||
+      (baselineModel!==null&&(typeof baselineModel!=='string'||!localDetails)))throw Error('无效反馈导出参数。');
+   const FE=require('./feedback-export.cjs');
+   const options={ledgerDir:ledger?.dir||path.join(base,'ledger'),optInFile:path.join(base,FE.OPTIN_FILENAME),
+    window:windowMode,baselineModel,localDetails};
+   if(isSave){
+    if(body.reviewed!==true)throw Error('请先人工审阅预览并勾选确认。');
+    if(typeof body.previewDigest!=='string'||!/^[a-f0-9]{64}$/.test(body.previewDigest))
+     throw Error('缺少有效的预览摘要，请重新生成预览。');
+    const batchName=new Date().toISOString().replace(/[-:.]/g,'')+'-'+randomBytes(4).toString('hex');
+    const outDir=path.join(base,'feedback-exports',batchName);
+    let saved;
+    try{
+     saved=FE.exportFeedbackToDir({...options,outDir,format:body.format,expectedDigest:body.previewDigest});
+    }catch(err){throw feedbackErr(err)}
+    return {
+     ok:true,status:'exported',exportSubdir:'feedback-exports/'+batchName,
+     written:saved.written,jsonSha256:saved.jsonSha256,mdSha256:saved.mdSha256
+    };
+   }
+   let preview;
+   try{preview=FE.exportFeedbackToDir(options)}catch(err){throw feedbackErr(err)}
+   return {
+    ok:true,status:'preview',previewDigest:preview.previewDigest,window:windowMode,baselineModel,localDetails,
+    jsonSha256:createHash('sha256').update(preview.jsonText,'utf8').digest('hex'),
+    mdSha256:createHash('sha256').update(preview.mdText,'utf8').digest('hex'),
+    report:preview.report,jsonText:preview.jsonText,mdText:preview.mdText,
+    availableBaselines:[...FE.BUNDLED_PRICING.allowedFrontierBaselines]
+   };
+  }
   if(action==='scan'){await collect(true);return latest}
   if(action==='draft')return draft(body.text,profile?B.resources({profile}).s:R.init());
   if(action==='plan'||action==='demo'){
@@ -261,6 +328,7 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
    respond(200,result);
   }catch(e){
    if(e?.statusCode===403)return respond(403,{error:e.message,...(e.code?{code:e.code}:{})});
+   if(e?.feedbackCode)return respond(400,{error:e.message,code:e.feedbackCode});
    respond(400,{error:e.code||e instanceof SyntaxError?'本地操作失败，检查输入或数据目录。':e.message});
   }
  });

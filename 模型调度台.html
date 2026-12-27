@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-SCv62tIKOnMs0dMv3J7DqWkJwtPPmWBAfoJsoyh0bcw=' 'sha256-POKnRV5oRyUdD+pwX3HRoUmd5ky3pd6EL7Zfla1nFbk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-mb74/XQLSiwCffXyw3Y/UaYlWRNfz4Ae1sa1M1rvsKU=' 'sha256-POKnRV5oRyUdD+pwX3HRoUmd5ky3pd6EL7Zfla1nFbk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>RouteLab · 模型调度台</title>
 <style>
 *{box-sizing:border-box}
@@ -1178,6 +1178,9 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
   // ---- Routing Kernel v2.0 (100% pure, deterministic, browser-safe; zero I/O or clocks) ----
   const v2Levels=['easy','normal','hard'];
   const v2LevelRank={easy:0,normal:1,hard:2};
+  const RULE_VERSIONS=Object.freeze(['v1.0.0_baseline','v1.1_hardened']);
+  const RISK_MODES=Object.freeze(['value','balanced','quality']);
+  const FAILURE_CLASSIFICATIONS=Object.freeze(['output_truncated','format_error','protocol_error','quality_rejected']);
   const v2AnchorPolicies={prefer_subscription:0.35,neutral:1.0,preserve_subscription:1.5};
   const v2SlotPrior={
     frontier:{easy:0.98,normal:0.93,hard:0.84},
@@ -1195,12 +1198,46 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
   const v2MinPass={easy:0.85,normal:0.82,hard:0.78};
   const v2VerifyCost={easy:0.005,normal:0.015,hard:0.030};
   const v2ReworkTax={easy:0.04,normal:0.18,hard:0.45};
+  const v2UnrecoveredLoss=Object.freeze({easy:0.04,normal:0.18,hard:0.45});
   const v2FailureWeight={quality:3.0,balanced:1.0,value:0.6};
   const v2TaskTokenPriors={
     easy:{input:6000,output:1200},
     normal:{input:12000,output:3000},
     hard:{input:20000,output:6000}
   };
+  function phiScarcity(rho,{min=0.15,max=25.0}={}){
+    if(rho===Infinity)return max;
+    if(!Number.isFinite(rho)||rho<=0)return min;
+    return v2Round4(v2Clamp(rho<1?(0.15+0.85*rho):Math.pow(rho,1.8),min,max));
+  }
+  function computeAbsoluteScarcity({remainingTasks=0,referenceCostUsd=0,remainingBudgetUsd=0,epsilon=1e-4}={}){
+    const eps=Number.isFinite(epsilon)&&epsilon>0?epsilon:1e-4;
+    return (Math.max(0,Number(remainingTasks)||0)*Math.max(0,Number(referenceCostUsd)||0))/Math.max(Number(remainingBudgetUsd)||0,eps);
+  }
+  function resolveRuleVersion(policy,snapshot){
+    const rv=policy?.ruleVersion??snapshot?.ruleVersion??'v1.1_hardened';
+    return rv==='v1.0.0_baseline'?'v1.0.0_baseline':'v1.1_hardened';
+  }
+  function resolveThreshold(task,taskRisk,policy,ruleVersion){
+    const mode=Object.hasOwn(v2FailureWeight,policy?.mode)?policy.mode:'balanced';
+    const rawThreshold=Number.isFinite(policy?.minPassProb)?policy.minPassProb:
+      (Number.isFinite(task?.minPassProb)?task.minPassProb:taskRisk.minPassProb);
+    const lockThresholds=Boolean(policy?.lockThresholds||Number.isFinite(policy?.minPassProb)||Number.isFinite(task?.minPassProb));
+    const modeDelta=lockThresholds?0:(mode==='quality'?0.02:mode==='value'?-0.03:0);
+    const clampFloor=Number.isFinite(policy?.clampFloor)?policy.clampFloor:0.5;
+    const clampCeil=Number.isFinite(policy?.clampCeil)?policy.clampCeil:0.98;
+    const modeAdjustedThreshold=v2Round4(v2Clamp(rawThreshold+modeDelta,clampFloor,clampCeil));
+    const effectiveThreshold=ruleVersion==='v1.0.0_baseline'
+      ?modeAdjustedThreshold
+      :(Number.isFinite(task?.minPassProbOverride)?Math.max(modeAdjustedThreshold,task.minPassProbOverride):modeAdjustedThreshold);
+    return {rawThreshold:v2Round4(rawThreshold),modeAdjustedThreshold,clampFloor,clampCeil,effectiveThreshold,lockThresholds};
+  }
+  function resolveUnrecoveredLoss(lossCfg,d,taskRisk){
+    if(typeof lossCfg==='number'&&Number.isFinite(lossCfg)&&lossCfg>=0)return lossCfg;
+    if(lossCfg&&typeof lossCfg==='object'&&Number.isFinite(lossCfg[d])&&lossCfg[d]>=0)return lossCfg[d];
+    const base=v2UnrecoveredLoss[d]??v2UnrecoveredLoss.normal;
+    return base*(taskRisk?.allowCascade===false?1.8:1.0);
+  }
   const v2Clamp=(x,lo,hi)=>Math.max(lo,Math.min(hi,x));
   const v2Round4=n=>Math.round(n*10000)/10000;
   const v2Round6=n=>Math.round(n*1e6)/1e6;
@@ -1286,10 +1323,15 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
     const hour=d.getUTCHours();
     return Array.isArray(schedule.utcHourRanges)&&schedule.utcHourRanges.some(r=>Array.isArray(r)&&hour>=r[0]&&hour<r[1]);
   }
-  function shadowPriceOf(poolSnap,family,nowMs,anchorPolicy='prefer_subscription'){
+  function shadowPriceOf(poolSnap,family,nowMs,anchorPolicy='prefer_subscription',pacing=null){
     const anchor=Object.hasOwn(v2AnchorPolicies,anchorPolicy)?v2AnchorPolicies[anchorPolicy]:0.35;
     if(!poolSnap)return {blocked:true,reason:'missing_pool',lambda:Infinity,anchor,effectiveMultiplier:Infinity,peakMultiplier:1.0,windowPhis:[]};
     if(poolSnap.frozen)return {blocked:true,reason:'frozen',lambda:Infinity,anchor,effectiveMultiplier:Infinity,peakMultiplier:1.0,windowPhis:[]};
+    if(pacing&&typeof pacing==='object'){
+      const rhoAbs=computeAbsoluteScarcity(pacing);
+      const lambda=phiScarcity(rhoAbs);
+      return {blocked:false,lambda,anchor:1.0,effectiveMultiplier:lambda,peakMultiplier:1.0,windowPhis:[],rhoAbs:v2Round6(rhoAbs)};
+    }
     const isLedger=poolSnap.quotaMode==='ledger'||poolSnap.kind==='api';
     if(isLedger){
       const peak=family?.peakSchedule&&v2IsPeakUtc(family.peakSchedule,nowMs)?family.peakSchedule.multiplier:1.0;
@@ -1311,8 +1353,7 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
         }
       }
       const rho=tw/Math.max(rw,0.01);
-      const phi=v2Clamp(rho<1?(0.15+0.85*rho):Math.pow(rho,1.8),0.15,25.0);
-      windowPhis.push(v2Round4(phi));
+      windowPhis.push(phiScarcity(rho));
     }
     const lambda=windowPhis.length?Math.max(...windowPhis):1.0;
     return {blocked:false,lambda,anchor,effectiveMultiplier:anchor*lambda,peakMultiplier:1.0,windowPhis};
@@ -1381,16 +1422,18 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
     const weight=Math.min(0.45,total/(total+4));
     return v2Clamp(Math.round((1-weight)*prior+weight*100*observed),0,100);
   }
-  function hardRejection({poolSnap:p,family:f,effort,modelId},task,risk){
+  function hardRejection({poolSnap:p,family:f,effort,modelId},task,risk,{ruleVersion='v1.1_hardened',ignoreStandby=false}={}){
     if(!p.enabled||p.frozen)return 'pool_unavailable';
     if(!f.efforts?.includes(effort)||f.slugByEffort&&f.slugByEffort[effort]!==modelId)return 'unsupported_effort';
     if(!slug(modelId)||modelId==='default'||(f.rawIds&&!f.rawIds.includes(modelId)))return 'outside_catalog';
     if(f.poolId!==p.poolId||f.adapterId!==p.adapterId)return 'identity_mismatch';
-    if(f.status==='retired'||f.disposition&&f.disposition!=='active')return 'inactive_family';
+    const isRevivableStandby=ignoreStandby&&(f.disposition==='standby_dominated'||f.disposition==='lifecycle_legacy_standby');
+    if(f.status==='retired'||(f.disposition&&f.disposition!=='active'&&!isRevivableStandby))return 'inactive_family';
     if(f.thinkingMode==='forced_on'&&effort==='off')return 'forced_thinking_forbids_off';
     if(f.stage==='canary'&&(risk.effectiveLevel==='hard'||!risk.allowCascade||task.highRisk))return 'canary_low_risk_only';
     if(!Number.isSafeInteger(risk.contextTokens)||risk.contextTokens<0||
        risk.contextTokens>0&&!(f.contextWindow>=risk.contextTokens))return 'context_window_exceeded';
+    if(ruleVersion!=='v1.0.0_baseline'&&risk.blockHighUsage1M)return 'high_usage_1m_blocked';
     if(task.outputTokens>0&&!(f.maxOutput>=task.outputTokens))return 'output_window_exceeded';
     if(risk.requiredSpecialties.includes('local_only')&&p.kind!=='local')return 'requires_local';
     const missing=risk.requiredSpecialties.find(key=>!f.specialties?.includes(key));
@@ -1398,24 +1441,26 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
   }
   function scoreCandidateV2(cand,task,taskRisk,snapshot,policy={}){
     const {poolSnap,family,effort,modelId}=cand;
+    const ruleVersion=resolveRuleVersion(policy,snapshot);
     const mode=Object.hasOwn(v2FailureWeight,policy.mode)?policy.mode:'balanced';
     const d=taskRisk.effectiveLevel;
     const nowMs=Number.isFinite(snapshot?.nowMs)?snapshot.nowMs:0;
     const anchorPolicy=policy.anchorPolicy||snapshot?.anchorPolicy||'prefer_subscription';
-    const reason=hardRejection(cand,task,taskRisk);
+    const reason=hardRejection(cand,task,taskRisk,{ruleVersion,ignoreStandby:Boolean(policy.ignoreStandby)});
     if(reason)return {blocked:true,reason,poolId:poolSnap.poolId,familyId:family.familyId,modelId,effort};
-    const priorAbility=cand.priorAbility??family.ability??roleScores(poolSnap.poolId)[defaultRoles.indexOf(taskRisk.role)];
     const resKey=family.familyId+'|'+taskRisk.roleGroup;
+    const priorAbility=cand.priorAbility??family.ability??roleScores(poolSnap.poolId)[defaultRoles.indexOf(taskRisk.role)];
     const ability=effectiveAbility(priorAbility,cand.stat??snapshot?.abilityResidualDetails?.[resKey]);
     if(!priorAbility||!ability||ability<(task.minAbility??0))return {blocked:true,reason:'below_min_ability',ability,priorAbility};
-    const shadow=shadowPriceOf(poolSnap,family,nowMs,anchorPolicy);
+    const pacing=policy.pacing??snapshot?.pacing??null;
+    const shadow=shadowPriceOf(poolSnap,family,nowMs,anchorPolicy,ruleVersion==='v1.0.0_baseline'?null:pacing);
     if(shadow.blocked){
       return {blocked:true,reason:shadow.reason,poolId:poolSnap.poolId,familyId:family.familyId,modelId,effort};
     }
-    const resMap=snapshot?.abilityResiduals||{};
-    const residual=Object.hasOwn(resMap,resKey)&&Number.isFinite(resMap[resKey])?resMap[resKey]:0;
     const isDegraded=Boolean(family.degraded);
     const isCanary=family.stage==='canary';
+    const resMap=snapshot?.abilityResiduals||{};
+    const residual=Object.hasOwn(resMap,resKey)&&Number.isFinite(resMap[resKey])?resMap[resKey]:0;
     const rawPassProb=priorPassRate(family,d,effort,task,taskRisk,residual);
     let passProb=isDegraded?v2Round4(v2Clamp(rawPassProb-0.15,0.05,0.99)):rawPassProb;
     if(isCanary){
@@ -1435,22 +1480,35 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
       }
       passProb=v2Round4(Math.min(passProb,capPass));
     }
-    const minPassAdj=v2Clamp(taskRisk.minPassProb+(mode==='quality'?0.02:mode==='value'?-0.03:0),0.5,0.98);
+    const thresholdInfo=resolveThreshold(task,taskRisk,policy,ruleVersion);
+    const minPassAdj=thresholdInfo.effectiveThreshold;
     const cacheRatio=Number.isFinite(policy.cacheRatio)?policy.cacheRatio:(poolSnap.quotaMode==='ledger'?0.65:0.50);
     const tok=v2EstimateRawTokens(family,effort,task,taskRisk);
     const rawUsd=v2RawUsd(family,tok,cacheRatio);
+    const costEstimateSource='registry_list_usd';
     const cShadow=rawUsd*shadow.effectiveMultiplier*(isDegraded?1.5:1.0);
-    const cVerify=v2VerifyCost[d];
-    const cReworkTax=v2ReworkTax[d]*(taskRisk.allowCascade===false?1.8:1.0);
-    const failureWeight=v2FailureWeight[mode];
+    const cVerify=Number.isFinite(policy.verifyCost)?policy.verifyCost:v2VerifyCost[d];
+    const baseRework=Number.isFinite(policy.reworkCost)?policy.reworkCost:v2ReworkTax[d];
+    const cReworkTax=baseRework*(taskRisk.allowCascade===false?1.8:1.0);
+    const failureWeight=Number.isFinite(policy.failureWeight)&&policy.failureWeight>=0?policy.failureWeight:v2FailureWeight[mode];
     const cEscalateTarget=Number.isFinite(policy.cEscalateTarget)?policy.cEscalateTarget:cShadow;
-    // Exact single-step Bellman ECP (no double counting of failure cost):
-    // ECP = C_shadow + C_verify + w * (1 - P_pass) * (C_escalate_target + C_rework_tax)
-    const ecp=cShadow+cVerify+failureWeight*(1-passProb)*(cEscalateTarget+cReworkTax);
+    const unrecoveredLoss=resolveUnrecoveredLoss(policy.unrecoveredLoss,d,taskRisk);
+    let ecp,expCost,terminalFailProb;
+    if(ruleVersion==='v1.0.0_baseline'){
+      // Exact single-step Bellman ECP (preserved verbatim for v1.0.0_baseline reproduction).
+      ecp=cShadow+cVerify+failureWeight*(1-passProb)*(cEscalateTarget+cReworkTax);
+      expCost=ecp;
+      terminalFailProb=1-passProb;
+    }else{
+      expCost=cShadow+cVerify;
+      terminalFailProb=1-passProb;
+      ecp=expCost+failureWeight*terminalFailProb*unrecoveredLoss;
+    }
     const meetsMinPass=passProb>=minPassAdj;
+    const rankCost=v2Round6(ecp*100/ability);
     return {
       blocked:false,
-      meetsMinPass,ability,priorAbility,rankCost:v2Round6(ecp*100/ability),
+      meetsMinPass,ability,priorAbility,rankCost,
       degraded:isDegraded,
       stage:isCanary?'canary':'active_eligible',
       activatedFromStandby:Boolean(family.activatedFromStandby),
@@ -1463,16 +1521,21 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
       effort,
       passProb,
       minPassAdj:v2Round4(minPassAdj),
+      thresholdInfo,
       tokens:tok,
       rawUsd:v2Round6(rawUsd),
+      costEstimateSource,
       cShadow:v2Round6(cShadow),
       cVerify,
       cReworkTax,
       cEscalateTarget:v2Round6(cEscalateTarget),
+      expCost:v2Round6(expCost),
+      terminalFailProb:v2Round6(terminalFailProb),
       ecp:v2Round6(ecp),
       shadowLambda:v2Round4(shadow.lambda),
       effectiveMultiplier:v2Round4(shadow.effectiveMultiplier),
-      peakMultiplier:shadow.peakMultiplier
+      peakMultiplier:shadow.peakMultiplier,
+      ...(shadow.rhoAbs!==undefined?{rhoAbs:shadow.rhoAbs}:{})
     };
   }
   function v2CloneSnapshot(snapshot){
@@ -1482,7 +1545,9 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
       pools[k]={
         ...p,
         windows:(p.windows||[]).map(w=>({...w})),
-        remaining:{calls:p.remaining?.calls??null,tokens:p.remaining?.tokens??null}
+        remaining:{calls:p.remaining?.calls??null,tokens:p.remaining?.tokens??null},
+        ...(Array.isArray(p.activeFamilies)?{activeFamilies:p.activeFamilies.map(f=>({...f}))}:{}),
+        ...(Array.isArray(p.standbyFamilies)?{standbyFamilies:p.standbyFamilies.map(f=>({...f}))}:{})
       };
     }
     const budgetGroups={};
@@ -1497,7 +1562,8 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
       ...snapshot,
       pools,
       budgetGroups,
-      workflowBudget:{calls:snapshot?.workflowBudget?.calls??null,tokens:snapshot?.workflowBudget?.tokens??null}
+      workflowBudget:{calls:snapshot?.workflowBudget?.calls??null,tokens:snapshot?.workflowBudget?.tokens??null},
+      ...(snapshot?.pacing&&typeof snapshot.pacing==='object'?{pacing:{...snapshot.pacing}}:{})
     };
   }
   function v2PoolFits(shadowSnap,poolId,estTokens){
@@ -1506,6 +1572,49 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
     const wf=shadowSnap.workflowBudget,bg=shadowSnap.budgetGroups?.[p.budgetGroupId];
     if(bg?.frozen)return false;
     return [wf,p,bg].every(b=>!b||(v2Fits(b.remaining?.calls??b.calls,1)&&v2Fits(b.remaining?.tokens??b.tokens,estTokens)));
+  }
+  function computePlannedHold(cand,score,constraint,snapshot,policy={}){
+    const {poolSnap,family}=cand;
+    const tokens=constraint?.tokens??(typeof policy.plannedHoldTokens==='function'?policy.plannedHoldTokens(cand,score):undefined)??score.tokens.totalTokens;
+    const safety=Number.isFinite(policy.costSafetyFactor)&&policy.costSafetyFactor>=1?policy.costSafetyFactor:1.0;
+    const simUsd=snapshot?.simUsdRemaining!=null?v2Round6(score.rawUsd*safety):null;
+    let windowBurns=null;
+    if(poolSnap.kind==='subscription'&&poolSnap.quotaMode!=='ledger'&&Array.isArray(poolSnap.windows)&&poolSnap.windows.length>0){
+      const medKey=poolSnap.poolId+'|'+family.familyId;
+      const med=snapshot?.quotaBurnMedians&&Object.hasOwn(snapshot.quotaBurnMedians,medKey)?snapshot.quotaBurnMedians[medKey]:null;
+      const qw=family?.quotaWeight??1.0;
+      const burn5h=Number.isFinite(med?.pct5hPer10k)?med.pct5hPer10k:(qw*0.9);
+      const burn7d=Number.isFinite(med?.pct7dPer10k)?med.pct7dPer10k:(qw*0.25);
+      windowBurns={};
+      for(const w of poolSnap.windows){
+        windowBurns[w.minutes]=v2Round4((tokens/10000)*(w.minutes<=300?burn5h:burn7d));
+      }
+    }
+    return {calls:1,tokens,simUsd,windowBurns};
+  }
+  function v2PoolFitsV11(shadowSnap,poolId,plannedHold){
+    if(shadowSnap.halted)return {ok:false,reason:'budget_halted'};
+    const p=shadowSnap.pools[poolId];
+    if(!p||!p.enabled||p.frozen)return {ok:false,reason:'pool_unavailable'};
+    const wf=shadowSnap.workflowBudget,bg=shadowSnap.budgetGroups?.[p.budgetGroupId];
+    if(bg?.frozen)return {ok:false,reason:'budget_group_frozen'};
+    const estCalls=plannedHold?.calls??1;
+    const estTokens=plannedHold?.tokens??0;
+    if(![wf,p,bg].every(b=>!b||(v2Fits(b.remaining?.calls??b.calls,estCalls)&&v2Fits(b.remaining?.tokens??b.tokens,estTokens)))){
+      return {ok:false,reason:'insufficient_budget'};
+    }
+    if(shadowSnap.simUsdRemaining!=null&&plannedHold?.simUsd!=null&&shadowSnap.simUsdRemaining+1e-12<plannedHold.simUsd){
+      return {ok:false,reason:'insufficient_usd_budget'};
+    }
+    if(p.kind==='subscription'&&p.quotaMode!=='ledger'&&Array.isArray(p.windows)&&p.windows.length>0){
+      for(const w of p.windows){
+        const need=plannedHold?.windowBurns?.[w.minutes]??0;
+        if(!Number.isFinite(w.remaining)||w.remaining<=0||w.remaining+1e-9<need){
+          return {ok:false,reason:'insufficient_window_quota'};
+        }
+      }
+    }
+    return {ok:true,reason:null};
   }
   function v2DebitShadow(shadowSnap,pick,family){
     const est=pick.tokens.totalTokens;
@@ -1525,10 +1634,211 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
     const bg=shadowSnap.budgetGroups[pick.budgetGroupId];
     if(bg){v2Sub(bg.remaining,'calls',1);v2Sub(bg.remaining,'tokens',est)}
   }
+  function v2DebitShadowV11(shadowSnap,pick,family,plannedHold,{decrementRemainingTasks=false}={}){
+    const calls=plannedHold?.calls??1;
+    const est=plannedHold?.tokens??pick.tokens.totalTokens;
+    v2Sub(shadowSnap.workflowBudget,'calls',calls);v2Sub(shadowSnap.workflowBudget,'tokens',est);
+    const p=shadowSnap.pools[pick.poolId];
+    if(p){
+      v2Sub(p.remaining,'calls',calls);v2Sub(p.remaining,'tokens',est);
+      if(p.kind==='subscription'&&p.quotaMode!=='ledger'&&Array.isArray(p.windows)){
+        for(const w of p.windows){
+          const burn=plannedHold?.windowBurns?.[w.minutes]??0;
+          w.remaining=Math.max(0,v2Round4(w.remaining-burn));
+        }
+      }
+    }
+    const bg=shadowSnap.budgetGroups[pick.budgetGroupId];
+    if(bg){v2Sub(bg.remaining,'calls',calls);v2Sub(bg.remaining,'tokens',est)}
+    if(shadowSnap.simUsdRemaining!=null&&plannedHold?.simUsd!=null){
+      shadowSnap.simUsdRemaining=v2Round6(Math.max(0,shadowSnap.simUsdRemaining-plannedHold.simUsd));
+    }
+    if(shadowSnap.pacing&&typeof shadowSnap.pacing==='object'){
+      if(plannedHold?.simUsd!=null&&shadowSnap.pacing.remainingBudgetUsd!=null){
+        shadowSnap.pacing.remainingBudgetUsd=v2Round6(Math.max(0,shadowSnap.pacing.remainingBudgetUsd-plannedHold.simUsd));
+      }
+      if(decrementRemainingTasks&&shadowSnap.pacing.remainingTasks!=null){
+        shadowSnap.pacing.remainingTasks=Math.max(0,shadowSnap.pacing.remainingTasks-1);
+      }
+    }
+  }
+  function createBudgetTrackerV11({initialCalls=null,initialTokens=null,initialUsd=null,mandatoryReserve=null}={}){
+    const init={calls:initialCalls,tokens:initialTokens,usd:initialUsd};
+    const res={calls:mandatoryReserve?.calls??0,tokens:mandatoryReserve?.tokens??0,usd:mandatoryReserve?.usd??0};
+    const settled={calls:0,tokens:0,usd:0};
+    const activeHolds=new Map();
+    const frozenGroups=new Set();
+    let overdraftUsd=0,overdraftTokens=0,halted=false,haltReason=null;
+    function sumHolds(){
+      let calls=0,tokens=0,usd=0;
+      for(const h of activeHolds.values()){calls+=h.hold.calls;tokens+=h.hold.tokens;usd+=h.hold.usd}
+      return {calls,tokens,usd:v2Round6(usd)};
+    }
+    function effectiveAvailable(){
+      const held=sumHolds();
+      return {
+        calls:init.calls==null?null:Math.max(0,init.calls-settled.calls-held.calls-res.calls),
+        tokens:init.tokens==null?null:Math.max(0,init.tokens-settled.tokens-held.tokens-res.tokens),
+        usd:init.usd==null?null:v2Round6(Math.max(0,init.usd-settled.usd-held.usd-res.usd))
+      };
+    }
+    function reserve(id,hold={}){
+      if(halted)return {ok:false,reason:haltReason||'budget_halted'};
+      if(activeHolds.has(id))return {ok:false,reason:'duplicate_hold_id'};
+      const norm={
+        calls:hold.calls??1,
+        tokens:hold.tokens??0,
+        usd:hold.simUsd??hold.usd??0,
+        budgetGroupId:hold.budgetGroupId??null
+      };
+      if(norm.budgetGroupId&&frozenGroups.has(norm.budgetGroupId))return {ok:false,reason:'budget_group_frozen'};
+      const avail=effectiveAvailable();
+      if((avail.calls!=null&&norm.calls>avail.calls)||
+         (avail.tokens!=null&&norm.tokens>avail.tokens)||
+         (avail.usd!=null&&norm.usd>avail.usd+1e-12)){
+        return {ok:false,reason:'insufficient_budget',available:avail};
+      }
+      activeHolds.set(id,{hold:norm,frozenUnknown:false});
+      return {ok:true,hold:norm,available:effectiveAvailable()};
+    }
+    function commit(id,usage={}){
+      const rec=activeHolds.get(id);
+      if(!rec)return {ok:false,reason:'unknown_hold_id'};
+      if(rec.frozenUnknown)return {ok:false,reason:'hold_frozen_unknown'};
+      activeHolds.delete(id);
+      const uCalls=usage.calls??rec.hold.calls;
+      const uTokens=usage.tokens??0;
+      const uUsd=usage.usd??0;
+      settled.calls+=uCalls;
+      settled.tokens+=uTokens;
+      settled.usd=v2Round6(settled.usd+uUsd);
+      const rawRemUsd=init.usd==null?null:v2Round6(init.usd-settled.usd);
+      const rawRemTokens=init.tokens==null?null:(init.tokens-settled.tokens);
+      const rawRemCalls=init.calls==null?null:(init.calls-settled.calls);
+      if(rawRemUsd!=null&&rawRemUsd<=0){
+        overdraftUsd=v2Round6(Math.max(overdraftUsd,Math.max(0,-rawRemUsd)));
+        halted=true;
+        haltReason=rawRemUsd<0?'budget_overdraft':'budget_exhausted';
+      }
+      if(rawRemTokens!=null&&rawRemTokens<=0){
+        overdraftTokens=Math.max(overdraftTokens,Math.max(0,-rawRemTokens));
+        halted=true;
+        haltReason??=rawRemTokens<0?'budget_overdraft':'budget_exhausted';
+      }
+      if(rawRemCalls!=null&&rawRemCalls<=0){
+        halted=true;
+        haltReason??='budget_exhausted';
+      }
+      return {ok:true,halted,haltReason,overdraftUsd,overdraftTokens,effectiveAvailable:effectiveAvailable()};
+    }
+    function abort(id){
+      const rec=activeHolds.get(id);
+      if(!rec)return {ok:false,reason:'unknown_hold_id'};
+      if(rec.frozenUnknown)return {ok:false,reason:'hold_frozen_unknown'};
+      activeHolds.delete(id);
+      return {ok:true,effectiveAvailable:effectiveAvailable()};
+    }
+    function freezeUnknown(id){
+      const rec=activeHolds.get(id);
+      if(!rec)return {ok:false,reason:'unknown_hold_id'};
+      rec.frozenUnknown=true;
+      if(rec.hold.budgetGroupId)frozenGroups.add(rec.hold.budgetGroupId);
+      return {ok:true,frozenGroups:[...frozenGroups],effectiveAvailable:effectiveAvailable()};
+    }
+    function state(){
+      return {
+        initial:{...init},
+        mandatoryReserve:{...res},
+        settled:{...settled},
+        held:sumHolds(),
+        frozenCount:[...activeHolds.values()].filter(h=>h.frozenUnknown).length,
+        frozenGroups:[...frozenGroups],
+        overdraftUsd,
+        overdraftTokens,
+        halted,
+        haltReason,
+        effectiveAvailable:effectiveAvailable()
+      };
+    }
+    return {reserve,commit,abort,freezeUnknown,effectiveAvailable,state};
+  }
+  function compareRanked(a,b){
+    return a.rankCost-b.rankCost||(b.ability-a.ability)||
+      (b.passProb-a.passProb)||cmp(a.poolId,b.poolId)||cmp(a.modelId,b.modelId)||cmp(a.effort,b.effort);
+  }
   // One enumeration for the entire snapshot. A caller may narrow the inventory
   // or supply a cold-start prior, never introduce another model or effort.
   function rankCandidatesV2(task,snapshot,policy={},risk=classifyTaskRisk(task)){
+    const ruleVersion=resolveRuleVersion(policy,snapshot);
     const exclude=new Set(task.excludePools||[]),preliminary=[],rejections=[];
+    if(ruleVersion==='v1.0.0_baseline'){
+      for(const [poolId,poolSnap] of Object.entries(snapshot?.pools||{})){
+        if(!poolSnap?.enabled||poolSnap.frozen||poolSnap.poolId!==poolId||exclude.has(poolId))continue;
+        if(task.preferredPool&&poolId!==task.preferredPool)continue;
+        if(policy.distinctPoolsInWave&&policy.usedPools?.has(poolId))continue;
+        for(const family of poolSnap.activeFamilies||[]){
+          if(family.stage==='canary'&&policy.usedCanaries?.has(family.familyId))continue;
+          for(const effort of family.efforts||[]){
+            const modelId=family.slugByEffort?.[effort]??(!family.slugEncodedEffort?family.defaultSlug:null);
+            if(task.previousRoute?.model===modelId&&task.previousRoute.effort===effort)continue;
+            const c={poolSnap,family,effort,modelId};
+            const constraint=policy.constrain?policy.constrain(c):{};
+            if(!constraint)continue;
+            c.priorAbility=constraint.priorAbility;
+            c.stat=constraint.stat;
+            const s=scoreCandidateV2(c,task,risk,snapshot,{...policy,ruleVersion});
+            const reason=s.blocked?s.reason:!s.meetsMinPass?'below_min_pass':
+              !v2PoolFits(snapshot,poolId,constraint.tokens??s.tokens.totalTokens)?'insufficient_budget':null;
+            if(reason)rejections.push({poolId,modelId,effort,reason});
+            else preliminary.push({c,s});
+          }
+        }
+      }
+      const ranked=[];
+      for(const {c,s} of preliminary){
+        if(task.minPassProbOverride!=null&&s.passProb<task.minPassProbOverride)continue;
+        const higher=preliminary.filter(o=>o.s.passProb>=s.passProb+0.04);
+        const cEscalateTarget=higher.length?Math.min(...higher.map(o=>o.s.cShadow)):s.cShadow;
+        const score=scoreCandidateV2(c,task,risk,snapshot,{...policy,ruleVersion,cEscalateTarget});
+        ranked.push({...score,risk});
+      }
+      ranked.sort((a,b)=>a.rankCost-b.rankCost||b.ability-a.ability||b.passProb-a.passProb||
+        cmp(a.poolId,b.poolId)||cmp(a.modelId,b.modelId)||cmp(a.effort,b.effort));
+      const reason=ranked.length?null:task.strictMinPassProb?'no_monotonic_jump_candidate':
+        rejections[0]?.reason||'no_eligible_v2_candidate';
+      return {decision:reason?'HOLD_AND_ESCALATE':'ALLOW',ranked,rejections,reason};
+    }
+
+    // ---- v1.1_hardened ----
+    const thresholdInfo=resolveThreshold(task,risk,policy,ruleVersion);
+    const eligibleAtomicIds=new Set();
+    const dominatedRevokedIds=[];
+    const rejectReasonByCandidate={};
+    const priorValueByCandidate={};
+    const recordReject=(poolId,modelId,effort,reason)=>{
+      rejections.push({poolId,modelId,effort,reason});
+      rejectReasonByCandidate[`${poolId}|${modelId}|${effort}`]=reason;
+    };
+    const evaluateCandidate=(poolSnap,family,effort,ignoreStandby=false)=>{
+      const poolId=poolSnap.poolId;
+      const modelId=family.slugByEffort?.[effort]??(!family.slugEncodedEffort?family.defaultSlug:null);
+      if(task.previousRoute?.model===modelId&&task.previousRoute.effort===effort)return null;
+      const c={poolSnap,family,effort,modelId};
+      const constraint=policy.constrain?policy.constrain(c):{};
+      if(!constraint)return null;
+      c.priorAbility=constraint.priorAbility;
+      c.stat=constraint.stat;
+      const s=scoreCandidateV2(c,task,risk,snapshot,{...policy,ruleVersion,ignoreStandby});
+      if(s.blocked){recordReject(poolId,modelId,effort,s.reason);return null}
+      priorValueByCandidate[`${poolId}|${modelId}|${effort}`]=s.passProb;
+      if(!s.meetsMinPass){recordReject(poolId,modelId,effort,'below_min_pass');return null}
+      const plannedHold=computePlannedHold(c,s,constraint,snapshot,policy);
+      const fit=v2PoolFitsV11(snapshot,poolId,plannedHold);
+      if(!fit.ok){recordReject(poolId,modelId,effort,fit.reason);return null}
+      return {c,s,constraint,plannedHold,atomicId:`${poolId}|${family.familyId}|${effort}`};
+    };
+
+    // Step A: active families
     for(const [poolId,poolSnap] of Object.entries(snapshot?.pools||{})){
       if(!poolSnap?.enabled||poolSnap.frozen||poolSnap.poolId!==poolId||exclude.has(poolId))continue;
       if(task.preferredPool&&poolId!==task.preferredPool)continue;
@@ -1536,34 +1846,178 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
       for(const family of poolSnap.activeFamilies||[]){
         if(family.stage==='canary'&&policy.usedCanaries?.has(family.familyId))continue;
         for(const effort of family.efforts||[]){
-          const modelId=family.slugByEffort?.[effort]??(!family.slugEncodedEffort?family.defaultSlug:null);
-          if(task.previousRoute?.model===modelId&&task.previousRoute.effort===effort)continue;
-          const c={poolSnap,family,effort,modelId};
-          const constraint=policy.constrain?policy.constrain(c):{};
-          if(!constraint)continue;
-          c.priorAbility=constraint.priorAbility;
-          c.stat=constraint.stat;
-          const s=scoreCandidateV2(c,task,risk,snapshot,policy);
-          const reason=s.blocked?s.reason:!s.meetsMinPass?'below_min_pass':
-            !v2PoolFits(snapshot,poolId,constraint.tokens??s.tokens.totalTokens)?'insufficient_budget':null;
-          if(reason)rejections.push({poolId,modelId,effort,reason});
-          else preliminary.push({c,s});
+          const ok=evaluateCandidate(poolSnap,family,effort,false);
+          if(ok){
+            preliminary.push(ok);
+            eligibleAtomicIds.add(ok.atomicId);
+          }
         }
       }
     }
-    const ranked=[];
-    for(const {c,s} of preliminary){
-      if(task.minPassProbOverride!=null&&s.passProb<task.minPassProbOverride)continue;
-      const higher=preliminary.filter(o=>o.s.passProb>=s.passProb+0.04);
-      const cEscalateTarget=higher.length?Math.min(...higher.map(o=>o.s.cShadow)):s.cShadow;
-      const score=scoreCandidateV2(c,task,risk,snapshot,{...policy,cEscalateTarget});
-      ranked.push({...score,risk});
+
+    // Step B: dynamic witness revocation (F3)
+    const witnessIdsOf=item=>{
+      if(Array.isArray(item?.witnesses)&&item.witnesses.length){
+        return item.witnesses.map(w=>typeof w==='string'?w:w.atomicId).filter(Boolean);
+      }
+      if(Array.isArray(item?.dominatedByWitnesses)&&item.dominatedByWitnesses.length){
+        return item.dominatedByWitnesses.filter(Boolean);
+      }
+      return [];
+    };
+    const candidatesForRevocation=[];
+    for(const [poolId,poolSnap] of Object.entries(snapshot?.pools||{})){
+      if(!poolSnap?.enabled||poolSnap.frozen||poolSnap.poolId!==poolId||exclude.has(poolId))continue;
+      if(task.preferredPool&&poolId!==task.preferredPool)continue;
+      if(policy.distinctPoolsInWave&&policy.usedPools?.has(poolId))continue;
+      for(const family of poolSnap.standbyFamilies||[]){
+        if(family.stage==='canary'&&policy.usedCanaries?.has(family.familyId))continue;
+        if(Array.isArray(family.standbyEfforts)&&family.standbyEfforts.length){
+          for(const se of family.standbyEfforts){
+            candidatesForRevocation.push({poolSnap,family,effort:se.effort,witnessIds:witnessIdsOf(se),atomicId:se.atomicId||`${poolId}|${family.familyId}|${se.effort}`});
+          }
+        }else{
+          const wIds=witnessIdsOf(family);
+          for(const effort of family.efforts||[]){
+            candidatesForRevocation.push({poolSnap,family,effort,witnessIds:wIds,atomicId:`${poolId}|${family.familyId}|${effort}`});
+          }
+        }
+      }
+      for(const family of poolSnap.activeFamilies||[]){
+        if(!Array.isArray(family.standbyEfforts)||!family.standbyEfforts.length)continue;
+        for(const se of family.standbyEfforts){
+          candidatesForRevocation.push({poolSnap,family,effort:se.effort,witnessIds:witnessIdsOf(se),atomicId:se.atomicId||`${poolId}|${family.familyId}|${se.effort}`});
+        }
+      }
     }
-    ranked.sort((a,b)=>a.rankCost-b.rankCost||b.ability-a.ability||b.passProb-a.passProb||
-      cmp(a.poolId,b.poolId)||cmp(a.modelId,b.modelId)||cmp(a.effort,b.effort));
+    for(const rev of candidatesForRevocation){
+      if(rev.witnessIds.length===0)continue;
+      if(rev.witnessIds.some(wId=>eligibleAtomicIds.has(wId)))continue;
+      const revivedFamily={...rev.family,efforts:[rev.effort],activatedFromStandby:true};
+      const ok=evaluateCandidate(rev.poolSnap,revivedFamily,rev.effort,true);
+      if(ok){
+        preliminary.push(ok);
+        eligibleAtomicIds.add(ok.atomicId);
+        dominatedRevokedIds.push(rev.atomicId);
+      }
+    }
+
+    // Step C: unified nested quote-escalation evaluation (eliminates w^2 distortion & verify double-count)
+    const d=risk.effectiveLevel;
+    const mode=Object.hasOwn(v2FailureWeight,policy.mode)?policy.mode:'balanced';
+    const w=Number.isFinite(policy.failureWeight)&&policy.failureWeight>=0?policy.failureWeight:v2FailureWeight[mode];
+    const L=resolveUnrecoveredLoss(policy.unrecoveredLoss,d,risk);
+    const kMax=Number.isInteger(policy.maxCascadeSteps)&&policy.maxCascadeSteps>=0?policy.maxCascadeSteps:v2MaxCascadeSteps;
+    const minJump=Number.isFinite(policy.minCascadeJump)&&policy.minCascadeJump>0?policy.minCascadeJump:v2MinCascadeJump;
+    const cVerify=Number.isFinite(policy.verifyCost)?policy.verifyCost:v2VerifyCost[d];
+    const cReworkTax=Number.isFinite(policy.reworkCost)?policy.reworkCost:v2ReworkTax[d];
+
+    function evalNested(entry,curSnap,remSteps,poolList){
+      const curScore=curSnap===snapshot?entry.s:scoreCandidateV2(entry.c,task,risk,curSnap,{...policy,ruleVersion,ignoreStandby:true});
+      if(curScore.blocked)return null;
+      const cRes=curScore.cShadow;
+      const p=curScore.passProb;
+      let expCost=cRes+cVerify;
+      let terminalFailProb=1-p;
+      let plannedBackup=null;
+      let quoteLowerBound=null;
+      let lambdaAfterPrimary=null;
+      let cEscalateTarget=null;
+      if(remSteps>0&&risk.allowCascade){
+        const nextSnap=v2CloneSnapshot(curSnap);
+        v2DebitShadowV11(nextSnap,curScore,entry.c.family,entry.plannedHold,{decrementRemainingTasks:false});
+        const backups=[];
+        for(const other of poolList){
+          if(other.c.modelId===entry.c.modelId&&other.c.effort===entry.c.effort)continue;
+          if(other.s.passProb<p+minJump-1e-12)continue;
+          if(!v2PoolFitsV11(nextSnap,other.c.poolSnap.poolId,other.plannedHold).ok)continue;
+          const ev=evalNested(other,nextSnap,remSteps-1,poolList);
+          if(ev)backups.push(ev);
+        }
+        if(backups.length){
+          backups.sort((a,b)=>compareRanked(a,b));
+          const best=backups[0];
+          quoteLowerBound=v2Round6(Math.min(...backups.map(b=>b.expCost)));
+          const condFail=best.terminalFailProb;
+          expCost=cRes+cVerify+(1-p)*(cReworkTax+best.expCost);
+          terminalFailProb=(1-p)*condFail;
+          lambdaAfterPrimary=best.shadowLambda;
+          cEscalateTarget=v2Round6(best.cShadow);
+          plannedBackup={
+            poolId:best.poolId,adapterId:best.adapterId,modelId:best.modelId,effort:best.effort,
+            familyId:best.familyId,passProb:best.passProb,cShadow:best.cShadow,
+            expCost:best.expCost,ecp:best.ecp,terminalFailProb:best.terminalFailProb
+          };
+        }
+      }
+      const ecp=expCost+w*terminalFailProb*L;
+      const rankCost=v2Round6(ecp*100/curScore.ability);
+      return {
+        ...curScore,
+        cRes:v2Round6(cRes),
+        expCost:v2Round6(expCost),
+        terminalFailProb:v2Round6(terminalFailProb),
+        ecp:v2Round6(ecp),
+        rankCost,
+        cEscalateTarget,
+        plannedBackup,
+        quoteLowerBound,
+        lambdaAfterPrimary,
+        plannedHold:entry.plannedHold,
+        risk
+      };
+    }
+
+    const ranked=preliminary
+      .map(entry=>evalNested(entry,snapshot,kMax,preliminary))
+      .filter(Boolean);
+    ranked.sort((a,b)=>compareRanked(a,b));
     const reason=ranked.length?null:task.strictMinPassProb?'no_monotonic_jump_candidate':
       rejections[0]?.reason||'no_eligible_v2_candidate';
-    return {decision:reason?'HOLD_AND_ESCALATE':'ALLOW',ranked,rejections,reason};
+
+    // Optional local routing diagnostics
+    const needTrace=typeof policy.onTrace==='function'||policy.includeTrace===true;
+    let trace=null;
+    if(needTrace){
+      const top=ranked[0]??null;
+      const expCostByCandidate={},terminalFailProbByCandidate={},ecpByCandidate={};
+      for(const r of ranked){
+        const k=`${r.poolId}|${r.modelId}|${r.effort}`;
+        expCostByCandidate[k]=r.expCost;
+        terminalFailProbByCandidate[k]=r.terminalFailProb;
+        ecpByCandidate[k]=r.ecp;
+      }
+      trace={
+        ruleVersion,
+        rawThreshold:thresholdInfo.rawThreshold,
+        modeAdjustedThreshold:thresholdInfo.modeAdjustedThreshold,
+        clampFloor:thresholdInfo.clampFloor,
+        effectiveThreshold:thresholdInfo.effectiveThreshold,
+        dominatedRevokedIds,
+        rejectReasonByCandidate,
+        priorValueByCandidate,
+        costEstimateSource:top?.costEstimateSource??'registry_list_usd',
+        rhoAbs:top?.rhoAbs??null,
+        lambdaCurrent:top?.shadowLambda??null,
+        lambdaAfterPrimary:top?.lambdaAfterPrimary??null,
+        expCostByCandidate,
+        terminalFailProbByCandidate,
+        ecpByCandidate,
+        selectedPrimary:top?{poolId:top.poolId,adapterId:top.adapterId,modelId:top.modelId,effort:top.effort,familyId:top.familyId}:null,
+        plannedBackup:top?.plannedBackup??null,
+        quoteLowerBound:top?.quoteLowerBound??null,
+        plannedHold:top?.plannedHold??null
+      };
+      if(typeof policy.onTrace==='function')policy.onTrace(trace);
+    }
+    return {
+      decision:reason?'HOLD_AND_ESCALATE':'ALLOW',
+      ranked,
+      rejections,
+      reason,
+      ...(dominatedRevokedIds.length?{dominatedRevokedIds}:{}),
+      ...(policy.includeTrace===true?{trace}:{})
+    };
   }
   function solveWaveV2(tasks,snapshot,policy={}){
     const list=Array.isArray(tasks)?tasks:[];
@@ -1592,8 +2046,13 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
       assignments[idx]={taskIndex:idx,...win};
       usedPools.add(win.poolId);
       if(win.stage==='canary')usedCanaryFamilies.add(win.familyId);
-      const family=shadowSnap.pools[win.poolId].activeFamilies.find(f=>f.familyId===win.familyId);
-      v2DebitShadow(shadowSnap,win,family);
+      const family=shadowSnap.pools[win.poolId].activeFamilies.find(f=>f.familyId===win.familyId)
+        ||shadowSnap.pools[win.poolId].standbyFamilies?.find(f=>f.familyId===win.familyId);
+      if(resolveRuleVersion(policy,snapshot)==='v1.0.0_baseline'){
+        v2DebitShadow(shadowSnap,win,family);
+      }else{
+        v2DebitShadowV11(shadowSnap,win,family,win.plannedHold,{decrementRemainingTasks:true});
+      }
       shadowTrace.push({
         taskIndex:idx,
         poolId:win.poolId,
@@ -1632,33 +2091,62 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
     return {summaryText,chars:summaryText.length,truncated};
   }
   function escalateCandidateV2(task,previousAssignment,snapshot,policy={}){
+    const ruleVersion=resolveRuleVersion(policy,snapshot);
     const risk=classifyTaskRisk(task);
     const prev=previousAssignment||{};
-    const compactError=summarizeFailureCompact(prev.failure??task?.failure??{
+    const failureObj=prev.failure??task?.failure??{
       failureType:prev.failureType||'invalid_output',
       failedModel:prev.modelId||prev.model,
       failedEffort:prev.effort
-    });
+    };
+    const compactError=summarizeFailureCompact(failureObj);
+    // 4-way failure isolation in v1.1_hardened: non-quality failures do NOT enter quality cascade.
+    if(ruleVersion!=='v1.0.0_baseline'){
+      const ft=failureObj.failureType??prev.failureType??'quality_rejected';
+      if(ft==='output_truncated'||ft==='truncation'){
+        return {ok:false,nonQualityFailure:true,failureClass:'output_truncated',retryStrategy:'widen_output_ceiling',reason:'non_quality_failure_truncated',cascadeStep:prev.cascadeStep??0,compactError};
+      }
+      if(ft==='format_error'){
+        return {ok:false,nonQualityFailure:true,failureClass:'format_error',retryStrategy:'retry_with_schema_hint',reason:'non_quality_failure_format',cascadeStep:prev.cascadeStep??0,compactError};
+      }
+      if(ft==='protocol_error'||ft==='protocol'){
+        return {ok:false,nonQualityFailure:true,failureClass:'protocol_error',retryStrategy:'circuit_break_or_reroute',reason:'non_quality_failure_protocol',cascadeStep:prev.cascadeStep??0,compactError};
+      }
+    }
     if(risk.allowCascade===false||prev.risk?.allowCascade===false){
       return {ok:false,reason:'cascade_forbidden',compactError};
     }
+    const maxSteps=Number.isInteger(policy.maxCascadeSteps)&&policy.maxCascadeSteps>=0?policy.maxCascadeSteps:v2MaxCascadeSteps;
     const prevStep=Number.isInteger(prev.cascadeStep)&&prev.cascadeStep>=0?prev.cascadeStep:0;
     const nextStep=prevStep+1;
-    if(nextStep>v2MaxCascadeSteps){
+    if(nextStep>maxSteps){
       return {ok:false,reason:'max_cascade_reached',cascadeStep:prevStep,compactError};
     }
+    const minJump=Number.isFinite(policy.minCascadeJump)&&policy.minCascadeJump>0?policy.minCascadeJump:v2MinCascadeJump;
     const prevPassProb=Number.isFinite(prev.passProb)?prev.passProb:0;
-    const minTargetPassProb=v2Round4(prevPassProb+v2MinCascadeJump);
+    const minTargetPassProb=v2Round4(prevPassProb+minJump);
+    const nextPolicy=ruleVersion==='v1.0.0_baseline'?policy:{...policy,maxCascadeSteps:Math.max(0,maxSteps-nextStep)};
     const {ranked}=rankCandidatesV2({
       ...(task||{}),
       previousRoute:{model:prev.modelId||prev.model,effort:prev.effort},
       minPassProbOverride:minTargetPassProb,
       strictMinPassProb:true
-    },snapshot,policy,risk);
+    },snapshot,nextPolicy,risk);
     const picked=ranked[0];
     if(!picked){
       return {ok:false,reason:'no_monotonic_jump_candidate',cascadeStep:prevStep,minTargetPassProb,compactError};
     }
+    const stateDriftDelta=prev.plannedBackup
+      ?{
+        backupChanged:prev.plannedBackup.poolId!==picked.poolId||prev.plannedBackup.modelId!==picked.modelId||prev.plannedBackup.effort!==picked.effort,
+        quotedModel:prev.plannedBackup.modelId,
+        actualModel:picked.modelId,
+        quotedCost:prev.plannedBackup.cShadow,
+        actualCost:picked.cShadow,
+        costDelta:v2Round6(picked.cShadow-prev.plannedBackup.cShadow)
+      }:null;
+    const lambdaDriftDelta=Number.isFinite(prev.lambdaAfterPrimary)
+      ?v2Round4(picked.shadowLambda-prev.lambdaAfterPrimary):null;
     return {
       ok:true,
       ranked,
@@ -1670,10 +2158,13 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
       },
       cascadeStep:nextStep,
       minTargetPassProb,
-      compactError
+      compactError,
+      ...(stateDriftDelta?{stateDriftDelta}:{}),
+      ...(lambdaDriftDelta!==null?{lambdaDriftDelta}:{})
     };
   }
   const lib={applyModelProfile,reviewFloor,selectWave,need,opportunity,tieRanks,dsModel,slug,gemini,guessRole,defaultRoles,roleScores,roleGuide,fillLegacyRoles,topology,defaults,settings,apiCost,roleNames,validateProfile,recommend,quote,profile,compare,catalog,fit,init,copy,applyPreset,available,status,plan,run,ids,names,roles,templates,policies,presets,
+    RULE_VERSIONS,RISK_MODES,FAILURE_CLASSIFICATIONS,phiScarcity,computeAbsoluteScarcity,createBudgetTrackerV11,
     effectiveAbility,rankCandidatesV2,classifyTaskRisk,shadowPriceOf,priorPassRate,scoreCandidateV2,solveWaveV2,summarizeFailureCompact,escalateCandidateV2,
     all,api,name,examples,levels,cap,split,detect,describe,setProject,addModel,removeModel,advance,promptFor,parseAdvice};
   if(typeof module!=='undefined'&&module.exports)module.exports=lib;

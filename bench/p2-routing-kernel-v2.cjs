@@ -149,7 +149,7 @@ function testFourGateFilter() {
   assert.equal(g1.active.length, 0);
   assert.equal(g1.excluded[0].disposition, 'excluded_protocol');
 
-  // Gate 2 & 4: agy strips orchestrator, moves hydrogen to standby_dominated, isolates unknown model
+  // Gate 2 & 4: agy strips orchestrator, moves hydrogen to lifecycle_legacy_standby, isolates unknown model
   const gAgy = MF.filterPoolModels({
     poolId: 'agy',
     adapterId: 'agy',
@@ -165,7 +165,7 @@ function testFourGateFilter() {
     registry: reg
   });
   assert(gAgy.excluded.some(x => x.id === 'gemini-pro-orchestrator-neon' && x.disposition === 'excluded_non_atomic'));
-  assert(gAgy.standby.some(x => x.familyId === 'gemini-4-hydrogen' && x.disposition === 'standby_dominated' && x.dominatedBy === 'gemini-helium'));
+  assert(gAgy.standby.some(x => x.familyId === 'gemini-4-hydrogen' && x.disposition === 'lifecycle_legacy_standby' && x.dominatedBy === 'gemini-helium'));
   assert(gAgy.pendingEvaluation.some(x => x.familyId === 'gemini-5-nova' && x.disposition === 'pending_evaluation'));
   assert(gAgy.active.every(x => !x.familyId.includes('orchestrator') && x.familyId !== 'gemini-5-nova'));
 
@@ -192,7 +192,7 @@ function testFourGateFilter() {
   assert(gDsh.excluded.some(x => x.id === 'deepseek-reasoner' && x.disposition === 'excluded_retired'));
   assert(gDsh.pendingEvaluation.some(x => x.id === 'deepseek-v5'));
 
-  // Gate 4: codex legacy models strictly same-pool standby_dominated, never cross-pool eliminated
+  // Gate 4: codex legacy models strictly same-pool lifecycle_legacy_standby, never cross-pool eliminated
   const gCodex = MF.filterPoolModels({
     poolId: 'codex',
     adapterId: 'codex',
@@ -201,7 +201,7 @@ function testFourGateFilter() {
     registry: reg
   });
   for (const legacyId of ['gpt-6.2-astra', 'gpt-6-sol', 'gpt-5.6-luna']) {
-    assert(gCodex.standby.some(x => x.familyId === legacyId && x.disposition === 'standby_dominated'), legacyId + ' must be standby_dominated');
+    assert(gCodex.standby.some(x => x.familyId === legacyId && x.disposition === 'lifecycle_legacy_standby'), legacyId + ' must be lifecycle_legacy_standby');
   }
   assert(gCodex.active.some(x => x.familyId === 'gpt-6.3-astra'));
   assert(gCodex.active.some(x => x.familyId === 'gpt-6.2-sol'));
@@ -224,6 +224,7 @@ function testRiskGuardAndShadowPrice() {
   const ctx = R.classifyTaskRisk({ text: '分析仓库', role: 'architecture', level: 'normal', contextTokens: 500000 });
   assert.equal(ctx.blockHighUsage1M, true);
   assert(ctx.reasons.includes('long_context'));
+  assert.equal(ctx.requiredSpecialties.includes('long_ctx'), false);
 
   // Shadow price bounds, reset=null safety, exhausted block, DeepSeek peak/off-peak
   const expiring = R.shadowPriceOf({ kind: 'subscription', quotaMode: 'live', windows: [{ minutes: 300, remaining: 85, reset: new Date(OFF_PEAK_MS + 20 * 60000).toISOString() }] }, null, OFF_PEAK_MS);
@@ -604,7 +605,7 @@ function testDriftBreakerAndAutoRecovery(base) {
   const vRecovered = ledger.view();
   assert(!vRecovered.degradedFamilies.includes('gemini-helium'), 'gemini-helium must recover after 24h cooldown');
   const snapRec = MF.buildRoutingSnapshot({ telemetry: fullTelemetry({}, now), ledgerView: vRecovered, registry: reg, nowMs: now, enabledPools: ['agy'] });
-  assert(snapRec.pools.agy.standbyFamilies.some(f => f.familyId === 'gemini-4-hydrogen' && f.disposition === 'standby_dominated'));
+  assert(snapRec.pools.agy.standbyFamilies.some(f => f.familyId === 'gemini-4-hydrogen' && f.disposition === 'lifecycle_legacy_standby'));
 }
 
 function testMonotonicCascadeEscalation() {
@@ -913,7 +914,7 @@ async function testLocalServerPreservesPartnerOfficialReset(base) {
   }
 }
 
-async function testMcodePhase3RoutingAnd1MGuard(base) {
+async function testMcodeRoutingAndContextGuard(base) {
   const { executor } = require('../execution.cjs');
   const { approve } = require('../approve.cjs');
   const { consume } = require('../ledger.cjs');
@@ -949,8 +950,11 @@ async function testMcodePhase3RoutingAnd1MGuard(base) {
   const hardPick = R.solveWaveV2([{ text: '重构并发事务与鉴权边界', role: 'architecture', level: 'hard', highRisk: true, preferredPool: 'mcode' }], snap).assignments[0];
   assert.equal(hardPick.modelId, 'MiniMax-M4');
 
-  // Hard context-window guard: 450K blocks MiniMax-M4 (400K) and picks MiniMax-M3.1-Flash (512K); 600K exceeds 512K even if allow1MContext=true
-  const at450k = R.solveWaveV2([{ text: '分析大型模块', role: 'coding', level: 'normal', contextTokens: 450000, preferredPool: 'mcode' }], snap);
+  // Hard context-window + global >400k authorization gate:
+  const at450kDenied = R.solveWaveV2([{ text: '分析大型模块', role: 'coding', level: 'normal', contextTokens: 450000, preferredPool: 'mcode' }], snap);
+  assert.equal(at450kDenied.assignments[0], null);
+  assert.equal(at450kDenied.unassignable[0].reason, 'high_usage_1m_blocked');
+  const at450k = R.solveWaveV2([{ text: '分析大型模块', role: 'coding', level: 'normal', contextTokens: 450000, allow1MContext: true, preferredPool: 'mcode' }], snap);
   assert.equal(at450k.assignments[0].modelId, 'MiniMax-M3.1-Flash');
   const at600k = R.solveWaveV2([{ text: '分析超大仓库', role: 'coding', level: 'normal', contextTokens: 600000, preferredPool: 'mcode' }], snap);
   assert.equal(at600k.assignments[0], null);
@@ -958,6 +962,17 @@ async function testMcodePhase3RoutingAnd1MGuard(base) {
   const at600kAllowed = R.solveWaveV2([{ text: '分析超大仓库', role: 'coding', level: 'normal', contextTokens: 600000, allow1MContext: true, preferredPool: 'mcode' }], snap);
   assert.equal(at600kAllowed.assignments[0], null, '600K exceeds 512K mcode hard contextWindow even when allow1MContext=true');
   assert.equal(at600kAllowed.unassignable[0].reason, 'context_window_exceeded');
+  // 500K on a 1M native window without long_ctx specialty: blocked without allow1MContext, allowed with allow1MContext, blocked by missing_long_ctx when explicitly requested.
+  const agy1mTel = { ...fullTelemetry({}, nowMs), codex: { state: 'missing', models: [], windows: [] }, dsh: { state: 'missing', models: [], quotaMode: 'ledger', capabilities: {} }, mcode: { state: 'missing', models: [], quotaMode: 'ledger', capabilities: {} } };
+  const agy1mSnap = MF.buildRoutingSnapshot({ telemetry: agy1mTel, nowMs, enabledPools: ['agy'] });
+  const at500kDenied = R.solveWaveV2([{ text: '分析大仓库', role: 'architecture', level: 'normal', contextTokens: 500000, preferredPool: 'agy' }], agy1mSnap);
+  assert.equal(at500kDenied.assignments[0], null);
+  assert.equal(at500kDenied.unassignable[0].reason, 'high_usage_1m_blocked');
+  const at500kAllowed = R.solveWaveV2([{ text: '分析大仓库', role: 'architecture', level: 'normal', contextTokens: 500000, allow1MContext: true, preferredPool: 'agy' }], agy1mSnap);
+  assert(at500kAllowed.assignments[0]);
+  const at500kSpec = R.solveWaveV2([{ text: '分析大仓库', role: 'architecture', level: 'normal', contextTokens: 500000, allow1MContext: true, requiredSpecialties: ['long_ctx'], preferredPool: 'agy' }], agy1mSnap);
+  assert.equal(at500kSpec.assignments[0], null);
+  assert.equal(at500kSpec.unassignable[0].reason, 'missing_long_ctx');
 
   // End-to-end synthetic executor run on mcode confirms route, receipt decoding & ledger settlement
   const mBase = path.join(base, 'mcode-e2e');
@@ -1006,7 +1021,7 @@ async function main() {
     await testWeeklyExhaustionDisablesPoolSnapshot();
     await testWorkflowAcceptanceRecordsQualityFeedback(base);
     await testLocalServerPreservesPartnerOfficialReset(base);
-    await testMcodePhase3RoutingAnd1MGuard(base);
+    await testMcodeRoutingAndContextGuard(base);
     console.log('v0.9.2 · Routing Kernel v2.0 Phase 1+2+3（含 MiniMax Code mcode 适配与 1M 上下文守卫）全部通过。');
   } finally {
     fs.rmSync(base, { recursive: true, force: true, maxRetries: 3 });

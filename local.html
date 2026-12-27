@@ -10,7 +10,7 @@
 <body>
 <header><div class="wrap head">
  <div class="brand"><b aria-hidden="true">R</b> RouteLab <span>本机实验台</span></div>
- <div class="bar"><span class="lamp" id="connection">连接中</span><button id="scan">刷新额度</button></div>
+ <div class="bar"><span class="lamp" id="connection">连接中</span><button class="quiet" id="export-feedback">导出反馈</button><button id="scan">刷新额度</button></div>
 </div></header>
 <main class="wrap">
  <div class="bar title"><h1>可用资源与各池独立剩余</h1><small id="scanned">等待本机探测</small></div>
@@ -47,6 +47,30 @@
  <footer id="folder"></footer>
 </main>
 <dialog id="flow-review"><div id="flow-scope"></div></dialog>
+<dialog id="feedback-dialog">
+ <h2>导出使用反馈</h2>
+ <p>默认摘要只显示调用次数和质量覆盖区间。仅保存到本机，不自动发送。公开反馈请只写问题描述。</p>
+ <label class="fb-check"><input type="checkbox" id="fb-details"> 本机详报（含精确用量、日期、费用与环境信息，请勿公开）</label>
+ <div class="fb-controls">
+  <label>时间窗口<select id="fb-window"><option value="all">全部</option><option value="30d">近 30 个 UTC 日</option><option value="7d">近 7 个 UTC 日</option></select></label>
+  <label>旗舰对照基准<select id="fb-baseline" disabled><option value="">默认双旗舰（Carbon + Astra）</option></select></label>
+  <label>导出格式<select id="fb-format"><option value="both">JSON + Markdown</option><option value="json">仅 JSON</option><option value="md">仅 Markdown</option></select></label>
+  <button id="fb-preview" type="button">生成预览</button>
+ </div>
+ <div class="fb-optin">
+  <small id="fb-optin-label">纯规划模式统计：读取中…</small>
+  <button id="fb-optin-toggle" type="button" class="quiet">开启纯规划统计</button>
+  <button id="fb-optin-reset" type="button">清空计数</button>
+ </div>
+ <div id="fb-status" role="status"></div>
+ <div id="fb-preview-wrap" hidden>
+  <small id="fb-digest"></small>
+  <details open><summary>Markdown 报告预览</summary><pre id="fb-md"></pre></details>
+  <details open><summary>JSON 报告预览（详报另含分组和配额数据）</summary><pre id="fb-json"></pre></details>
+  <label class="fb-check"><input type="checkbox" id="fb-reviewed"> 我已审阅所选格式的内容，同意仅在本机保存。详报包含个人使用信息，不会上传至公开问题区。</label>
+ </div>
+ <div class="bar actions"><button id="fb-close" type="button">关闭</button><button id="fb-save" type="button" class="primary" disabled>保存到本机目录</button></div>
+</dialog>
 <dialog id="review">
  <h2>确认一次真实执行</h2>
  <div id="scope"></div>
