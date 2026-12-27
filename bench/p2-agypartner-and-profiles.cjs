@@ -44,7 +44,7 @@ function testAgyPartnerIdentityAndIsolation(base){
  const kernel=createRoutingKernel({ledger});
  const c1=key();
  const p1=kernel.advise({role:'proposal',difficulty:'medium',preferredPool:'agy'},
-  {candidates:[
+  {mode:'offline_sim',candidates:[
    {poolId:'agy',adapterId:'agy',budgetGroupId:'agy',model:'gemini-4-neon-medium',ability:93},
    {poolId:'agyPartner',adapterId:'agy',budgetGroupId:'agy_partner',model:'claude-sonnet-5-5-medium',ability:94}
   ],workflowBudget:{calls:4,tokens:200000}});
@@ -56,8 +56,8 @@ function testAgyPartnerIdentityAndIsolation(base){
  assert.equal(view.budgetGroups.agy_partner.frozen,false);
 
  // Next advise MUST transparently reroute to agyPartner
- const p2=kernel.advise({role:'proposal',difficulty:'medium',preferredPool:'agy'},
-  {candidates:[
+ const p2=kernel.advise({role:'proposal',difficulty:'medium'},
+  {mode:'offline_sim',candidates:[
    {poolId:'agy',adapterId:'agy',budgetGroupId:'agy',model:'gemini-4-neon-medium',ability:93},
    {poolId:'agyPartner',adapterId:'agy',budgetGroupId:'agy_partner',model:'claude-sonnet-5-5-medium',ability:94}
   ],workflowBudget:{calls:4,tokens:200000}});
@@ -145,7 +145,7 @@ function testDeclarativeModelProfileAndCalibration(base){
  for(let i=0;i<4;i++){
   const cid=key();
   const plan=kernel.advise({role:'review',difficulty:'medium',preferredPool:'agyPartner'},
-   {candidates:[{poolId:'agyPartner',adapterId:'agy',budgetGroupId:'agy_partner',model:'claude-sonnet-5-5-medium',ability:90}],
+   {mode:'offline_sim',candidates:[{poolId:'agyPartner',adapterId:'agy',budgetGroupId:'agy_partner',model:'claude-sonnet-5-5-medium',ability:90}],
     workflowBudget:{calls:10,tokens:300000}});
   assert.equal(kernel.reserve(cid,plan).ok,true);
   kernel.submit(cid);

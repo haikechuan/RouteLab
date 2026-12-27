@@ -6,6 +6,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('nod
 const {randomUUID}=require('node:crypto');
 const Q=require('../quality.cjs');
 const K=require('../routing-kernel.cjs');
+require('./offline-catalog.cjs');
 const {rig,response}=require('./parallel.cjs');
 const {reviewBody,draft}=require('./quality.cjs');
 
@@ -122,12 +123,12 @@ function testClosureAndKernelFeedback(){
  const fb=Q.emitQualityFeedback(kernel,randomUUID()+':1:1',r2,{runId:'q-run',role:'review'});
  assert.equal(fb.escalate,true);
  assert.equal(fb.failureType,'quality_rejected');
- const next=kernel.advise({role:'review',difficulty:'medium',runId:'q-run'},{candidates:cands,workflowBudget:{calls:5,tokens:200000}});
+ const next=kernel.advise({role:'review',difficulty:'medium',runId:'q-run'},{mode:'offline_sim',candidates:cands,workflowBudget:{calls:5,tokens:200000}});
  assert.equal(next.selection.reasoningEffort,'high');
 }
 
 async function testWrappedReviewEnvelope(base){
- const suggestionItem={rule:'defect',severity:'suggestion',location:'plan.md §3',candidate:'clarify tie-break',covers:'deterministic ordering'};
+ const suggestionItem={rule:'pure',lines:12,severity:'suggestion',location:'plan.md §3',candidate:'clarify tie-break',covers:'deterministic ordering'};
  // Case 1: 2-turn agy single-layer {content} envelope with suggestion -> pass
  {
   const r=rig(base,{worker:async({task})=>{

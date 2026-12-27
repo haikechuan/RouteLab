@@ -311,8 +311,8 @@ function testCanaryColdStartAndAdapterFaultIsolation(base) {
     schemaVersion: 2, verifiedAt: '2026-12-25', retired: [], nonAtomicPatterns: ['orchestrator'],
     families: {
       'MiniMax-Canary': {
-        vendor: 'minimax', pool: 'mcode', adapterId: 'mcode', slot: 'workhorse', status: 'active',
-        thinkingMode: 'switchable', efforts: ['low'], defaultEffort: 'low',
+        vendor: 'minimax', pool: 'mcode', adapterId: 'mcode', slot: 'frontier', status: 'active',
+        thinkingMode: 'switchable', efforts: ['high'], defaultEffort: 'high',
         costPer1M: { input: 0.1, output: 0.3, cacheRead: 0.02 }, quotaWeight: 0.2,
         specialties: ['coding'], rawBenchmarks: { terminalBench: { score: 90, version: '2026.12' } },
         sources: ['https://example.com/c'],

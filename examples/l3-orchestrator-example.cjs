@@ -172,7 +172,7 @@ async function runExternalPipeline({kernel,tasks,budgetContext,runWorker,runId='
 
 function makeCandidates(groupId='acct-main'){
  return [{
-  poolId:'alpha',
+  poolId:'codex',
   adapterId:'codex',
   budgetGroupId:groupId,
   model:'fixture-model',
@@ -187,7 +187,7 @@ async function runDemo(){
  const tmp=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'rl-l3-example-'));
  try{
   // Scenario 1: explicit_stages + quality_rejected escalation + incremental rework context
-  const l1=openLedger({dir:path.join(tmp,'ledger-1'),env:{},poolGroups:{alpha:'acct-main'},budgetGroups:{'acct-main':{maxCalls:8,maxTokens:250000}}});
+  const l1=openLedger({dir:path.join(tmp,'ledger-1'),env:{},poolGroups:{codex:'acct-main'},budgetGroups:{'acct-main':{maxCalls:8,maxTokens:250000}}});
   const k1=createRoutingKernel({ledger:l1});
   const s1=await runExternalPipeline({
    kernel:k1,
@@ -197,7 +197,7 @@ async function runDemo(){
     {id:'audit',role:'review',difficulty:'medium',criticality:'normal',prompt:'verify boundary checks'},
     {id:'build',role:'implementation',difficulty:'medium',criticality:'blocking',prompt:'emit implementation'}
    ],
-   budgetContext:{candidates:makeCandidates('acct-main'),workflowBudget:{calls:8,tokens:250000},budgetView:{mode:'explicit_stages'}},
+   budgetContext:{mode:'offline_sim',candidates:makeCandidates('acct-main'),workflowBudget:{calls:8,tokens:250000},budgetView:{mode:'explicit_stages'}},
    runWorker:async({task,attempt})=>{
     if(task.id==='audit'&&attempt===1){
      return {
@@ -225,13 +225,14 @@ async function runDemo(){
   assert.equal(s1.results.find(r=>r.taskId==='build').selection.reasoningEffort,'high');
 
   // Scenario 2: envelope_watermark tight budget -> early HOLD_AND_ESCALATE with 0 spend
-  const l2=openLedger({dir:path.join(tmp,'ledger-2'),env:{},poolGroups:{alpha:'acct-tight'},budgetGroups:{'acct-tight':{maxCalls:1,maxTokens:12000}}});
+  const l2=openLedger({dir:path.join(tmp,'ledger-2'),env:{},poolGroups:{codex:'acct-tight'},budgetGroups:{'acct-tight':{maxCalls:1,maxTokens:12000}}});
   const k2=createRoutingKernel({ledger:l2});
   const s2=await runExternalPipeline({
    kernel:k2,
    runId:'demo-s2',
    tasks:[{id:'work-item',role:'review',difficulty:'medium',criticality:'normal',prompt:'check envelope'}],
    budgetContext:{
+    mode:'offline_sim',
     candidates:makeCandidates('acct-tight'),
     workflowBudget:{calls:1,tokens:12000},
     budgetView:{mode:'envelope_watermark',envelope:{calls:1,tokens:12000},watermarkRatio:0.30}
@@ -244,7 +245,7 @@ async function runDemo(){
   assert.equal(s2.results.length,0);
 
   // Scenario 3: output_truncated widens ceiling (no effort escalation) + exitCode 0 missing usage freezes group
-  const l3=openLedger({dir:path.join(tmp,'ledger-3'),env:{},poolGroups:{alpha:'acct-freeze'},budgetGroups:{'acct-freeze':{maxCalls:6,maxTokens:250000}}});
+  const l3=openLedger({dir:path.join(tmp,'ledger-3'),env:{},poolGroups:{codex:'acct-freeze'},budgetGroups:{'acct-freeze':{maxCalls:6,maxTokens:250000}}});
   const k3=createRoutingKernel({ledger:l3});
   const s3=await runExternalPipeline({
    kernel:k3,
@@ -253,7 +254,7 @@ async function runDemo(){
     {id:'draft',role:'proposal',difficulty:'low',criticality:'normal',prompt:'draft spec'},
     {id:'verify',role:'review',difficulty:'medium',criticality:'normal',prompt:'verify spec'}
    ],
-   budgetContext:{candidates:makeCandidates('acct-freeze'),workflowBudget:{calls:6,tokens:250000}},
+   budgetContext:{mode:'offline_sim',candidates:makeCandidates('acct-freeze'),workflowBudget:{calls:6,tokens:250000}},
    runWorker:async({task,attempt})=>{
     if(task.id==='draft'&&attempt===1){
      return {exitCode:0,content:'{"summary":"cut off',usage:{input:1200,output:3000,total:4200},passed:false,finishReason:'length'};

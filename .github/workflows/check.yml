@@ -19,6 +19,8 @@ jobs:
           node-version: 24
       - run: node build.cjs --check
       - run: node bench/check.cjs
+      - name: Run v1.0.0 Wave 1-3 and E2E suites
+        run: node --test test/regression-wave1-dispatch.test.cjs test/regression-wave2-registry-canary.test.cjs test/regression-wave3-workflow-governance.test.cjs test/e2e-full-lifecycle.test.cjs
       - name: Run v0.9.x contract and Routing Kernel v2 suites
         run: >-
           node -e "const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),cp=require('node:child_process'); const env=require('./probes.cjs').childEnv(); delete env.ROUTELAB_IN_PROBE; for(const f of fs.readdirSync('bench').filter(x=>/^p[012]-.*\.cjs$/.test(x)).sort()){ const tmp=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'rl-p-')); try{ console.log('==>',f); const r=cp.spawnSync(process.execPath,['bench/'+f],{env:{...env,ROUTELAB_HOME:tmp},stdio:'inherit',windowsHide:true}); if(r.status!==0)process.exit(r.status||1); }finally{ fs.rmSync(tmp,{recursive:true,force:true,maxRetries:3}); } }"

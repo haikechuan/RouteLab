@@ -3,6 +3,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {randomUUID}=require('node:crypto'),{spawnSync}=require('node:child_process');
 const A=require('../adapters.cjs');
+const K=require('../routing-kernel.cjs');
 const R=require('../router.js');
 const {openLedger,validateGroupLimits}=require('../ledger.cjs');
 const {openWorkflowStore,hash}=require('../workflow-store.cjs');
@@ -189,19 +190,32 @@ async function testCollaborationTypeAndWaveSelect(root){
  // Workflow preview surfaces collaborationType for same_group_multi_window vs heterogeneous_multi_group.
  const req='Design an offline ledger check';
  const dshOk={state:'ok',models:['deepseek-flash'],cliReady:true,loginState:'operator_confirmed',walletBinding:'unbound',capabilities:{structured:true}};
- const codexOk={state:'ok',models:['gpt-sol'],windows:[300,10080].map(minutes=>({minutes,remaining:90,reset:null}))};
+ const codexOk={state:'ok',models:['gpt-6.2-sol'],windows:[300,10080].map(minutes=>({minutes,remaining:90,reset:null}))};
 
  const makePreview=async(codexState,env={})=>{
-  const wfId=randomUUID(),sub=path.join(root,'wf-'+wfId);
-  const store=openWorkflowStore({base:sub,workflowId:wfId});
-  store.append(0,{type:'create',workflowId:wfId,workflowLimits:{calls:10,tokens:160000},requestHash:hash(req)});
-  const ledger=openLedger({dir:path.join(sub,'ledger'),env,
-   poolGroups:{dsh:'acct-dsh',dsh2:'acct-dsh'},
-   budgetGroups:{'acct-dsh':{maxCalls:4,maxTokens:160000}}});
-  const scan=async()=>({at:new Date().toISOString(),codex:codexState,agy:{state:'missing',models:[],windows:[]},
-   dsh:dshOk,dsh2:dshOk,ds:{state:'noKey',models:[]}});
-  const runner=createWave({store,ledger,scan,work:async()=>({content:'x',usage:{total:100}})});
-  return runner.preview(req);
+  const origSnap=K.dispatchSnapshot;
+  K.dispatchSnapshot=opts=>{
+   const snap=origSnap(opts);
+   if(opts.enabledPools.has('dsh2')&&opts.telemetry?.dsh2?.state==='ok'&&snap.pools?.dsh?.activeFamilies?.length){
+    const d=snap.pools.dsh;
+    snap.pools.dsh2={...d,poolId:'dsh2',budgetGroupId:opts.ledgerView?.poolGroups?.dsh2??'acct-dsh',
+     remaining:opts.ledgerView?.pools?.dsh2?.remaining??d.remaining,
+     activeFamilies:d.activeFamilies.map(f=>({...f,poolId:'dsh2'}))};
+   }
+   return snap;
+  };
+  try{
+   const wfId=randomUUID(),sub=path.join(root,'wf-'+wfId);
+   const store=openWorkflowStore({base:sub,workflowId:wfId});
+   store.append(0,{type:'create',workflowId:wfId,workflowLimits:{calls:10,tokens:160000},requestHash:hash(req)});
+   const ledger=openLedger({dir:path.join(sub,'ledger'),env,
+    poolGroups:{dsh:'acct-dsh',dsh2:'acct-dsh'},
+    budgetGroups:{'acct-dsh':{maxCalls:4,maxTokens:160000}}});
+   const scan=async()=>({at:new Date().toISOString(),codex:codexState,agy:{state:'missing',models:[],windows:[]},
+    dsh:dshOk,dsh2:dshOk,ds:{state:'noKey',models:[]}});
+   const runner=createWave({store,ledger,scan,work:async()=>({content:'x',usage:{total:100}})});
+   return await runner.preview(req);
+  }finally{K.dispatchSnapshot=origSnap}
  };
 
  const sameGroup=await makePreview({state:'blocked',models:[],windows:[]});

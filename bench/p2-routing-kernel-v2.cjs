@@ -223,7 +223,7 @@ function testRiskGuardAndShadowPrice() {
 
   const ctx = R.classifyTaskRisk({ text: '分析仓库', role: 'architecture', level: 'normal', contextTokens: 500000 });
   assert.equal(ctx.blockHighUsage1M, true);
-  assert(ctx.requiredSpecialties.includes('long_ctx'));
+  assert(ctx.reasons.includes('long_context'));
 
   // Shadow price bounds, reset=null safety, exhausted block, DeepSeek peak/off-peak
   const expiring = R.shadowPriceOf({ kind: 'subscription', quotaMode: 'live', windows: [{ minutes: 300, remaining: 85, reset: new Date(OFF_PEAK_MS + 20 * 60000).toISOString() }] }, null, OFF_PEAK_MS);
@@ -354,14 +354,13 @@ function testIntegrationTelemetryWaveAndKernel(base) {
   const applied = T.apply(s, tel, { strict: true }).s;
   assert(applied.pools.agy.models.every(m => !/orchestrator/i.test(m)));
 
-  // 3) E.readings captures agyPartner windows
-  const rd = E.readings(tel);
-  assert(Array.isArray(rd.agyPartner) && rd.agyPartner.length === 2);
-
-  // 4) E.waveOptions picks helium/sonnet instead of neon/opus for easy/normal
+  // 3) E.readings captures agyPartner windows when opted in; 4) E.waveOptions picks helium/sonnet instead of neon/opus for easy/normal
   const prev = process.env.ROUTELAB_AGY_PARTNER;
   process.env.ROUTELAB_AGY_PARTNER = '1';
   try {
+    const rd = E.readings(tel);
+    assert(Array.isArray(rd.agyPartner) && rd.agyPartner.length === 2);
+
     const ledger = openLedger({ dir: path.join(base, 'ledger-v2'), env: {}, limits: { calls: 8, tokens: 300000, apiCents: 0 } });
     const resets = E.resetsOf(tel);
     const branches = [{ text: '实现独立数据过滤模块', role: 'coding', level: 'normal', format: 'js', materials: [] }];
@@ -839,17 +838,21 @@ async function testWorkflowAcceptanceRecordsQualityFeedback(base) {
         packages: []
       });
       const p4 = await go();
-      return { p4, ledger, implFamily: MF.parseAgyModelId(implModel).familyId, reqHash: reqHash(reqText) };
+      return { p4, store, wave, ledger, implFamily: MF.parseAgyModelId(implModel).familyId, reqHash: reqHash(reqText) };
     } finally {
       if (prevPartner === undefined) delete process.env.ROUTELAB_AGY_PARTNER;
       else process.env.ROUTELAB_AGY_PARTNER = prevPartner;
     }
   };
 
-  // Case A: valid acceptance ('verify') records positive p3_acceptance quality feedback
+  // Case A: valid acceptance ('verify') waits for human attestation before recording positive p3_acceptance quality feedback
   const okRun = await runScenario(false);
   assert.equal(okRun.p4.state, 'awaiting_verification');
   const okKey = okRun.implFamily + '|coding_exec';
+  assert.equal(okRun.ledger.view().abilityResidualDetails[okKey], undefined, 'Unattested verify must wait for human attestation');
+  const sVer = okRun.store.snapshot();
+  okRun.store.append(sVer.revision, { type: 'attest', reportHash: sVer.reviews.at(-1).reportHash });
+  okRun.wave.recordAcceptance();
   const okView = okRun.ledger.view();
   assert(Object.hasOwn(okView.abilityResiduals, okKey), 'Expected abilityResiduals for ' + okKey);
   assert.equal(okView.abilityResidualDetails[okKey].samples, 1);
@@ -946,14 +949,15 @@ async function testMcodePhase3RoutingAnd1MGuard(base) {
   const hardPick = R.solveWaveV2([{ text: '重构并发事务与鉴权边界', role: 'architecture', level: 'hard', highRisk: true, preferredPool: 'mcode' }], snap).assignments[0];
   assert.equal(hardPick.modelId, 'MiniMax-M4');
 
-  // 1M context warning guard: 450K blocks MiniMax-M4 (400K) but allows MiniMax-M3.1-Flash (512K); 600K blocks both unless allow1MContext=true
+  // Hard context-window guard: 450K blocks MiniMax-M4 (400K) and picks MiniMax-M3.1-Flash (512K); 600K exceeds 512K even if allow1MContext=true
   const at450k = R.solveWaveV2([{ text: '分析大型模块', role: 'coding', level: 'normal', contextTokens: 450000, preferredPool: 'mcode' }], snap);
   assert.equal(at450k.assignments[0].modelId, 'MiniMax-M3.1-Flash');
   const at600k = R.solveWaveV2([{ text: '分析超大仓库', role: 'coding', level: 'normal', contextTokens: 600000, preferredPool: 'mcode' }], snap);
   assert.equal(at600k.assignments[0], null);
   assert.equal(at600k.unassignable.length, 1);
   const at600kAllowed = R.solveWaveV2([{ text: '分析超大仓库', role: 'coding', level: 'normal', contextTokens: 600000, allow1MContext: true, preferredPool: 'mcode' }], snap);
-  assert(at600kAllowed.assignments[0], 'allow1MContext=true should allow 600K context on mcode');
+  assert.equal(at600kAllowed.assignments[0], null, '600K exceeds 512K mcode hard contextWindow even when allow1MContext=true');
+  assert.equal(at600kAllowed.unassignable[0].reason, 'context_window_exceeded');
 
   // End-to-end synthetic executor run on mcode confirms route, receipt decoding & ledger settlement
   const mBase = path.join(base, 'mcode-e2e');

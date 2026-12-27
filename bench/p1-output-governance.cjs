@@ -16,7 +16,7 @@ function testExplicitParamsAcrossAllMatrix(){
    for(const difficulty of K.DIFFICULTIES){
     const res=kernel.advise(
      {role,difficulty,preferredPool:a.id,runId:'matrix'},
-     {candidates:[{poolId:a.id,adapterId:a.adapterId,budgetGroupId:a.budgetGroupId,model:a.models[0]||'default',ability:90}],
+     {mode:'offline_sim',candidates:[{poolId:a.id,adapterId:a.adapterId,budgetGroupId:a.budgetGroupId,model:a.models[0]||(a.id+'-model'),ability:90,specialties:['architecture']}],
       workflowBudget:{calls:10,tokens:500000}}
     );
     const sel=res.selection;
@@ -76,7 +76,7 @@ function testFailureClassificationAndKernelDivergence(){
  const k1=K.createRoutingKernel();
  const cands=[{poolId:'codex',adapterId:'codex',budgetGroupId:'codex',model:'gpt-sol',ability:96,availableEfforts:['low','medium','high']}];
  const before=k1.advise({role:'review',difficulty:'medium',reasoningEffort:'medium',runId:'div-1'},
-  {candidates:cands,workflowBudget:{calls:6,tokens:300000}});
+  {mode:'offline_sim',candidates:cands,workflowBudget:{calls:6,tokens:300000}});
  const fbTrunc=k1.recordQualityFeedback(key(),{
   passed:false,failureType:'output_truncated',blockerCount:0,
   runId:'div-1',role:'review',reasoningEffort:'medium',maxOutputTokens:before.selection.maxOutputTokens
@@ -84,7 +84,7 @@ function testFailureClassificationAndKernelDivergence(){
  assert.equal(fbTrunc.escalate,false);
  assert.equal(fbTrunc.adjustOutputCeiling,true);
  const afterTrunc=k1.advise({role:'review',difficulty:'medium',reasoningEffort:'medium',runId:'div-1'},
-  {candidates:cands,workflowBudget:{calls:6,tokens:300000}});
+  {mode:'offline_sim',candidates:cands,workflowBudget:{calls:6,tokens:300000}});
  assert(afterTrunc.selection.maxOutputTokens>before.selection.maxOutputTokens);
  assert(K.REASONING_EFFORTS.indexOf(afterTrunc.selection.reasoningEffort)<=K.REASONING_EFFORTS.indexOf(before.selection.reasoningEffort));
 
@@ -96,7 +96,7 @@ function testFailureClassificationAndKernelDivergence(){
  });
  assert.equal(fbQual.escalate,true);
  const afterQual=k2.advise({role:'review',difficulty:'medium',reasoningEffort:'low',runId:'div-2'},
-  {candidates:cands,workflowBudget:{calls:6,tokens:300000}});
+  {mode:'offline_sim',candidates:cands,workflowBudget:{calls:6,tokens:300000}});
  assert.equal(afterQual.selection.reasoningEffort,'high');
 }
 

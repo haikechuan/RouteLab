@@ -9,6 +9,7 @@ const {start}=require('../local-server.cjs');
 const {createWorkflowControl,RUN_MODES}=require('../workflow-control.cjs');
 const {openWorkflowStore,writeIsolatedCandidate}=require('../workflow-store.cjs');
 const {openLedger,consume}=require('../ledger.cjs');
+require('./offline-catalog.cjs');
 const {operatorWorkflowCli}=require('../approve.cjs');
 const {frame,response,text}=require('./parallel.cjs');
 const {reviewBody,draft}=require('./quality.cjs');

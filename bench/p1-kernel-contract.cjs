@@ -19,11 +19,12 @@ function testStandaloneClosedLoop(root){
  const ledger=openLedger({dir,env:{ROUTELAB_POOL_CALLS:'10',ROUTELAB_POOL_TOKENS:'500000'},
   poolGroups:{dsh:'grp-main'},budgetGroups:{'grp-main':{maxCalls:10,maxTokens:500000}}});
  const kernel=B.createKernel({ledger});
+ const simCands=[{poolId:'dsh',adapterId:'dsh',budgetGroupId:'grp-main',model:'deepseek-flash',ability:90,availableEfforts:['off','low','high']}];
 
  // 1) Mock orchestrator calls advise -> reserve -> submit -> settle(confirmed) -> recordQualityFeedback.
  const call1=key();
  const plan1=B.adviseTask(kernel,{role:'proposal',difficulty:'medium',criticality:'normal',runId:'mock-1',meta:{traceId:'t-1'}},
-  {workflowBudget:{calls:10,tokens:200000},budgetView:{mode:'explicit_stages',remainingMandatoryStages:[{role:'review',count:1}]}});
+  {mode:'offline_sim',candidates:simCands,workflowBudget:{calls:10,tokens:200000},budgetView:{mode:'explicit_stages',remainingMandatoryStages:[{role:'review',count:1}]}});
  assert.equal(plan1.decision,'ALLOW');
  assert.equal(plan1.meta.traceId,'t-1');
  assert(K.ROLES.includes('proposal'));
@@ -43,7 +44,7 @@ function testStandaloneClosedLoop(root){
 
  // 2) manual_estimated settles conservatively without learning.
  const call2=key();
- const plan2=kernel.advise({role:'review',difficulty:'low',runId:'mock-1'},{workflowBudget:{calls:8,tokens:150000}});
+ const plan2=kernel.advise({role:'review',difficulty:'low',runId:'mock-1'},{mode:'offline_sim',candidates:simCands,workflowBudget:{calls:8,tokens:150000}});
  assert.equal(kernel.reserve(call2,plan2).ok,true);
  kernel.submit(call2);
  const memBefore=ledger.view().memory;
@@ -54,7 +55,7 @@ function testStandaloneClosedLoop(root){
 
  // 3) CLI exitCode === 0 without usage MUST settle as unknown_frozen (never confirmed).
  const call3=key();
- const plan3=kernel.advise({role:'implementation',difficulty:'medium',preferredPool:'dsh',runId:'mock-1'},{workflowBudget:{calls:6,tokens:120000}});
+ const plan3=kernel.advise({role:'implementation',difficulty:'medium',preferredPool:'dsh',runId:'mock-1'},{mode:'offline_sim',candidates:simCands,workflowBudget:{calls:6,tokens:120000}});
  assert.equal(plan3.selection.budgetGroupId,'grp-main');
  assert.equal(kernel.reserve(call3,plan3).ok,true);
  kernel.submit(call3);

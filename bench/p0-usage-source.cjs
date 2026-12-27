@@ -173,7 +173,7 @@ async function testExitCodeZeroWithoutUsage(root){
  const ledger=openLedger({dir:path.join(dir,'ledger'),env:{}});
  const scan=async()=>({
   at:new Date().toISOString(),
-  codex:{state:'ok',models:['gpt-sol'],windows:[300,10080].map(minutes=>({minutes,remaining:90,reset:null}))},
+  codex:{state:'ok',models:['gpt-6.2-sol'],windows:[300,10080].map(minutes=>({minutes,remaining:90,reset:null}))},
   agy:{state:'missing',models:[],windows:[]},
   ds:{state:'noKey',models:[]}
  });
