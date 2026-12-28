@@ -11,7 +11,25 @@ const R=require('./router.js'),T=require('./telemetry.cjs'),B=require('./bridge.
 const {RUN_MODES,sameSecret}=require('./workflow-control.cjs');
 const {isCancellableJob,lifecycleView}=require('./job-lifecycle.cjs');
 const ttl=15*60000;
-const HOST_FORBIDDEN_ACTIONS=new Set(['workflow_inspect','workflow_confirm','workflow_cancel','confirm','decide','approve','attest','handoff','export_feedback_preview','export_feedback_save','feedback_plan_stats']);
+const HOST_FORBIDDEN_ACTIONS=new Set(['workflow_inspect','workflow_confirm','workflow_cancel','confirm','decide','approve','attest','handoff','export_feedback_preview','export_feedback_save','feedback_plan_stats','set_pool_cap','override_task_model','split_task','unsplit_task']);
+const FX_USD_TO_CNY=7.2;
+const MODEL_OVERRIDE_RE=/^[a-z0-9][a-z0-9_.:/-]{0,120}$/i;
+function buildPricingCatalog(){
+ try{
+  const raw=JSON.parse(fs.readFileSync(path.join(__dirname,'model-registry.json'),'utf8'));
+  const byPool={};
+  for(const [familyId,entry] of Object.entries(raw?.families||{})){
+   if(entry?.status!=='active'||!entry.pool||!entry.costPer1M)continue;
+   const input=entry.costPer1M.input,output=entry.costPer1M.output,cacheRead=entry.costPer1M.cacheRead??null;
+   if(!Number.isFinite(input)||!Number.isFinite(output))continue;
+   const blended8020=Math.round((0.8*input+0.2*output)*10000)/10000;
+   (byPool[entry.pool]??=[]).push({familyId,slot:entry.slot??null,vendor:entry.vendor??null,input,output,cacheRead,blended8020});
+  }
+  for(const list of Object.values(byPool))list.sort((a,b)=>a.blended8020-b.blended8020);
+  return byPool;
+ }catch{return {}}
+}
+const PRICING_CATALOG=buildPricingCatalog();
 const FEEDBACK_ERROR_MESSAGES=Object.freeze({
  STALE_PREVIEW:'报告已变化，请重新生成预览并审阅。',
  INVALID_OUT_DIR:'请使用 Git 工作区和账本以外的独立导出目录。',
@@ -55,6 +73,26 @@ function safeStatus(t){
  return {at:t.at,codex:pool(t.codex),agy:pool(t.agy),...extra,ds:{state:t.ds.state,cents:t.ds.cents??null,models:t.ds.models}};
 }
 const {INPUT_LIMITS,suggestedFormats}=require('./reason-catalog.js');
+function serializeTaskTree(nodes){
+ if(!Array.isArray(nodes))return [];
+ return nodes.map(n=>{
+  if(Array.isArray(n.children)&&n.children.length){
+   return {
+    id:n.id,
+    leafIndex:null,
+    parent:{
+     text:n.snapshot?.text??'',
+     role:n.snapshot?.roleLabel??'',
+     level:n.snapshot?.levelLabel??'',
+     format:n.snapshot?.format??'md',
+     privacy:n.snapshot?.privacy??'any'
+    },
+    children:serializeTaskTree(n.children)
+   };
+  }
+  return {id:n.id,leafIndex:n.leafIndex};
+ });
+}
 function draft(text,s=R.init()){
  if(typeof text!=='string'||text.length>INPUT_LIMITS.maxBriefChars)throw Error('请提供 1–1800 字需求。');
  const labels=R.roleNames(s);s.parts=R.split(text);
@@ -106,7 +144,7 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
   }
  }
  function createPeer(source){
-  let allowed=null;
+  let allowed=null,sessionHooks=null,pendingSplit=null,pendingUnsplit=null;
   const runner=executor({dir,clock,diagnosticBase:base,limits,profile,ledger,scan:collect.fresh,work,
    authorize:(id,meta)=>{
     if(closed||!allowed||allowed.id!==id)return false;
@@ -135,13 +173,85 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
      return job;
     }finally{allowed=null}
    };
-   plans.set(id,{source,preview,tasks,runner,time:clock(),nonce:randomUUID(),
+   let recommendedByTask;
+   if(prev&&pendingSplit&&pendingSplit.planId===id){
+    const {taskNum,count}=pendingSplit,delta=count-1;
+    pendingSplit=null;
+    recommendedByTask={};
+    for(const t of preview.items){
+     const freshRec={poolId:t.final?.assignedPool??null,poolName:t.assigned,modelId:t.routing?.model??null,effort:t.routing?.effort??null};
+     if(t.task>=taskNum&&t.task<taskNum+count){
+      recommendedByTask[t.task]=freshRec;
+     }else{
+      const oldIdx=t.task<taskNum?t.task:t.task-delta;
+      recommendedByTask[t.task]=prev.recommendedByTask?.[oldIdx]??freshRec;
+     }
+    }
+   }else if(prev&&pendingUnsplit&&pendingUnsplit.planId===id){
+    const {taskNum,removedCount}=pendingUnsplit,delta=removedCount-1;
+    pendingUnsplit=null;
+    recommendedByTask={};
+    for(const t of preview.items){
+     const freshRec={poolId:t.final?.assignedPool??null,poolName:t.assigned,modelId:t.routing?.model??null,effort:t.routing?.effort??null};
+     if(t.task===taskNum){
+      recommendedByTask[t.task]=freshRec;
+     }else{
+      const oldIdx=t.task<taskNum?t.task:t.task+delta;
+      recommendedByTask[t.task]=prev.recommendedByTask?.[oldIdx]??freshRec;
+     }
+    }
+   }else{
+    recommendedByTask=prev?.recommendedByTask??Object.fromEntries(preview.items.map(t=>[t.task,{
+     poolId:t.final?.assignedPool??null,
+     poolName:t.assigned,
+     modelId:t.routing?.model??null,
+     effort:t.routing?.effort??null
+    }]));
+   }
+   const taskTree=Array.isArray(data.taskTree)&&data.taskTree.length
+    ?serializeTaskTree(data.taskTree)
+    :data.parts.map((_,i)=>({id:'n'+(i+1),leafIndex:i+1}));
+   const overrides=Object.fromEntries(data.parts.map((part,i)=>part.userOverride?[i+1,{poolId:part.userOverride.poolId,modelId:part.userOverride.modelId}]:null).filter(Boolean));
+   plans.set(id,{source,preview,tasks,taskTree,runner,time:clock(),nonce:randomUUID(),recommendedByTask,overrides,
     replan:async()=>{
      const telemetry=await collect(true);
      if(closed||plans.get(id)?.preview!==preview||plans.get(id)?.job)throw Error('计划状态已变化。');
      const answer=dispatch(request('replan',{planId:id}),telemetry);
      if(!answer?.result?.structuredContent)throw Error('原会话无法复算，请重新规划。');
      return answer.result.structuredContent;
+    },
+    overrideTaskModel:async(taskNum,override)=>{
+     if(closed||plans.get(id)?.preview!==preview||plans.get(id)?.job)throw Error('计划状态已变化。');
+     if(!sessionHooks?.setTaskOverride?.(id,taskNum,override))throw Error('无法更新该任务的模型选择。');
+     const telemetry=await collect(true);
+     if(closed||plans.get(id)?.job)throw Error('计划状态已变化。');
+     const answer=dispatch(request('replan',{planId:id}),telemetry);
+     if(!answer?.result?.structuredContent)throw Error('无法按新模型重新规划，请刷新后重试。');
+     return answer.result.structuredContent;
+    },
+    splitTask:async(taskNum,subTasks,sequential)=>{
+     if(closed||plans.get(id)?.preview!==preview||plans.get(id)?.job)throw Error('计划状态已变化。');
+     const res=sessionHooks.splitTask(id,taskNum,subTasks??null,Boolean(sequential));
+     pendingSplit={planId:id,taskNum,count:res.count};
+     try{
+      const telemetry=await collect(true);
+      if(closed||plans.get(id)?.job)throw Error('计划状态已变化。');
+      const answer=dispatch(request('replan',{planId:id}),telemetry);
+      if(!answer?.result?.structuredContent)throw Error('拆分后无法按调度算法重排，请刷新后重试。');
+      return {preview:answer.result.structuredContent,count:res.count,splitNodeId:res.splitNodeId,childIds:res.childIds};
+     }finally{pendingSplit=null}
+    },
+    unsplitTask:async(nodeId)=>{
+     if(closed||plans.get(id)?.preview!==preview||plans.get(id)?.job)throw Error('计划状态已变化。');
+     const res=sessionHooks.unsplitTask(id,nodeId);
+     pendingUnsplit={planId:id,taskNum:res.taskNum,removedCount:res.removedCount};
+     try{
+      const telemetry=await collect(true);
+      if(closed||plans.get(id)?.job)throw Error('计划状态已变化。');
+      const answer=dispatch(request('replan',{planId:id}),telemetry);
+      if(!answer?.result?.structuredContent)throw Error('回退后无法按调度算法重排，请刷新后重试。');
+      return {preview:answer.result.structuredContent,restoredNodeId:res.restoredNodeId,taskNum:res.taskNum,removedCount:res.removedCount};
+     }finally{pendingUnsplit=null}
     },
     run:async(consentOptions)=>{
     if(closed||plans.get(id)?.preview!==preview)throw Error('计划已过期');
@@ -167,6 +277,7 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
    cancel:id=>terminal(id)??runner.cancel(id)
   };
   const core=session({runner:scopedRunner,live:true,strict:true,profile,onPlan,clock,
+   onSessionReady:hooks=>{sessionHooks=hooks},
    workflow:flow?.call,workflowBound:flow?.bound,
    onInitialized(){if(flow){initializedHosts.add(dispatch);lastInitializedAt=new Date(clock()).toISOString()}},
    received(){if(flow)hasReceivedPlan=true}
@@ -223,7 +334,8 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
   if(action==='state'){
    const list=[...plans.values()].map(x=>{
     const job=x.job?.state==='running'?x.runner.status(x.preview.planId):x.job;
-    return {source:x.source,preview:x.preview,tasks:x.tasks,nonce:x.nonce,created:x.time,job,...lifecycleView(job)};
+    return {source:x.source,preview:x.preview,tasks:x.tasks,taskTree:x.taskTree||[],nonce:x.nonce,created:x.time,job,
+     recommended:x.recommendedByTask||{},overrides:x.overrides||{},...lifecycleView(job)};
    });
    const adapters=A.all().filter(a=>!a.legacy).map(({id,name,quotaMode,cli})=>({id,name,quotaMode,cli}));
    const budget=ledger.view({resets:rawLatest?resetsOf(rawLatest):{}});
@@ -231,7 +343,18 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
    const pools=require('./pool-status.cjs').buildPoolStatusSnapshot({telemetry:rawLatest,ledgerView:budget,profile:configured?.s,limits,profileCents:configured?.s.pools.ds.cash,nowMs:clock()});
    const hostActivity={activeConnections:initializedHosts.size,lastInitializedAt,hasReceivedPlan};
    return {schemaVersion:2,pools,hostActivity,dataDir:base,formatBundles:require('./execution.cjs').formatBundles,
+    pricingCatalog:PRICING_CATALOG,fxUsdToCny:FX_USD_TO_CNY,poolCapOverrides:ledger.getPoolTokenCaps?.()??{},
     runtimeMode:{kind:mode==='replay_benchmark'?'replay_benchmark':'live_gateway',nonHumanVerified:mode==='replay_benchmark'},localDetected:Boolean(rawLatest?.local?.length),runMode:mode,non_human_verified:mode==='replay_benchmark',workflows:workflows.list(),dir,limits,formats:require('./execution.cjs').formats,budget,latest,list,adapters,names:{...A.names(),stop:'暂停'},roles:R.roleNames(B.resources(profile?{profile}:{demo:true}).s)};
+  }
+  if(action==='set_pool_cap'){
+   if(Object.keys(body).some(k=>!['action','pool','tokens'].includes(k)))throw Error('无效池量参数。');
+   const {pool,tokens}=body;
+   if(typeof pool!=='string'||A.isForbiddenKey(pool)||A.get(pool)?.quotaMode!=='ledger')
+    throw Error('仅支持为本地账本型 Agent 自定义 Token 池量。');
+   if(tokens!==null&&(!Number.isSafeInteger(tokens)||tokens<1000||tokens>1e9))
+    throw Error('Token 池量须为 1,000 至 1,000,000,000 的整数，或 null 恢复默认。');
+   if(typeof ledger.setPoolTokenCap!=='function')throw Error('当前账本不支持自定义 Token 池量。');
+   return ledger.setPoolTokenCap(pool,tokens);
   }
   if(['workflow_inspect','workflow_confirm','workflow_cancel'].includes(action))
    return workflows.operator(body,{token:operatorApprovalToken,role:'operator'});
@@ -311,6 +434,53 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
   const item=plans.get(id);
   if(!item||!nonce||nonce!==item.nonce)throw Error('计划已变更，请重新核对。');
   if(action==='replan'&&!item.job)return item.replan();
+  if(action==='override_task_model'){
+   if(Object.keys(body).some(k=>!['action','id','nonce','task','override'].includes(k)))throw Error('无效模型切换参数。');
+   if(item.job)throw Error('执行已启动，不能修改模型。');
+   const taskNum=body.task,override=body.override;
+   if(!Number.isInteger(taskNum)||taskNum<1||taskNum>item.tasks.length)throw Error('无效任务编号。');
+   let normalized=null;
+   if(override!==null){
+    if(!override||typeof override!=='object'||Array.isArray(override)||
+       Object.keys(override).length!==2||!Object.hasOwn(override,'poolId')||!Object.hasOwn(override,'modelId'))
+     throw Error('无效模型覆盖参数。');
+    const {poolId,modelId}=override;
+    if(typeof poolId!=='string'||A.isForbiddenKey(poolId)||!A.validPoolId(poolId)||!A.has(poolId))
+     throw Error('无效池编号。');
+    if(typeof modelId!=='string'||A.isForbiddenKey(modelId)||!MODEL_OVERRIDE_RE.test(modelId))
+     throw Error('无效模型编号。');
+    normalized={poolId,modelId};
+   }
+   const preview=await item.overrideTaskModel(taskNum,normalized);
+   return {ok:true,preview};
+  }
+  if(action==='split_task'){
+   if(Object.keys(body).some(k=>!['action','id','nonce','task','subTasks','sequential'].includes(k)))throw Error('无效任务拆分参数。');
+   if(item.job)throw Error('执行已启动，不能细分任务。');
+   const taskNum=body.task,rawSub=body.subTasks,sequential=body.sequential===undefined?false:body.sequential;
+   if(!Number.isInteger(taskNum)||taskNum<1||taskNum>item.tasks.length)throw Error('无效任务编号。');
+   if(typeof sequential!=='boolean')throw Error('无效顺序依赖参数。');
+   let cleaned=null;
+   if(rawSub!==undefined&&rawSub!==null){
+    if(!Array.isArray(rawSub)||rawSub.length<2)throw Error('请至少拆分为 2 个子任务。');
+    const allowedSubKeys=new Set(['text','role','level','format','privacy']);
+    cleaned=rawSub.map(sub=>{
+     if(!sub||typeof sub!=='object'||Array.isArray(sub)||Object.keys(sub).some(k=>!allowedSubKeys.has(k)))
+      throw Error('子任务字段无效。');
+     return sub;
+    });
+   }
+   const result=await item.splitTask(taskNum,cleaned,sequential);
+   return {ok:true,count:result.count,splitNodeId:result.splitNodeId,childIds:result.childIds,preview:result.preview};
+  }
+  if(action==='unsplit_task'){
+   if(Object.keys(body).some(k=>!['action','id','nonce','nodeId'].includes(k)))throw Error('无效回退拆分参数。');
+   if(item.job)throw Error('执行已启动，不能回退拆分。');
+   const nodeId=body.nodeId;
+   if(typeof nodeId!=='string'||!/^n\d+$/.test(nodeId))throw Error('无效任务节点编号。');
+   const result=await item.unsplitTask(nodeId);
+   return {ok:true,restoredNodeId:result.restoredNodeId,taskNum:result.taskNum,removedCount:result.removedCount,preview:result.preview};
+  }
    if(action==='dismiss'&&item.job?.state!=='running'){remove(id,item);return {removed:true}}
    if(action==='cancel'&&isCancellableJob(item.job))return item.job=item.runner.cancel(id);
    if(['confirm','decide'].includes(action)&&Object.keys(body).some(k=>!['action','id','nonce','consent','consentOptions'].includes(k)))
@@ -323,12 +493,24 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
   }
   throw Error('状态不允许该操作。');
  }
- const assets=new Map([['/',['local.html','text/html']],['/reason-catalog.js',['reason-catalog.js','text/javascript']],['/local.js',['local.js','text/javascript']],['/local.css',['local.css','text/css']]]);
+ const assets=new Map([
+  ['/',['local.html','text/html']],
+  ['/reason-catalog.js',['reason-catalog.js','text/javascript']],
+  ['/local.js',['local.js','text/javascript']],
+  ['/local.css',['local.css','text/css']],
+  ['/icons/codex.svg',['icons/codex.svg','image/svg+xml']],
+  ['/icons/agy.svg',['icons/agy.svg','image/svg+xml']],
+  ['/icons/agyPartner.svg',['icons/agyPartner.svg','image/svg+xml']],
+  ['/icons/dsh.svg',['icons/dsh.svg','image/svg+xml']],
+  ['/icons/mcode.svg',['icons/mcode.svg','image/svg+xml']],
+  ['/icons/qoder.svg',['icons/qoder.svg','image/svg+xml']],
+  ['/icons/opencode.svg',['icons/opencode.svg','image/svg+xml']]
+ ]);
  const web=http.createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
   res.setHeader('X-Content-Type-Options','nosniff');
   res.setHeader('Referrer-Policy','no-referrer');
-  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
   const respond=(status,obj)=>{
    res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});
    res.end(JSON.stringify(obj));

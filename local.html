@@ -3,63 +3,116 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>RouteLab · 本机实验台</title>
+<title>RouteLab</title>
 <link rel="stylesheet" href="/local.css">
 <script src="/reason-catalog.js" defer></script>
 <script src="/local.js" defer></script>
 </head>
 <body>
-<header><div class="wrap head">
- <div class="brand"><b aria-hidden="true">R</b> RouteLab <span>本机实验台</span></div>
- <span id="runtime" class="pill">连接中</span>
- <div class="bar"><span class="lamp" id="connection">连接中</span><button class="quiet" id="export-feedback">导出反馈</button><button id="scan">刷新额度</button></div>
-</div></header>
-<main class="wrap">
- <section id="host-info" aria-live="polite"><b id="host-state"></b><small id="data-root"></small></section>
- <div class="bar title"><h1>可用资源与各池独立剩余</h1><small id="scanned">等待本机探测</small></div>
- <section id="resources" aria-label="本机资源"></section>
- <section class="budget" aria-label="共享预算">
-  <div class="bar"><h2>跨计划总剩余</h2><small id="window"></small></div>
-  <div id="counters"></div>
-  <p class="hint">各池按自己的窗口重置。跨计划总额仅覆盖同一数据目录。预留含启动输入、依赖和预计输出，实耗按回执结算，可能超过预留。未知用量继续占用预留。</p>
-  <details id="account"><summary>查看预留和待核对记录</summary><div id="pending"></div><button id="recover">检查已退出的进程</button></details>
- </section>
- <div id="notice" role="status"></div>
- <div class="columns">
-  <section class="panel">
-   <div class="bar title"><h2>新建计划</h2><button class="quiet" id="sample">载入 AA 示例</button></div>
-   <label for="brief">项目需求</label>
-   <textarea id="brief" rows="3" placeholder="输入需求或按行列出任务，最多六项。"></textarea>
-   <div class="bar"><small>使用本地规则拆分，可逐项修改。</small><button id="split">拆分任务</button></div>
-   <small id="brief-count"></small>
-   <div id="draft-warning" class="message" hidden>
-    <strong>需求已变更，原拆分待更新</strong>
-    <div class="bar"><button id="keep">保留当前手调任务</button><button id="resplit">按新需求重新拆分</button></div>
+<main class="wrap workbench-shell">
+ <aside class="agent-sidebar" aria-label="Agent 额度">
+  <div class="rail-brand" title="RouteLab"><b aria-hidden="true">R</b></div>
+  <section id="resources" aria-label="本机资源"></section>
+  <div class="rail-foot">
+   <small id="scanned" title="上次探测时间">—</small>
+   <section id="host-info" aria-live="polite">
+    <b id="host-state"></b>
+    <small id="data-root"></small>
+   </section>
+  </div>
+ </aside>
+
+ <div class="workspace-main">
+  <section class="panel panel-queue" aria-label="执行队列">
+   <header class="queue-topbar">
+    <div class="queue-topbar-left">
+     <span class="brand-name">RouteLab</span>
+     <span id="runtime" class="pill">…</span>
+     <span class="lamp" id="connection" title="连接状态">●</span>
+    </div>
+    <div class="head-actions">
+     <button class="icon-btn" id="export-feedback" type="button" aria-label="导出反馈" title="导出反馈"></button>
+     <button class="icon-btn" id="scan" type="button" aria-label="刷新额度并复算任务" title="刷新额度并复算任务"></button>
+     <button class="icon-btn primary" id="run-queue" type="button" aria-label="核对并执行" title="核对并执行" disabled></button>
+    </div>
+   </header>
+
+   <div class="queue-body">
+    <section id="budget-bar" class="budget" aria-label="共享预算" hidden>
+     <div class="budget-head">
+      <h2><span class="sym" aria-hidden="true">◎</span> <span id="window"></span></h2>
+      <details id="account"><summary>0</summary><div id="pending"></div><button id="recover" type="button" class="xs" title="检查已退出的进程">↻ 恢复</button></details>
+     </div>
+     <div id="counters"></div>
+    </section>
+
+    <details id="new-plan-drawer" class="plan-drawer">
+     <summary class="sr-only">草稿</summary>
+     <div class="drawer-inner">
+      <div class="bar drawer-head">
+       <strong>新建计划</strong>
+       <button class="quiet xs" id="sample" type="button">载入 AA 示例</button>
+      </div>
+      <label for="brief">项目需求</label>
+      <textarea id="brief" rows="2" placeholder="输入需求或按行列出任务，最多六项。"></textarea>
+      <div class="bar"><small>本地规则拆分，可逐项修改。</small><button id="split" type="button">拆分任务</button></div>
+      <small id="brief-count"></small>
+      <div id="draft-warning" class="message" hidden>
+       <strong>需求已变更，原拆分待更新</strong>
+       <div class="bar"><button id="keep" type="button">保留当前手调任务</button><button id="resplit" type="button">按新需求重新拆分</button></div>
+      </div>
+      <div id="draft"></div>
+      <div class="bar actions"><button id="demo" type="button">模拟预览</button><button class="primary" id="plan" type="button">用本机额度规划</button></div>
+      <div id="trial"></div>
+      <p class="hint">规划不发送模型请求。勾选“仅限本地”的任务不会交给云端模型。产物仅做基本格式检查，构建与功能测试需另行开展。</p>
+     </div>
+    </details>
+
+    <div id="flows"></div>
+    <div id="queue"></div>
    </div>
-   <div id="draft"></div>
-   <div class="bar actions"><button id="demo">模拟预览</button><button class="primary" id="plan">用本机额度规划</button></div>
-   <div id="trial"></div>
-   <p class="hint">规划不发送模型请求。勾选“仅限本地”的任务不会交给云端模型。web 生成网页三件套，android 生成 Activity、布局和清单片段。产物仅做基本格式检查，构建和功能测试需要另行开展。</p>
-  </section>
-  <section class="panel">
-   <div class="bar title"><h2>执行队列</h2><span id="count"></span></div>
-   <div id="flows"></div>
-   <div id="queue"></div>
+
+   <div class="meta-bar">
+    <details class="help"><summary title="宿主接入说明">?</summary>
+     <p>只看分工建议用 <code>node cli.cjs --config --live</code>网页审批用 <code>node cli.cjs --config --gateway</code>受控写文件用 <code>node cli.cjs --config --execute 已有独立目录</code>离线分工快照用 <code>node cli.cjs --config --board --live</code></p>
+     <p>先运行 <code>node cli.cjs --doctor</code>核对数据目录。登录确认变量应在启动实验台前设置，单独配置 gateway.cjs 不会影响已经运行的实验台。</p>
+     <p>保持实验台运行，在相同用户和数据目录下使用以下任一命令生成宿主配置。只有任务和状态进入宿主通道，真实执行需要你在本页核对并批准。</p>
+     <code>node cli.cjs --config --gateway</code><code>node cli.cjs --codex --gateway</code><code>node cli.cjs --dsh --gateway</code>
+     <p>未提供 MCP 的宿主可向 node gateway.cjs --submit --wait 的标准输入发送任务 JSON。协同审校可使用同一连接的 routelab_workflow 或 node gateway.cjs --workflow。请在宿主侧关闭独立终端、其他 Agent 和外部 API 直调权限。独立于 RouteLab 的外部消费无法自动归属。</p>
+    </details>
+    <footer id="folder"></footer>
+    <span id="queue-summary" class="meta-summary"></span>
+   </div>
   </section>
  </div>
- <details class="help"><summary>如何让不同宿主共用这个入口</summary>
- <p>只看分工建议用 <code>node cli.cjs --config --live</code>网页审批用 <code>node cli.cjs --config --gateway</code>受控写文件用 <code>node cli.cjs --config --execute 已有独立目录</code>离线分工快照用 <code>node cli.cjs --config --board --live</code></p>
- <p>先运行 <code>node cli.cjs --doctor</code>核对数据目录。登录确认变量应在启动实验台前设置，单独配置 gateway.cjs 不会影响已经运行的实验台。</p>
- <p>保持实验台运行，在相同用户和数据目录下使用以下任一命令生成宿主配置。只有任务和状态进入宿主通道，真实执行需要你在本页核对并批准。</p>
- <code>node cli.cjs --config --gateway</code><code>node cli.cjs --codex --gateway</code><code>node cli.cjs --dsh --gateway</code>
- <p>未提供 MCP 的宿主可向 node gateway.cjs --submit --wait 的标准输入发送任务 JSON。协同审校可使用同一连接的 routelab_workflow 或 node gateway.cjs --workflow。请在宿主侧关闭独立终端、其他 Agent 和外部 API 直调权限。独立于 RouteLab 的外部消费无法自动归属。</p>
- </details>
- <footer id="folder"></footer>
 </main>
+
+<dialog id="pool-cap-dialog" aria-labelledby="pool-cap-title">
+ <div class="bar title">
+  <h2 id="pool-cap-title">Token 池量 · 费用预估</h2>
+  <span id="pool-cap-agent" class="pill"></span>
+ </div>
+ <p class="estimate-disclaimer" role="note"><strong>预估值，不代表真实金额：</strong>按公开 API 牌价（80% 输入 / 20% 输出，1 USD ≈ ¥7.20）估算，仅供参考，实际以厂商账单为准。</p>
+ <div class="cap-form">
+  <label for="pool-cap-input">Token 上限（支持 8000k、8M 或 8000000）
+   <input id="pool-cap-input" type="text" inputmode="text" placeholder="例如 8000k、8M 或 8000000" autocomplete="off">
+  </label>
+  <div id="pool-cap-presets" class="preset-row" aria-label="快捷预设"></div>
+ </div>
+ <div id="pool-cap-estimate" class="estimate-card"></div>
+ <div id="pool-cap-models" class="pricing-list"></div>
+ <div id="pool-cap-status" role="status"></div>
+ <div class="bar actions">
+  <button id="pool-cap-reset" type="button">↺ 默认</button>
+  <button id="pool-cap-close" type="button">✕</button>
+  <button id="pool-cap-save" type="button" class="primary">✓ 保存</button>
+ </div>
+</dialog>
+
 <dialog id="flow-review"><p class="replay-warning" hidden>离线回放 · 合成数据</p><div id="flow-scope"></div></dialog>
 <dialog id="feedback-dialog">
  <h2>导出使用反馈</h2>
- <p>默认摘要只显示调用次数和质量覆盖区间。仅保存到本机，不自动发送。公开反馈请只写问题描述。</p>
+ <p>默认摘要只显示调用次数和质量覆盖区间。仅保存到本机，不自动发送。</p>
  <label class="fb-check"><input type="checkbox" id="fb-details"> 本机详报（含精确用量、日期、费用与环境信息，请勿公开）</label>
  <div class="fb-controls">
   <label>时间窗口<select id="fb-window"><option value="all">全部</option><option value="30d">近 30 个 UTC 日</option><option value="7d">近 7 个 UTC 日</option></select></label>
@@ -68,24 +121,24 @@
   <button id="fb-preview" type="button">生成预览</button>
  </div>
  <div class="fb-optin">
-  <small id="fb-optin-label">纯规划模式统计：读取中…</small>
-  <button id="fb-optin-toggle" type="button" class="quiet">开启纯规划统计</button>
-  <button id="fb-optin-reset" type="button">清空计数</button>
+  <small id="fb-optin-label">…</small>
+  <button id="fb-optin-toggle" type="button" class="quiet">切换</button>
+  <button id="fb-optin-reset" type="button">清空</button>
  </div>
  <div id="fb-status" role="status"></div>
  <div id="fb-preview-wrap" hidden>
   <small id="fb-digest"></small>
-  <details open><summary>Markdown 报告预览</summary><pre id="fb-md"></pre></details>
-  <details open><summary>JSON 报告预览（详报另含分组和配额数据）</summary><pre id="fb-json"></pre></details>
-  <label class="fb-check"><input type="checkbox" id="fb-reviewed"> 我已审阅所选格式的内容，同意仅在本机保存。详报包含个人使用信息，不会上传至公开问题区。</label>
+  <details open><summary>Markdown</summary><pre id="fb-md"></pre></details>
+  <details open><summary>JSON</summary><pre id="fb-json"></pre></details>
+  <label class="fb-check"><input type="checkbox" id="fb-reviewed"> 我已审阅所选格式的内容，同意仅在本机保存。</label>
  </div>
- <div class="bar actions"><button id="fb-close" type="button">关闭</button><button id="fb-save" type="button" class="primary" disabled>保存到本机目录</button></div>
+ <div class="bar actions"><button id="fb-close" type="button">✕</button><button id="fb-save" type="button" class="primary" disabled>保存</button></div>
 </dialog>
 <dialog id="review">
  <p class="replay-warning" hidden>离线回放 · 合成数据</p>
  <h2 id="review-title">确认一次真实执行</h2>
  <div id="scope"></div>
  <p id="review-caution">任务内容和所需的前置文件可能发送给云端执行器，消耗订阅或 API 额度。执行中可能改派或重试。取消无法撤回已提交的调用。</p>
- <div class="bar"><button id="back">返回核对</button><button id="send" class="primary">确认并开始</button></div>
+ <div class="bar"><button id="back" type="button">返回</button><button id="send" type="button" class="primary">确认并开始</button></div>
 </dialog>
 </body></html>

@@ -9,14 +9,14 @@ for(const mode of ['replay_benchmark','live_human_gated']){
   qoder:{state:'probe_only',detected:true,models:[]}})},async({page,service,run})=>{
   const replay=mode==='replay_benchmark',warning='离线回放 · 合成数据';
   assert.equal(await run("$('runtime').innerText.includes('"+warning+"')"),replay);
-  assert(await run("document.querySelector('[data-pool=mcode]').innerText.includes('尚未确认登录')"));
-  assert(await run("document.querySelector('[data-pool=qoder]')!==null"));
+  assert.equal(await run("document.querySelector('[data-pool=mcode]')===null"),true);
+  assert.equal(await run("document.querySelector('[data-pool=qoder]')===null"),true);
   const h=await service.peer();
   if(replay){
    const a=await service.run(h,[task(),task('截图对比')]);
    await run('refresh()');
    const card=await run("$('queue').innerText");
-   assert.match(card,/移除卡片/);assert.doesNotMatch(card,/停止后续派单/);
+   assert.doesNotMatch(card,/移除卡片/);assert.doesNotMatch(card,/停止后续派单/);
    assert(await run("[...document.querySelectorAll('#queue .message')].every(n=>n.innerText.trim())"));
    await service.ui('dismiss',{id:a.preview.planId,nonce:a.nonce});
   }
@@ -41,6 +41,8 @@ for(const mode of ['replay_benchmark','live_human_gated']){
   assert.equal(await run("state.pools.codex.eligible"),false);
   const card=await run("document.querySelector('[data-pool=codex]').innerText");
   assert.match(card,/读数已过期/);assert.match(card,/重新探测/);
+  const staleDotBg=await run("getComputedStyle(document.querySelector('[data-pool=codex] .status-dot.stale')).backgroundColor");
+  assert.equal(staleDotBg,'rgb(234, 179, 8)');
   const shared={workflow:{remaining:{calls:1,tokens:1}},global:{remaining:{calls:0,tokens:1000000}}};
   const lookahead=require('../workflow.cjs').lookaheadWorkflowBudget({},shared);
   const view=require('../bridge.cjs').workflowView({state:'ready',phase:'proposals',workflowId:'test',artifacts:[],reviews:[]},

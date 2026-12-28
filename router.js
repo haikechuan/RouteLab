@@ -3,7 +3,7 @@
   'use strict';
   const ids = ['codex', 'agy', 'ds'];
   const knownAgents = ['codex', 'agy', 'ds', 'dsh', 'mcode', 'qoder', 'opencode'];
-  const names = {codex:'Codex', agy:'Antigravity', ds:'DeepSeek', dsh:'DeepSeek Harness', mcode:'MiniMax Code', qoder:'Qoder CLI', opencode:'OpenCode', stop:'暂停',ollama:'Ollama',lmstudio:'LM Studio',agyPartner:'Antigravity · Partner'};
+  const names = {codex:'Codex', agy:'Antigravity', ds:'DeepSeek', dsh:'DeepSeek Harness', mcode:'MiniMax Code', qoder:'Qoder CLI', opencode:'OpenCode', stop:'暂停',ollama:'Ollama',lmstudio:'LM Studio',agyPartner:'Claude Code'};
   // Stable indices are used by v1 profiles, saved preferences and the numeric CLI.
   const roleSpecs = [
     ['frontend','前端与交互',10000,2000,18000,'agy','Web、组件、移动端界面与视觉交互'],
@@ -306,7 +306,9 @@
       const role=part.role;
       const tiny=part.constraintIR?.tinyTokens??(level==='easy'&&/一加一|\d+\s*[+\-*/×÷]\s*\d+/.test(part.text));
       const n=part.tokens??(level==='normal'?s.tokens[role]:level==='hard'?roleSpecs[role]?.[4]??24000:tiny?500:roleSpecs[role]?.[3]??1500);
-      return {index:i,role,text:part.text,level,why,n,target:targets[level],preferred:s.prefer[role],fixed:!s.auto||s.locked[role]};
+      const preferred=part.userOverride?.poolId??s.prefer[role];
+      const fixed=part.userOverride?.poolId?true:(!s.auto||s.locked[role]);
+      return {index:i,role,text:part.text,level,why,n,target:targets[level],preferred,fixed};
     });
   }
   function projectGrade(tasks){
@@ -1477,7 +1479,7 @@
             c.priorAbility=constraint.priorAbility;
             c.stat=constraint.stat;
             const s=scoreCandidateV2(c,task,risk,snapshot,{...policy,ruleVersion});
-            const reason=s.blocked?s.reason:!s.meetsMinPass?'below_min_pass':
+            const reason=s.blocked?s.reason:(!policy.allowUserOverrideBelowMinPass&&!s.meetsMinPass)?'below_min_pass':
               !v2PoolFits(snapshot,poolId,constraint.tokens??s.tokens.totalTokens)?'insufficient_budget':null;
             if(reason)rejections.push({poolId,modelId,effort,reason});
             else preliminary.push({c,s});
@@ -1521,7 +1523,7 @@
       const s=scoreCandidateV2(c,task,risk,snapshot,{...policy,ruleVersion,ignoreStandby});
       if(s.blocked){recordReject(poolId,modelId,effort,s.reason);return null}
       priorValueByCandidate[`${poolId}|${modelId}|${effort}`]=s.passProb;
-      if(!s.meetsMinPass){recordReject(poolId,modelId,effort,'below_min_pass');return null}
+      if(!policy.allowUserOverrideBelowMinPass&&!s.meetsMinPass){recordReject(poolId,modelId,effort,'below_min_pass');return null}
       const plannedHold=computePlannedHold(c,s,constraint,snapshot,policy);
       const fit=v2PoolFitsV11(snapshot,poolId,plannedHold);
       if(!fit.ok){recordReject(poolId,modelId,effort,fit.reason);return null}

@@ -631,7 +631,53 @@ function apply(s,e){
  }
  s.seq=e.seq;s.at=e.at;s.prev=hash(JSON.stringify(e));
 }
-function summary(s,limits,now,{resets={},poolIsolated,totals,env,poolGroupMap=new Map(),groupConfigs=new Map()}){
+const POOL_CAPS_FILENAME='pool-caps.json';
+const POOL_CAP_MIN=1000,POOL_CAP_MAX=1e9;
+function poolCapsPath(dir){
+ return path.join(path.dirname(path.resolve(dir)),POOL_CAPS_FILENAME);
+}
+function readPoolTokenCaps(dir){
+ const file=poolCapsPath(dir);
+ try{
+  const st=fs.lstatSync(file,{throwIfNoEntry:false});
+  if(!st||!st.isFile()||st.isSymbolicLink()||st.size>65536)return new Map();
+  const parsed=JSON.parse(fs.readFileSync(file,'utf8'));
+  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||parsed.schemaVersion!==1||
+     !parsed.pools||typeof parsed.pools!=='object'||Array.isArray(parsed.pools))return new Map();
+  const out=new Map();
+  for(const [poolId,entry] of Object.entries(parsed.pools)){
+   if(A.isForbiddenKey(poolId)||A.get(poolId)?.quotaMode!=='ledger')continue;
+   const t=entry?.tokens;
+   if(Number.isSafeInteger(t)&&t>=POOL_CAP_MIN&&t<=POOL_CAP_MAX)out.set(poolId,t);
+  }
+  return out;
+ }catch{return new Map()}
+}
+function writePoolTokenCaps(dir,capsMap){
+ const file=poolCapsPath(dir),parent=path.dirname(file);
+ const root=ensure(parent,true);
+ const st=fs.lstatSync(file,{throwIfNoEntry:false});
+ if(st&&(st.isSymbolicLink()||!st.isFile()))throw Error('pool-caps.json 无效或为符号链接。');
+ const nowIso=new Date().toISOString();
+ const poolsObj={};
+ for(const [poolId,tokens] of capsMap){
+  if(A.isForbiddenKey(poolId)||A.get(poolId)?.quotaMode!=='ledger')continue;
+  if(!Number.isSafeInteger(tokens)||tokens<POOL_CAP_MIN||tokens>POOL_CAP_MAX)continue;
+  poolsObj[poolId]={tokens,updatedAt:nowIso};
+ }
+ const payload=JSON.stringify({schemaVersion:1,pools:poolsObj},null,2)+'\n';
+ const tmp=path.join(root,'.tmp-pool-caps-'+randomUUID());
+ const fd=fs.openSync(tmp,'wx',0o600);
+ try{
+  try{fs.writeFileSync(fd,payload,'utf8');fs.fsyncSync(fd)}finally{fs.closeSync(fd)}
+  if(rootOf(parent)!==root)corrupt();
+  fs.renameSync(tmp,file);
+ }catch(e){
+  try{fs.unlinkSync(tmp)}catch{}
+  throw e;
+ }
+}
+function summary(s,limits,now,{resets={},poolIsolated,totals,env,poolGroupMap=new Map(),groupConfigs=new Map(),customTokenCaps=new Map()}){
  if(now<s.at)throw Error('本机时间回退，请核对时间后重试。');
  const active=s.limits&&now<s.until;
  const known=new Set([...A.ids(),...poolGroupMap.keys(),...[...s.records.values()].map(r=>r.pool)]);
@@ -657,7 +703,10 @@ function summary(s,limits,now,{resets={},poolIsolated,totals,env,poolGroupMap=ne
   return id;
  };
  for(const pool of known){
-  const pBase=poolCap(pool,{...defaults,apiCents:limits.apiCents},env);
+  let pBase=poolCap(pool,{...defaults,apiCents:limits.apiCents},env);
+  if(A.get(pool)?.quotaMode==='ledger'&&customTokenCaps?.has(pool)){
+   pBase={...pBase,tokens:customTokenCaps.get(pool)};
+  }
   const pw=s.poolWindows.get(pool),liveWindow=pw&&now<pw.until;
   // A published reset stays pinned across stale/missing probes and process restarts.
   const officialUntil=liveWindow&&pw.official?pw.until:officialReset(pool,resets?.[pool],now);
@@ -846,8 +895,28 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    });
   }
  }
+ const customTokenCaps=readPoolTokenCaps(dir);
  const resolveIdentity=pool=>A.identityOf(pool,poolGroupMap);
- const options={poolIsolated:isolated,env,totals,poolGroupMap,groupConfigs};
+ const options={poolIsolated:isolated,env,totals,poolGroupMap,groupConfigs,customTokenCaps};
+ function getPoolTokenCaps(){
+  return Object.fromEntries(customTokenCaps);
+ }
+ function setPoolTokenCap(poolId,tokens){
+  if(typeof poolId!=='string'||A.isForbiddenKey(poolId)||!A.has(poolId)||A.get(poolId)?.quotaMode!=='ledger')
+   throw Error('仅支持为本地账本型 Agent 自定义 Token 池量。');
+  if(tokens!==null&&(!Number.isSafeInteger(tokens)||tokens<POOL_CAP_MIN||tokens>POOL_CAP_MAX))
+   throw Error('Token 池量须为 1,000 至 1,000,000,000 的安全整数，或传 null 恢复默认。');
+  const next=new Map(customTokenCaps);
+  if(tokens===null)next.delete(poolId);
+  else next.set(poolId,tokens);
+  writePoolTokenCaps(dir,next);
+  customTokenCaps.clear();
+  for(const [k,val] of next)customTokenCaps.set(k,val);
+  const v=view();
+  const effectiveTokens=v.pools[poolId]?.limits?.tokens??null;
+  const activeWindowLocked=Boolean(tokens!==null&&effectiveTokens!==null&&effectiveTokens<tokens);
+  return {ok:true,pool:poolId,tokens,effectiveTokens,activeWindowLocked};
+ }
  let highest=0;
  function read(){
   const {state:s}=readJournalReadOnly(dir);
@@ -1185,7 +1254,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    return {event:{id,type:'rework_compression',data},result:{ok:true,id,recorded:true}};
   });
  }
- return {dir,reserve,reserveCall,reserveWave,closeInterrupted,submit,settle,settleCall,recordQualityFeedback,recordAdapterFault,recordQuotaSample,recordReworkCompression,view,recover,poolIsolated:isolated};
+ return {dir,reserve,reserveCall,reserveWave,closeInterrupted,submit,settle,settleCall,recordQualityFeedback,recordAdapterFault,recordQuotaSample,recordReworkCompression,view,recover,getPoolTokenCaps,setPoolTokenCap,poolIsolated:isolated};
 }
 module.exports={openLedger,readJournalReadOnly,checkWorkflow,consume,home,ensure,PERIOD,estimateBand,taskBand,outputPrior,poolCap,validateGroupLimits,USAGE_SOURCES,LEARNABLE_SOURCES,
  ROLE_GROUPS,QUALITY_SIGNAL_SOURCES,FAULT_KINDS,REWORK_ESTIMATORS,CANARY_GRADUATION_CALLS,CANARY_TRIP_FAULTS,DRIFT_WINDOW_SIZE,DRIFT_RESIDUAL_THRESHOLD,DRIFT_COOLDOWN_MS,trimmedMedian7,roleToGroup,normalizeFamilyId};

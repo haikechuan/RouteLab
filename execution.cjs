@@ -91,7 +91,8 @@ const taskMetaOf=part=>({
  privacy:part.privacy,attachments:part.attachments,contextTokens:part.contextTokens,requiredSpecialties:part.requiredSpecialties,
  inputTokens:part.inputTokens,outputTokens:part.outputTokens,localOnly:part.localOnly,
  requiresVision:part.requiresVision,requiresAudio:part.requiresAudio,requiresVideo:part.requiresVideo,
- structuredOutput:part.structuredOutput,requiresStructuredOutput:part.requiresStructuredOutput,minAbility:part.minAbility
+ structuredOutput:part.structuredOutput,requiresStructuredOutput:part.requiresStructuredOutput,minAbility:part.minAbility,
+ userOverride:part.userOverride??null
 });
 // The worker may supply file contents only. Names are fixed before approval.
 const sets=Object.freeze({
@@ -159,11 +160,13 @@ function resolveRoutes(s,row,telemetry,snapshot,{previousRoute,escalate=0,taskMe
  const roleIndex=typeof row.role==='number'?row.role:R.defaultRoles.indexOf(taskMeta.role);
  const task={...taskMeta,level:row.level,role:taskMeta.role??row.role,
   text:taskMeta.riskText??taskMeta.text??row.text??''};
- const policy={mode,constrain({poolSnap,family,modelId,effort}){
+ const userOverride=taskMeta.userOverride&&!previousRoute?taskMeta.userOverride:null;
+ const policy={mode,...(userOverride?{allowUserOverrideBelowMinPass:true}:{}),constrain({poolSnap,family,modelId,effort}){
   const id=poolSnap.poolId,pool=s.pools[id],tel=poolTelemetry(telemetry,id);
+  if(userOverride&&(id!==userOverride.poolId||modelId!==userOverride.modelId))return null;
   if(!pool?.enabled||!pool.models?.includes(modelId)||!tel?.models?.includes(modelId))return null;
   const manual=pool.tiers?.[tier];
-  if(manual&&manual!==modelId)return null;
+  if(!userOverride&&manual&&manual!==modelId)return null;
   const entry=tel.modelCatalog?.find(x=>x.id===modelId);
   if(tel.capabilities?.structured===false||tel.modelCatalog?.length&&!entry)return null;
   if(entry?.hidden||entry?.workerEligible===false||entry?.supportedEfforts?.length&&!entry.supportedEfforts.includes(effort))return null;

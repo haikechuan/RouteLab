@@ -90,6 +90,244 @@ function session(opts={}){
   });
  }
  let initialized=false,fastBound=false,workflowBound=false;
+ function setTaskOverride(planId,taskNum,override){
+  const data=saved.get(planId);
+  if(!data?.parts?.length)return false;
+  if(!Number.isInteger(taskNum)||taskNum<1||taskNum>data.parts.length)return false;
+  const part=data.parts[taskNum-1];
+  if(override==null){delete part.userOverride}
+  else{
+   if(!override||typeof override!=='object'||typeof override.poolId!=='string'||typeof override.modelId!=='string')return false;
+   part.userOverride={poolId:override.poolId,modelId:override.modelId};
+  }
+  return true;
+ }
+ const AUTO_SPLIT_TEMPLATES={
+  frontend:['核心交互与逻辑','页面结构与样式渲染'],
+  backend:['数据模型与接口契约','业务逻辑与边界校验'],
+  coding:['核心函数与数据结构','边界校验与模块导出'],
+  architecture:['模块边界与接口设计','风险点与落地方案审查'],
+  review:['逻辑与边界缺陷核查','安全与回归风险验收'],
+  testing:['核心路径测试用例','异常边界与回归验证'],
+  docs:['结构大纲与核心说明','示例补充与校对润色']
+ };
+ function autoSplitPart(part,labels,maxSub){
+  const cap=Math.min(3,maxSub);
+  const rawText=String(part.text||'').trim().replace(/[。\s]+$/,'');
+  const clauses=rawText.split(/[；;。\n]+/)
+   .map(s=>s.trim().replace(/^[\s—\-·]+/,''))
+   .filter(s=>s.length>=4);
+  if(clauses.length>=2&&clauses.length<=cap){
+   return clauses.map(clause=>{
+    const roleIdx=R.guessRole(clause);
+    const det=R.detect(clause);
+    return {
+     text:clause.slice(0,INPUT_LIMITS.maxTaskChars),
+     role:labels[roleIdx]??labels[part.role],
+     level:R.levels[det.level]??R.levels[part.level],
+     format:part.format??'md',
+     privacy:part.privacy??'any'
+    };
+   });
+  }
+  const stem=rawText.replace(/\s*—\s*[^—]{2,24}$/,'').trim()||rawText;
+  const suffixes=AUTO_SPLIT_TEMPLATES[part.roleKey]||['模块实现 · 一','集成校验 · 二'];
+  const subLevel=part.level==='hard'?'normal':part.level;
+  const maxBody=Math.max(20,INPUT_LIMITS.maxTaskChars-16);
+  const trimmed=stem.length>maxBody?stem.slice(0,maxBody)+'…':stem;
+  return suffixes.map(tag=>({
+   text:trimmed+' — '+tag,
+   role:labels[part.role],
+   level:R.levels[subLevel]??R.levels[part.level],
+   format:part.format??'md',
+   privacy:part.privacy??'any'
+  }));
+ }
+ function ensureTaskTree(data){
+  if(!Array.isArray(data.taskTree)||!data.taskTree.length){
+   data.taskTree=data.parts.map((_,i)=>({id:'n'+(i+1),leafIndex:i+1,children:null}));
+   data._nextNodeId=data.parts.length;
+  }
+  if(!Number.isInteger(data._nextNodeId))data._nextNodeId=data.taskTree.length;
+  return data.taskTree;
+ }
+ function reindexTaskTree(nodes,counter={n:0}){
+  for(const node of nodes){
+   if(Array.isArray(node.children)&&node.children.length){
+    node.leafIndex=null;
+    reindexTaskTree(node.children,counter);
+   }else{
+    node.leafIndex=++counter.n;
+   }
+  }
+ }
+ function findLeafNode(nodes,leafIndex){
+  for(const node of nodes){
+   if(Array.isArray(node.children)&&node.children.length){
+    const hit=findLeafNode(node.children,leafIndex);
+    if(hit)return hit;
+   }else if(node.leafIndex===leafIndex){
+    return node;
+   }
+  }
+  return null;
+ }
+ function findNodeById(nodes,nodeId){
+  for(const node of nodes){
+   if(node.id===nodeId)return node;
+   if(Array.isArray(node.children)&&node.children.length){
+    const hit=findNodeById(node.children,nodeId);
+    if(hit)return hit;
+   }
+  }
+  return null;
+ }
+ function collectLeafIndices(node,out=[]){
+  if(Array.isArray(node.children)&&node.children.length){
+   for(const ch of node.children)collectLeafIndices(ch,out);
+  }else if(Number.isInteger(node.leafIndex)){
+   out.push(node.leafIndex);
+  }
+  return out;
+ }
+ function splitTask(planId,taskNum,subTasks=null,sequential=false){
+  const data=saved.get(planId);
+  if(!data?.parts?.length)throw Error('没有此计划。请使用本进程返回的 planId。');
+  if(!Number.isInteger(taskNum)||taskNum<1||taskNum>data.parts.length)throw Error('无效任务编号。');
+  const maxSub=R.cap-data.parts.length+1;
+  if(maxSub<2)throw Error('单轮最多 '+R.cap+' 项任务，已达上限。');
+  const loaded=B.resources({profile:opts.profile,telemetry:opts.telemetry,nowMs:opts.clock?.()});
+  const labels=R.roleNames(loaded.s);
+  const roleIds=loaded.s.roleIds||R.defaultRoles;
+  const parent=data.parts[taskNum-1];
+  const tree=ensureTaskTree(data);
+  const targetNode=findLeafNode(tree,taskNum);
+  if(!targetNode)throw Error('未找到可拆分的任务节点。');
+  const snapshot={
+   text:parent.text,
+   role:parent.role,
+   roleKey:parent.roleKey??roleIds[parent.role],
+   roleLabel:labels[parent.role],
+   level:parent.level,
+   levelLabel:R.levels[parent.level],
+   format:parent.format??'md',
+   privacy:parent.privacy??'any',
+   ...(parent.userOverride?{userOverride:{poolId:parent.userOverride.poolId,modelId:parent.userOverride.modelId}}:{})
+  };
+  const rawSubs=subTasks==null?autoSplitPart({...parent,roleKey:parent.roleKey??roleIds[parent.role]},labels,maxSub):subTasks;
+  if(!Array.isArray(rawSubs)||rawSubs.length<2)throw Error('请至少拆分为 2 个子任务。');
+  const nextTotal=data.parts.length-1+rawSubs.length;
+  if(nextTotal>R.cap)throw Error('单轮最多 '+R.cap+' 项任务，当前拆分后共 '+nextTotal+' 项。');
+  const m=rawSubs.length,delta=m-1;
+  const levelMap=Object.fromEntries(Object.entries(R.levels).map(([k,v])=>[v,k]));
+  const normalizedSubs=rawSubs.map((sub,j)=>{
+   if(!sub||typeof sub!=='object'||Array.isArray(sub))throw Error('第 '+(j+1)+' 个子任务格式无效。');
+   const text=typeof sub.text==='string'?sub.text.trim():'';
+   if(!text||text.length>INPUT_LIMITS.maxTaskChars)throw Error('第 '+(j+1)+' 个子任务描述须为 1–'+INPUT_LIMITS.maxTaskChars+' 字。');
+   if(unsafe(text))throw Error('第 '+(j+1)+' 个子任务请移除密钥、路径、URL 和命令，仅描述工作目标。');
+   const roleLabel=sub.role??labels[parent.role];
+   const roleIdx=labels.indexOf(roleLabel);
+   if(roleIdx<0)throw Error('第 '+(j+1)+' 个子任务角色无效。');
+   const levelKey=Object.hasOwn(levelMap,sub.level)?levelMap[sub.level]:(Object.hasOwn(R.levels,sub.level)?sub.level:parent.level);
+   if(!Object.hasOwn(R.levels,levelKey))throw Error('第 '+(j+1)+' 个子任务难度无效。');
+   const format=sub.format??parent.format??'md';
+   if(opts.runner&&!E.formats.includes(format))throw Error('第 '+(j+1)+' 个子任务文件格式不受支持。');
+   const privacy=sub.privacy??parent.privacy??'any';
+   if(!['any','local_only'].includes(privacy))throw Error('第 '+(j+1)+' 个子任务隐私标签无效。');
+   if(parent.privacy==='local_only'&&privacy!=='local_only')throw Error('仅限本地任务拆分后不能放宽为云端可执行。');
+   return {text,role:roleIdx,roleKey:roleIds[roleIdx],level:levelKey,tokens:null,privacy,...(opts.runner?{format}:{})};
+  });
+  const parentDeps=[...new Set((parent.after||[]).map(d=>d>taskNum?d+delta:d))];
+  const remapDep=d=>d<taskNum?[d]:d>taskNum?[d+delta]:Array.from({length:m},(_,j)=>taskNum+j);
+  const nextParts=[];
+  for(let i=0;i<data.parts.length;i++){
+   const p=data.parts[i];
+   if(i+1===taskNum){
+    normalizedSubs.forEach((sub,j)=>{
+     const after=sequential&&j>0?[...new Set([...parentDeps,taskNum+j-1])]:[...parentDeps];
+     nextParts.push({...sub,after});
+    });
+   }else{
+    const after=[...new Set((p.after||[]).flatMap(remapDep))];
+    nextParts.push({...p,after});
+   }
+  }
+  R.topology(nextParts);
+  const ranks=R.tieRanks(nextParts);
+  for(const row of R.describe({...loaded.s,parts:nextParts})){
+   const part=nextParts[row.index];
+   part.roleKey=roleIds[part.role];
+   part.constraintIR=R.extractTaskConstraintIR(part,{taskId:row.index+1,tieRank:ranks[row.index],estimatedTokens:row.n});
+  }
+  data.parts=nextParts;
+  const newChildren=normalizedSubs.map(()=>({id:'n'+(++data._nextNodeId),leafIndex:null,children:null}));
+  targetNode.snapshot=snapshot;
+  targetNode.leafIndex=null;
+  targetNode.children=newChildren;
+  reindexTaskTree(tree);
+  return {count:normalizedSubs.length,splitNodeId:targetNode.id,childIds:newChildren.map(c=>c.id)};
+ }
+ function unsplitTask(planId,nodeId){
+  const data=saved.get(planId);
+  if(!data?.parts?.length)throw Error('没有此计划。请使用本进程返回的 planId。');
+  const tree=ensureTaskTree(data);
+  const node=findNodeById(tree,nodeId);
+  if(!node||!Array.isArray(node.children)||node.children.length<2||!node.snapshot)
+   throw Error('未找到可回退的已拆分任务。');
+  const leafIndices=collectLeafIndices(node);
+  if(leafIndices.length<2)throw Error('未找到可回退的已拆分任务。');
+  const startLeaf=leafIndices[0],endLeaf=leafIndices[leafIndices.length-1];
+  const removedCount=leafIndices.length,delta=removedCount-1;
+  const loaded=B.resources({profile:opts.profile,telemetry:opts.telemetry,nowMs:opts.clock?.()});
+  const roleIds=loaded.s.roleIds||R.defaultRoles;
+  const restoredAfter=[];
+  for(let i=startLeaf-1;i<endLeaf;i++){
+   for(const d of data.parts[i].after||[]){
+    if(d<startLeaf||d>endLeaf){
+     const mapped=d<startLeaf?d:d-delta;
+     if(!restoredAfter.includes(mapped))restoredAfter.push(mapped);
+    }
+   }
+  }
+  const snap=node.snapshot;
+  const restoredPart={
+   text:snap.text,
+   role:snap.role,
+   roleKey:snap.roleKey??roleIds[snap.role],
+   level:snap.level,
+   tokens:null,
+   privacy:snap.privacy??'any',
+   after:restoredAfter,
+   ...(opts.runner?{format:snap.format??'md'}:{}),
+   ...(snap.userOverride?{userOverride:{poolId:snap.userOverride.poolId,modelId:snap.userOverride.modelId}}:{})
+  };
+  const remapDep=d=>d<startLeaf?d:d>endLeaf?d-delta:startLeaf;
+  const nextParts=[];
+  for(let i=0;i<data.parts.length;i++){
+   if(i+1===startLeaf){
+    nextParts.push(restoredPart);
+    i=endLeaf-1;
+   }else{
+    const p=data.parts[i];
+    const nextIdx=i+1<startLeaf?i+1:i+1-delta;
+    const after=[...new Set((p.after||[]).map(remapDep).filter(d=>d!==nextIdx))];
+    nextParts.push({...p,after});
+   }
+  }
+  R.topology(nextParts);
+  const ranks=R.tieRanks(nextParts);
+  for(const row of R.describe({...loaded.s,parts:nextParts})){
+   const part=nextParts[row.index];
+   part.roleKey=roleIds[part.role];
+   part.constraintIR=R.extractTaskConstraintIR(part,{taskId:row.index+1,tieRank:ranks[row.index],estimatedTokens:row.n});
+  }
+  data.parts=nextParts;
+  node.children=null;
+  delete node.snapshot;
+  reindexTaskTree(tree);
+  return {restoredNodeId:node.id,taskNum:startLeaf,removedCount};
+ }
+ opts.onSessionReady?.({setTaskOverride,splitTask,unsplitTask});
  const quick=new Set(['routelab_plan','routelab_replan','routelab_execute','routelab_progress','routelab_cancel']);
  function sessionInfo(){
   const mode=workflowBound||opts.workflowBound?.()?'workflow':fastBound?'fast_dispatch':'unbound';
@@ -189,6 +427,8 @@ function session(opts={}){
      privacy:ir.privacy,after:ir.dependencies,text:'',tokens:ir.tinyTokens?500:null
     }));
    }
+   data.taskTree=data.parts.map((_,i)=>({id:'n'+(i+1),leafIndex:i+1,children:null}));
+   data._nextNodeId=data.parts.length;
    saved.set(planId,data);
    if(saved.size>16)saved.delete(saved.keys().next().value);
   }

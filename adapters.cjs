@@ -260,7 +260,7 @@ register({
 });
 
 register({
- id:'agyPartner',name:'Antigravity · Partner',adapterId:'agy',budgetGroupId:'agy_partner',
+ id:'agyPartner',name:'Claude Code',adapterId:'agy',budgetGroupId:'agy_partner',
  optInEnv:'ROUTELAB_AGY_PARTNER',
  freshContext:true,startupTokens:2400,cli:'agy',kind:'subscription',quotaMode:'live',
  abilities:roleScores('agyPartner',[94,93,94,94,93,93,91]),
