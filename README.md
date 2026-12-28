@@ -4,7 +4,7 @@ RouteLab 把同一批子任务分配给本机可用的 Coding Agent。当前会�
 
 本版内置[七种角色与旧配置迁移](调度规则说明.md)，每轮最多六项任务。支持[单池单次放行](EXECUTION.md)和[分池账本](LEDGER.md)。DeepSeek Harness 的登录与独立余额查询需分别核对，详见[适配器说明](ADAPTERS.md)。首次试用请指定独立的 `ROUTELAB_HOME`，避免新旧服务共写同一账本。
 
-**v1.2.0 本地候选版** · [运行版本](package.json) · [版本变化与回档](CHANGELOG.md) · [下阶段清单](NEXT.md) · [测试数据和下一步](验证报告.md) · [离线基准原始数据](bench/results.json)
+**v1.2.0 本地构建 · 待真机签收** · [运行版本](package.json) · [版本变化与回档](CHANGELOG.md) · [下阶段清单](NEXT.md) · [测试数据和下一步](验证报告.md) · [离线基准原始数据](bench/results.json)
 
 本版使用离线样例验证。以下 v1.0.0 实机记录只说明历史验证范围。
 
@@ -95,6 +95,8 @@ node cli.cjs --feedback-plan-stats status
 ```
 
 命令行默认将摘要输出到标准输出。只有显式加 `--local-details` 才生成详报，避免把它输出到共享终端或 CI 日志。需要落盘时加 `--out` 和本机独立目录的绝对路径，目录必须在 Git 工作区、账本和注册表之外。不会覆盖同名文件，不会自动联网或发送报告。
+
+网页反馈预览会区分从未执行、仅有规划统计、已有回执和账本损坏。没有账本时不会创建空账本，命令行导出仍以退出码 2 结束。账本损坏时不导出，命令行退出码为 1。
 
 仅规划统计默认关闭。`--feedback-plan-stats on` 开启聚合计数，`off` 停止新增且保留历史，`reset` 清空计数并保持开关状态。计数与账本分开存放。精确统计仅进入本机详报。
 
@@ -211,7 +213,7 @@ node cli.cjs --config --profile "./routelab.profile.json"
 
 在 MCP 启动参数的资源选项前加 `--board`，例如 `node mcp.cjs --board --live --profile "./routelab.profile.json"`。也可以用 `node cli.cjs --config --board --demo` 生成配置片段。启用后两项工具会额外更新项目目录内的 `Alma分工台.local.html`，沿用旧文件名，`--board` 本身不启用 Alma 探测。页面保留最近一份分工，重启可恢复这一份计划的编号。对话与页面使用同一个本地调度器。请勿将包含项目描述的本机快照公开。
 
-- 快照用编号替代任务正文和分析理由，包含资源读数及澄清问题。不要公开此文件。再次生成时覆盖。重启只恢复本版格式的结构化分工，旧版快照可单独打开。
+- 快照用任务编号、脱敏约束和原终局分工替代正文、分析理由和澄清问题原文。只保留待澄清标志。文件仍含资源信息，请勿公开。再次生成时覆盖。重启只恢复可复算的结构化分工，不能凭快照执行。
 - 未启用 `--board` 时保持原来的只读模式。启用此模式需要同时保留 `preview.cjs`、`build.cjs`、页面源文件与路由模块。使用 [Alma 的工具输出设置](https://alma.now/docs/settings/mcp)中定义的 `exact` 标记保留结构化回执。
 
 ## 作为 AutoLoop 的规划插件
