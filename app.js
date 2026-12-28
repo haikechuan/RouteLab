@@ -663,8 +663,12 @@ $('export').onclick=()=>{
  const a=document.createElement('a');a.href=url;a.download='routelab.profile.json';a.click();
  setTimeout(()=>URL.revokeObjectURL(url),10000);toast('已导出资源与分工设置，不包含任务、密钥或执行记录');
 };
-build();renderHistory();render();
-if(boardView){
+let simulatorStarted=false;
+function startSimulator(){
+ if(simulatorStarted)return;
+ simulatorStarted=true;
+ build();renderHistory();render();
+ if(boardView){
  liveReadings();
  const resetView=msg=>()=>{stopClock();s=fresh();logs=[];$('brief').value=s.brief;cards();renderHistory();update(msg)};
  document.title='RouteLab · 项目分工台';
@@ -684,3 +688,30 @@ if(boardView){
   $('local').onclick=()=>{$('detected').querySelector('details').open=true;$('detected').scrollIntoView({block:'center'})};
  }
 }
+}
+function showSnapshot(){
+ const plan=boardView.finalPlan,bar=$('board-bar'),toggle=$('board-toggle'),original=$('board-original');
+ bar.hidden=false;
+ if(!plan){
+  bar.className='wrap legacy';$('board-note').textContent='旧格式快照，仅供试算';toggle.hidden=true;
+  return startSimulator();
+ }
+ const {total,runnableThisRound,pausedHard,waitingDependency}=plan.summary;
+ original.innerHTML='<h1>终局分工计划</h1><p>'+esc(boardView.time)+' · '+esc(boardView.planId)+'</p>'+
+  '<p>本轮可执行 '+runnableThisRound+'/'+total+' · 暂停 '+pausedHard+' · 等待依赖 '+waitingDependency+(boardView.needsClarification?' · 仍需澄清':'')+'</p>'+
+  plan.items.map(t=>{
+   const f=t.final,why=f.reasonCode?RouteLabReasonCatalog.resolveReason(f.reasonCode,f):null;
+   return '<article data-task="'+t.task+'"><b>'+esc(t.task+'. '+t.role+' · '+t.level+' → '+t.assigned)+'</b><small>'+
+    esc(why?why.message:[f.assignedModel,f.effort,t.tokens+' Token'].filter(Boolean).join(' · '))+'</small></article>';
+  }).join('');
+ function display(sim){
+  $('simulator').hidden=!sim;document.querySelector('header').hidden=!sim;document.querySelector('footer').hidden=!sim;
+  original.hidden=sim;
+  $('board-note').textContent=sim?'仅模拟试算，不改变原终局计划':'RouteLab · 原终局计划（只读）';
+  toggle.textContent=sim?'返回原终局计划':'进入模拟试算（What-If）';
+  if(sim)startSimulator();else if(simulatorStarted)stopClock();
+  toggle.onclick=()=>display(!sim);
+ }
+ display(false);
+}
+if(boardView?.planId)showSnapshot();else startSimulator();

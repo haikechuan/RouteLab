@@ -300,7 +300,7 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
   }
   throw Error('状态不允许该操作。');
  }
- const assets=new Map([['/',['local.html','text/html']],['/local.js',['local.js','text/javascript']],['/local.css',['local.css','text/css']]]);
+ const assets=new Map([['/',['local.html','text/html']],['/reason-catalog.js',['reason-catalog.js','text/javascript']],['/local.js',['local.js','text/javascript']],['/local.css',['local.css','text/css']]]);
  const web=http.createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
   res.setHeader('X-Content-Type-Options','nosniff');

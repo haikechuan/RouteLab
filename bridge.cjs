@@ -44,7 +44,8 @@ function checkRoles(s,parts){
 function advise({parts,question=''},opts,loaded=resources(opts)){
  const {s,source}=loaded;
  checkRoles(s,parts);
- s.parts=parts;
+ s.parts=parts.map(part=>({...part}));
+ if(!opts?.runner&&s.telemetry)require('./execution.cjs').prepareTelemetryRoutes(s,s.telemetry,{nowMs:opts?.nowMs});
  const prepared=opts?.runner?.prepare(s,{profileCents:loaded.profileCents});
  const p=R.plan(s);
  if(!opts?.runner&&!opts?.demo&&!opts?.isReplan&&opts?.recordPlanStats!==false&&!process.env.ROUTELAB_IN_WORKER){
@@ -60,7 +61,25 @@ function advise({parts,question=''},opts,loaded=resources(opts)){
  }
  const evalOut=opts?.runner?.evaluate?opts.runner.evaluate(s,p,prepared,opts.planId):null;
  const bandFor=t=>t.estimateBand??(t.id==='stop'&&evalOut?.decision?.task===t.index+1?evalOut.decision.estimateBand:null);
- const board=opts?.preview?.({...s,question},source,opts.planId);
+ const items=p.rows.map(t=>{
+  const stopped=t.id==='stop',part=parts[t.index],band=bandFor(t);
+  const code=t.stopReasonCode??null;
+  const routing=stopped?{decision:'HOLD_AND_ESCALATE',reason:code,assignment:null,pool:'stop',model:null,effort:null}:
+   t.route??R.recommend(s,t,{automatic:!!opts?.runner});
+  const final={decision:stopped?'HOLD_AND_ESCALATE':'ALLOW',assignedPool:stopped?null:t.id,
+   assignedModel:routing.model??null,effort:routing.effort??null,reasonCode:code,blockedBy:t.blockedBy??[],
+   shortfall:code==='call_cap_exceeded'?{calls:1}:null};
+  return {task:t.index+1,roleId:roleId(s,t),role:R.roleNames(s)[t.role],routing,level:R.levels[t.level],
+   after:part.after||[],initialPool:t.position,initial:R.name(s,t.position),final,
+   assigned:final.decision==='ALLOW'?R.name(s,final.assignedPool):'暂停',
+   tokens:band?.expected??t.n,...(opts?.runner?{reservedTokens:t.reservedTokens,...(band?{estimateBand:band}:{})}:{}),
+   estimated:true,reason:t.reason,review:t.review};
+ });
+ const paused=items.filter(t=>t.final.decision!=='ALLOW').length;
+ const waitingDependency=items.filter(t=>t.final.reasonCode==='blocked_by_dependency').length;
+ const summary={total:items.length,runnableThisRound:items.length-paused,pausedHard:paused-waitingDependency,waitingDependency};
+ const finalPlan={schemaVersion:2,summary,paused,items};
+ const board=opts?.preview?.({...s,question},source,opts.planId,undefined,finalPlan);
  const nextStep=!opts?.runner?'stop':question?'clarify':evalOut?.hardExhausted?'exhausted':
   evalOut?.decision?'ask_user_confirmation':p.paused===p.rows.length?'refresh_or_stop':'await_confirmation';
  const instruction=opts?.runner
@@ -76,15 +95,13 @@ function advise({parts,question=''},opts,loaded=resources(opts)){
   ...(evalOut?.hardExhausted?{exhausted:evalOut.hardExhausted}:{}),
   ...(evalOut?.notices?.length?{notices:evalOut.notices}:{}),
   ...(evalOut?.rechargeReminder?{rechargeReminder:true}:{}),
-  source,simulation:true,executed:false,project:R.levels[p.project],question,
+  source,simulation:!s.telemetry,executed:false,project:R.levels[p.project],question,
   candidates:R.all(s).filter(k=>s.pools[k].enabled).map(k=>R.name(s,k)),
-  items:p.rows.map(t=>({task:t.index+1,roleId:roleId(s,t),role:R.roleNames(s)[t.role],routing:(s.telemetry&&t.id!=='stop'?require('./execution.cjs').recommendRouteV2(s,t.id,t,s.telemetry,{mode:s.mode,taskMeta:{text:parts[t.index]?.text||'',role:roleId(s,t)}}):R.recommend(s,t,{automatic:!!opts?.runner})),level:R.levels[t.level],
-   after:parts[t.index].after||[],initial:R.name(s,t.position),assigned:R.name(s,t.id),
-   tokens:bandFor(t)?.expected??t.n,...(opts?.runner?{reservedTokens:t.reservedTokens,...(bandFor(t)?{estimateBand:bandFor(t)}:{})}:{}),estimated:true,reason:t.reason,review:t.review})),
+  ...finalPlan,
   ...(opts?.runner?{admission:{...s.executionBudget,shared:prepared.shared,
    nextTask:(p.rows.find(t=>t.id!=='stop'&&!parts[t.index].after?.length)?.index??-1)+1||null,
    reservedApiCents:p.rows.reduce((n,t)=>n+(t.id==='ds'?p.quotes[t.index].ds.hold:0),0)}}:{}),
-  paused:p.paused,review:p.review,apiCents:p.cash,unit:'CNY fen'
+  review:p.review,apiCents:p.cash,unit:'CNY fen'
  };
 }
 // Internal, read-only preview. Scopes are supplied by the operator, never MCP arguments.
@@ -125,10 +142,11 @@ function workflowView(s,workflow,{busy,stopping,preview,result}){
   expired:'preview',replan_required:'preview',ready:'preview',awaiting_draft:'draft',awaiting_evidence:'evidence',awaiting_sources:'sources',
   completed:'host_handoff'
  })[state]??'stop';
- return {workflowId:s.workflowId,revision:s.revision,phase:s.phase,state,next,version:s.version,
+ const supportedActions=['stop','host_handoff'].includes(next)?[]:['terminate'];
+ return {workflowId:s.workflowId,revision:s.revision,phase:s.phase,state,next,supportedActions,version:s.version,
   round:require('./workflow.cjs').roundOf(s),workflow,level:s.level,privacy:s.privacy,zeroDependencies:s.zeroDependencies,
   artifacts:s.artifacts.map(({phase,round,slot,pool,sha256})=>({phase,round,slot,pool,sha256})),reviews:s.reviews,
-  ...(preview?{preview:{state:preview.state,reason:preview.reason,planId:preview.planId,
+  ...(preview?{preview:{state:preview.state,supportedActions,budgetLayer:preview.budgetLayer??null,reason:preview.reason,planId:preview.planId,
    ...(preview.decision?{decision:preview.decision}:{}),
    ...(preview.lookahead?{lookahead:preview.lookahead}:{}),
    ...(preview.shortfall?{shortfall:preview.shortfall}:{}),

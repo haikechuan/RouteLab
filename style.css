@@ -264,3 +264,10 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
 .dark .primary,.dark .segments button[aria-pressed=true]{background:#5364df;color:white}
 .dark .segments button{color:#d4dcef}
 .dark .segments button:hover{background:#384975}
+
+[hidden]{display:none!important}
+#board-bar,#board-original{padding-block:20px}
+#board-bar .between{flex-wrap:wrap;gap:12px}
+#board-bar.legacy{color:#ae211a}
+#board-original article{padding:18px 0;border-bottom:1px solid #87969766;overflow-wrap:anywhere}
+#board-original small{display:block;margin-top:8px}

@@ -10,6 +10,18 @@ const sample=(n,m,scene='daily')=>{
  for(let j=3;j<m;j++)R.addModel(s,'Extra'+j,j%2?'api':'subscription');
  s.parts=Array.from({length:n},(_,i)=>({...s.parts[i%3],level:['easy','hard','normal'][i%3]}));return s;
 };
+// Compare every legacy field and separately assert the additive stop diagnostics.
+function legacyRows(rows,parts){
+ return rows.map(({stopReasonCode,blockedBy,...row})=>{
+  if(row.id==='stop'){
+   assert.equal(typeof stopReasonCode,'string');
+   const missing=(parts[row.index].after||[]).filter(n=>rows[n-1].id==='stop');
+   assert.deepEqual(blockedBy,missing);
+   if(missing.length)assert.equal(stopReasonCode,'blocked_by_dependency');
+  }else assert.equal(stopReasonCode,undefined);
+  return row;
+ });
+}
 const count=4000,paths={independent:0,bounded:0};
 for(let n=0;n<count;n++){
  const s=sample(rand(6)+1,rand(4)+3);
@@ -25,12 +37,12 @@ for(let n=0;n<count;n++){
  s.locked=s.locked.map(()=>!rand(5));s.auto=!!rand(6);
  s.parts.forEach((p,i)=>{p.role=rand(3);p.level=['easy','normal','hard'][rand(3)];if(i&&rand(3)===0)p.after=[1+rand(i)];p.tokens=1+rand(33000)});
  const a=old.plan(s),b=R.plan(s);paths[b.solver]++;
- for(const k of ['rows','cash','tokens','paused','review','allocation'])assert.deepEqual(b[k],a[k],'case '+n+' key '+k);
+ for(const k of ['rows','cash','tokens','paused','review','allocation'])assert.deepEqual(k==='rows'?legacyRows(b.rows,s.parts):b[k],a[k],'case '+n+' key '+k);
 }
 const results=[];
 for(const [n,m,scene,reps] of [[3,3,'daily',2000],[4,3,'apiTiny',1400],[6,3,'daily',300],[6,6,'daily',3],[6,6,'tight',3],[6,3,'zero',500]]){
  const state=sample(n,m,scene);
- assert.deepEqual(R.plan(state).rows,old.plan(state).rows);
+ assert.deepEqual(legacyRows(R.plan(state).rows,state.parts),old.plan(state).rows);
  const marginal={...state,rules:{marginal:true}};
  // A reverse-numbered fork/join, with tasks 1..n-1 needing task n.
  const dag={...marginal,parts:state.parts.map((part,i)=>({...part,after:i===n-1?[]:i===0?[2,3]:[n]}))};

@@ -270,10 +270,15 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
   });
   const calls=Math.min(policy.maxCalls,left.calls,shared.global.remaining.calls??Infinity);
   const tokens=Math.min(policy.stopAfterTokens,left.tokens,shared.global.remaining.tokens??Infinity);
+  if(policy.maxCalls<branches.length||!policy.stopAfterTokens){
+   lookahead.layers.unshift({budgetLayer:'wave_policy',requiredCalls:branches.length,remainingCalls:policy.maxCalls,
+    shortfallCalls:Math.max(0,branches.length-policy.maxCalls),shortfallTokens:Math.max(0,lookahead.stages[0].expected-policy.stopAfterTokens)});
+   lookahead.budgetLayer='wave_policy';
+  }
   if(calls<branches.length||!tokens){
    const schedulingRationale={rejectedCandidates:[],rerouteReasons:[],budgetBottleneck:lookahead.bottleneck??'calls',lookahead};
    return {state:'budget_stop',decision:'HOLD_AND_ESCALATE',reason:'insufficient_workflow_budget',
-    routingReason:'insufficient_workflow_budget',schedulingRationale,
+    routingReason:'insufficient_workflow_budget',budgetLayer:lookahead.budgetLayer,supportedActions:[],schedulingRationale,
     ...(incrementalContext?{incrementalContext}:{}),
     lookahead,shortfall:lookahead.shortfall,options:lookahead.options};
   }
@@ -281,7 +286,7 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
    const blockedState=lookahead.bottleneck==='tokens'?'paused':'budget_stop';
    const schedulingRationale={rejectedCandidates:[],rerouteReasons:[],budgetBottleneck:lookahead.bottleneck,lookahead};
    return {state:blockedState,decision:'HOLD_AND_ESCALATE',reason:'insufficient_workflow_budget',
-    routingReason:'insufficient_workflow_budget',schedulingRationale,
+    routingReason:'insufficient_workflow_budget',budgetLayer:lookahead.budgetLayer,supportedActions:[],schedulingRationale,
     ...(incrementalContext?{incrementalContext}:{}),
     lookahead,shortfall:lookahead.shortfall,options:lookahead.options};
   }
@@ -314,7 +319,14 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
    {calls,tokens,authors:s.authors,review,acceptance,minimum});
   const selected=solved.selected;
   const schedulingRationale={...solved.rationale,lookahead};
-  if(!selected)return {state:'paused',decision:'HOLD_AND_ESCALATE',reason:'no_eligible_combination',
+  const frozen=!selected&&shared.blockedGroups?.length&&Object.values(shared.budgetGroups??{}).some(g=>g.frozen);
+  if(frozen){
+   lookahead.layers.push({budgetLayer:'budget_group',requiredCalls:branches.length,remainingCalls:0,
+    shortfallCalls:branches.length,shortfallTokens:lookahead.stages[0].expected});
+   lookahead.budgetLayer='budget_group';
+  }
+  if(!selected)return {state:'paused',decision:'HOLD_AND_ESCALATE',reason:frozen?'budget_group_frozen':'no_eligible_combination',
+   budgetLayer:lookahead.budgetLayer,supportedActions:[],
    routingReason:solved.rationale.routingReason,schedulingRationale,
    ...(incrementalContext?{incrementalContext}:{}),lookahead};
   const assignments=selected.map((x,i)=>{
@@ -342,14 +354,14 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
   requireState(!busy);busy=true;pending=null;
   try{
    const q=await quote(request,format,signal,{partialPhaseOnly});
-   if(!q.intent)return q;
+   if(!q.intent)return {...q,budgetLayer:q.budgetLayer??q.lookahead?.budgetLayer??null,supportedActions:[]};
    const planId=randomUUID(),batchId=randomUUID();
    const decisions=q.intent.assignments.flatMap(x=>x.risks.map(r=>({
     branchId:x.slot,prompt:r.prompt,
     grant:strictGrant({planId,decisionId:randomUUID(),pool:x.pool,kind:r.kind,task:x.slot,
      attempt:1,calls:1,maxTokens:x.reservedTokens,expectedTokens:x.expectedTokens})
    })));
-   const plan={...q.intent,planId,batchId,decisions,state:decisions.length?'confirmation_required':'awaiting_confirmation'};
+   const plan={...q.intent,planId,batchId,decisions,budgetLayer:q.intent.lookahead.budgetLayer,supportedActions:['terminate'],state:decisions.length?'confirmation_required':'awaiting_confirmation'};
    pending={plan,inputHash:q.inputHash,request,format,partialPhaseOnly,expires:Date.now()+900000};
    return structuredClone(plan);
   }finally{busy=false}
@@ -547,8 +559,15 @@ function lookaheadWorkflowBudget(s,shared,{branchCount,level=s?.level||'normal',
  const callsFeasible=availCalls>=minCalls;
  const tokensFeasible=availTokens>=tokens.expected;
  const feasible=allowPartialPhases?(availCalls>=currentCalls&&availTokens>0):(callsFeasible&&tokensFeasible);
+ const layers=[];
+ for(const [budgetLayer,left] of [['workflow',shared?.workflow?.remaining],['global',shared?.global?.remaining]]){
+  const calls=left?.calls??(budgetLayer==='workflow'?0:Infinity),balance=left?.tokens??(budgetLayer==='workflow'?0:Infinity);
+  if(calls<minCalls||balance<tokens.expected)layers.push({budgetLayer,requiredCalls:minCalls,remainingCalls:Number.isFinite(calls)?calls:null,
+   shortfallCalls:Math.max(0,minCalls-calls),shortfallTokens:Math.max(0,tokens.expected-balance)});
+ }
  const bottleneck=feasible?null:(!callsFeasible&&!tokensFeasible?'both':!callsFeasible?'calls':'tokens');
  return {
+  budgetLayer:layers[0]?.budgetLayer??null,layers,supportedActions:feasible?['terminate']:[],
   viewMode:'explicit_stages',phase,currentCalls,futureCalls,minCalls,stages,tokens,
   available:{calls:availCalls,tokens:availTokens},shortfall,feasible,bottleneck,
   allowPartialPhases:Boolean(allowPartialPhases),options:feasible?[]:[...LOOKAHEAD_OPTIONS]

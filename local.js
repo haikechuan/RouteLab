@@ -1,4 +1,5 @@
 'use strict';
+const {resolveReason,dedupeReasons}=RouteLabReasonCatalog;
 const $=id=>document.getElementById(id);
 const key=location.hash.slice(1)||sessionStorage.getItem('access');
 if(location.hash){sessionStorage.setItem('access',key);history.replaceState(null,'','/')}
@@ -118,13 +119,29 @@ function tasks(){
    after:list?list.split(/[,，、\s]+/).map(Number):[],privacy:n.querySelector('input[type=checkbox]').checked?'local_only':'any'};
  });
 }
+function taskExplanation(t){
+ const f=t.final;
+ if(!f?.reasonCode)return t.reason;
+ return resolveReason(f.reasonCode,{...f,localDetected:Boolean(state?.latest?.local?.length)}).message;
+}
+function approvalSummary(p){
+ const {total,runnableThisRound}=p.summary;
+ const groups=new Map();
+ for(const t of p.items.filter(x=>x.final?.reasonCode)){
+  const why=taskExplanation(t);
+  if(!groups.has(why))groups.set(why,[]);
+  groups.get(why).push(t.task);
+ }
+ return ['按当前预算预计可完成 '+runnableThisRound+'/'+total,...[...groups].map(([why,ids])=>'第 '+ids.join('、')+' 项因「'+why+'」暂停')].join('，');
+}
 function approval(x,consentOptions){
  selected=x;selected.pendingConsent=consentOptions||null;
  const {preview:p,tasks}=x;
  $('scope').replaceChildren(el('b',(x.source==='local'?'本机计划':'外部宿主提交')+' · '+p.planId));
+ $('scope').append(el('p',approvalSummary(p),'message'));
  if(p.decision)$('scope').append(el('p',p.decision.prompt,'message'));
  for(const t of p.items)$('scope').append(el('p',t.task+'. '+tasks[t.task-1].text+' → '+(p.manifest?.[t.task-1]||[p.targets[t.task-1]]).join('、')+' · '+t.assigned));
- $('scope').append(el('p','常规任务按计划调度。风险放行仅限提示中的单池单次。当前可用执行器（'+(p.candidates?.length?p.candidates.join('、'):'Codex、Antigravity、DeepSeek Harness')+'）。单计划最多 '+p.limits.maxCalls+' 次，每次 '+p.limits.timeoutSeconds+' 秒，API 上限 '+money(p.limits.apiCents)+'。'));
+ $('scope').append(el('p','常规任务按计划调度。风险放行仅限提示中的单池单次。当前可用执行器（'+(p.candidates?.length?p.candidates.join('、'):'暂无可用执行器')+'）。单计划最多 '+p.limits.maxCalls+' 次，每次 '+p.limits.timeoutSeconds+' 秒，API 上限 '+money(p.limits.apiCents)+'。'));
  $('scope').append(el('small','单计划 Token 上限 '+num(p.limits.stopAfterTokens)+' · 切换阈值 '+num(p.limits.switchAfterTokens)+' · 跨计划总剩余 '+globalRemaining()));
  $('review').showModal();
 }
@@ -146,8 +163,7 @@ function queue(){
   const activeDecision=j?.decision||(!j?p.decision:null);
   if(activeDecision?.prompt)n.append(el('p',activeDecision.prompt,'message'));
   else if(j?.lifecycleState==='paused_terminal'){
-   const why={missing_vision:'缺少可用的视觉模型',requires_local:'没有符合要求的本地执行器',
-    no_eligible_v2_candidate:'当前没有符合任务要求的模型'}[j.pauseReasonCode]||'当前任务无法继续';
+   const why=resolveReason(j.pauseReasonCode??j.state).title;
    n.append(el('p',why+'。本轮已停止。请核对已写入的文件，再为未完成的任务新建计划。','message'));
   }
   const activeExhausted=j?.exhausted||p.exhausted;
@@ -159,7 +175,7 @@ function queue(){
    d.append(el('p',t.task+'. '+info.text),
     el('small',t.role+' · '+t.level+' · '+(p.manifest?.[t.task-1]||[p.targets[t.task-1]]).join('、')+(t.after.length?' · 依赖 '+t.after.join('、'):'')+(info.privacy==='local_only'?' · 仅限本地':'')+bandTxt),
     el('b','计划选择 '+t.assigned+(t.routing.model?' / '+t.routing.model:'')+(t.routing.effort?' · '+t.routing.effort:'')),
-    el('small',t.reason+(t.reservedTokens?' · 预留 '+num(t.reservedTokens)+' Token':'')));
+    el('small',taskExplanation(t)+(t.reservedTokens?' · 预留 '+num(t.reservedTokens)+' Token':'')));
    if(t.estimateBand?.startupTokens!=null){
     const b=t.estimateBand;
     d.append(el('small','先验明细 · 启动输入 '+num(b.startupTokens)+' · 依赖 '+num(b.dependencyTokens)+' · 输出 '+num(b.outputTokens)+' Token，综合角色估值和历史用量后预留'));
@@ -203,12 +219,24 @@ function renderFlows(){
   const {workflowId:id,nonce,workflow:w}=x,ref={id,nonce};
   box.append(row(el('b','协同 · '+phaseNames[x.phase]+' · 第 '+x.round+' 轮'),el('span',progressNames[x.state]||states[x.state]||x.state,'pill')),
    el('small',id+' · 方案 v'+x.version),el('p','本工作流余量 '+w.remaining.calls+' 次 · '+num(w.remaining.tokens)+' Token'));
-  if(x.preview?.reason||x.preview?.state&&!x.preview.assignments)box.append(el('p','预检暂停 · '+(x.preview.reason||x.preview.state)));
-  const hints=[x.preview?.collaborationType,x.preview?.routingReason,x.preview?.timeoutHint].filter(Boolean);
-  if(hints.length)box.append(el('small',hints.join(' · ')));
+  const p=x.preview;
+  if(p?.reason||p?.state&&!p.assignments){
+   const layers=p.lookahead?.layers??[];
+   const code=p.reason||p.routingReason||p.state;
+   const reasons=dedupeReasons([code,p.routingReason].filter(Boolean).map(k=>resolveReason(k,p)));
+   if(layers.length){
+    for(const layer of layers)box.append(el('p',resolveReason(code,layer).message,'message'));
+   }else for(const r of reasons){
+    box.append(el('p',r.title+' · '+(r.nextAction||r.message)));
+    if(r.diagnosticCode){
+     const d=el('details');d.append(el('summary','诊断码'),el('code',r.diagnosticCode));box.append(d);
+    }
+   }
+  }
+  if(p?.timeoutHint)box.append(el('small',p.timeoutHint));
   if(x.last)box.append(el('p','上一批 · '+x.last.state+' · 已用 '+num(x.last.tokens)+' Token'));
   if(x.next==='wait_for_operator')box.append(btn('查看材料并核对',()=>inspectFlow(ref),'primary'));
-  if(!['stop','host_handoff'].includes(x.next))box.append(btn('停止协同',async()=>{await api('workflow_cancel',ref);await refresh()}));
+  if(x.next!=='stop'&&x.supportedActions?.includes('terminate'))box.append(btn('停止协同',async()=>{await api('workflow_cancel',ref);await refresh()}));
  }
 }
 async function inspectFlow(ref){

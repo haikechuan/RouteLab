@@ -10,7 +10,7 @@ function insert(page,placeholder,replacement){
 function bundle(state={}){
  let page=insert(read('index.html'),'<link rel="stylesheet" href="style.css">','<style>\n'+read('style.css')+'\n</style>');
  const hashes=[];
- for(const name of ['router.js','app.js']){
+ for(const name of ['reason-catalog.js','router.js','app.js']){
   const src='\n'+read(name)+'\n';
   if(/<\/script/i.test(src))throw Error('Unsafe script boundary in '+name);
   hashes.push("'sha256-"+createHash('sha256').update(src).digest('base64')+"'");

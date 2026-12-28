@@ -30,9 +30,10 @@ async function test(){
    assert(!html.includes("script-src 'unsafe-inline'"));
    for(const [,src] of html.matchAll(/<script>([\s\S]*?)<\/script>/g))
     assert(html.includes("'sha256-"+createHash('sha256').update(src).digest('base64')+"'"));
-   assert.equal(view.restore().data.question,args.question);
+   assert(!html.includes('Choose a label'));
+   assert.match(view.restore().data.question,/重新确认/);
    const fresh=session({demo:true,preview:board});fresh(init);
-   assert.deepEqual(read(fresh(call(4,'routelab_replan',{planId:first.planId}))),first);
+   assert.deepEqual(read(fresh(call(4,'routelab_replan',{planId:first.planId}))),{...first,question:view.restore().data.question});
    // Simulate a failed rename portably by making the destination a directory.
    fs.unlinkSync(file);fs.mkdirSync(file);
    assert.match(read(dispatch(call(5,'routelab_replan',{planId:first.planId}))).board,/失败/);

@@ -154,21 +154,27 @@ function session(opts={}){
      if(!E.formats.includes(fmt))throw Error('不支持的文件类型。');
      p.format=fmt;
    });
+   const ranks=R.tieRanks(data.parts);
+   for(const row of R.describe({...loaded.s,parts:data.parts})){
+    const part=data.parts[row.index];
+    part.constraintIR=R.extractTaskConstraintIR(part,{taskId:row.index+1,tieRank:ranks[row.index],estimatedTokens:row.n});
+   }
    planId=randomUUID();
   }else{
    planId=args?.planId;
    if(!fields(args,['planId'])||!saved.has(planId))throw Error('没有此计划。请使用本进程返回的 planId。');
    data=saved.get(planId);
+   if(!data.parts?.length||data.parts.some(p=>p.constraintIR?.irVersion!==1)){
+    return {...typed({code:'stale_plan_missing_constraints',message:'旧计划缺少完整约束，请新建计划。'}),isError:true};
+   }
   }
   const answer=B.advise(data,{...current,planId,isReplan:name==='routelab_replan'},loaded);
   if(!saved.has(planId)){
-   if(!opts.preview&&!opts.runner){
-   // Replanning only needs role, level, dependency and the token estimate derived from text.
-   const ranks=R.tieRanks(data.parts);
-   data.parts=R.describe(loaded.s).map((t,i)=>({
-    role:t.role,tieRank:ranks[i],roleKey:data.parts[i].roleKey,level:t.level,privacy:data.parts[i].privacy,after:data.parts[i].after,text:'',tokens:t.n===500&&t.level==='easy'?500:null
-   }));
-
+   if(!opts.runner){
+    data.parts=data.parts.map(({constraintIR:ir})=>({
+     constraintIR:ir,role:ir.role,roleKey:ir.roleKey,tieRank:ir.tieRank,level:ir.declaredLevel,
+     privacy:ir.privacy,after:ir.dependencies,text:'',tokens:ir.tinyTokens?500:null
+    }));
    }
    saved.set(planId,data);
    if(saved.size>16)saved.delete(saved.keys().next().value);

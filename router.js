@@ -303,7 +303,7 @@
       const level=part.level!=='auto'?part.level:project!=='auto'?project:d.level;
       const why=part.level!=='auto'?(part.advice?'助手建议 · '+part.advice:'已手动指定本项难度'):project!=='auto'?'沿用项目指定难度':d.why;
       const role=part.role;
-      const tiny=level==='easy'&&/一加一|\d+\s*[+\-*/×÷]\s*\d+/.test(part.text);
+      const tiny=part.constraintIR?.tinyTokens??(level==='easy'&&/一加一|\d+\s*[+\-*/×÷]\s*\d+/.test(part.text));
       const n=part.tokens??(level==='normal'?s.tokens[role]:level==='hard'?roleSpecs[role]?.[4]??24000:tiny?500:roleSpecs[role]?.[3]??1500);
       return {index:i,role,text:part.text,level,why,n,target:targets[level],preferred:s.prefer[role],fixed:!s.auto||s.locked[role]};
     });
@@ -557,7 +557,8 @@
       const restore=text=>text.replace(/等待前序任务 (.+)/,(_,refs)=>'等待前序任务 '+refs.split('、').map(k=>order[k-1]+1).join('、'));
       const reason=restore(p.rows[i].reason);
       for(const q of Object.values(p.quotes[i]))q.block=restore(q.block);
-      rows[j]={...p.rows[i],index:j,reason};quotes[j]=p.quotes[i];
+      rows[j]={...p.rows[i],index:j,reason,
+        ...(p.rows[i].blockedBy?{blockedBy:p.rows[i].blockedBy.map(n=>order[n-1]+1)}:{})};quotes[j]=p.quotes[i];
     }
     for(const slot of Object.values(p.allocation))slot.roles=slot.roles.map(i=>order[i]).sort((a,b)=>a-b);
     return {...p,rows,quotes,order};
@@ -757,7 +758,11 @@
       if(review)reason+=' · 能力 '+now.q+' 低于目标 '+t.target;
       const band=id!=='stop'?bandOf(i,id):null;
       const route=s.parts[i].dispatch?.routes[id];
-      return {...t,id,original,position,reason,review,...(route?{route}:{}),...(budget?{reservedTokens:id==='stop'?0:tokenHold(i,id)}:{}),...(band?{estimateBand:band}:{}),...(budgetBlock?{budgetBlock}:{}),changed:id!=='stop'&&id!==position};
+      const stopReasonCode=id!=='stop'?null:blockedAfter.length?'blocked_by_dependency':
+        s.parts[i].privacy==='local_only'?'requires_local':
+        budgetBlock==='调用次数上限'?'call_cap_exceeded':budgetBlock?'insufficient_budget':
+        s.parts[i].dispatch?.reason??'no_eligible_combination';
+      return {...t,id,original,position,reason,review,...(stopReasonCode?{stopReasonCode,blockedBy:blockedAfter}:{}),...(route?{route}:{}),...(budget?{reservedTokens:id==='stop'?0:tokenHold(i,id)}:{}),...(band?{estimateBand:band}:{}),...(budgetBlock?{budgetBlock}:{}),changed:id!=='stop'&&id!==position};
     });
     const scoreUnits=best.picks.reduce((v,id,i)=>id==='stop'?v:v+scoreOf(quotes[i][id]),0);
     return {rows,quotes,allocation,scoreUnits,solver:direct?'independent':'bounded',project:projectGrade(tasks),paused:rows.filter(r=>r.id==='stop').length,
@@ -934,7 +939,23 @@
     if(roleKey==='docs')return 'docs_light';
     return 'coding_exec';
   }
+  function extractTaskConstraintIR(task,meta={}){
+    const role=task.role,roleKey=task.roleKey??v2RoleKey(role);
+    const risk=classifyTaskRisk({...task,constraintIR:undefined,role:roleKey,text:task.riskText??task.text});
+    const {reasons,...fields}=risk;
+    return {irVersion:1,taskId:meta.taskId??1,...fields,role,roleKey,privacy:task.privacy??'any',
+      riskReasons:reasons,dependencies:[...(task.after??[])],minAbility:task.minAbility??0,
+      estimatedTokens:meta.estimatedTokens??task.tokens??0,tinyTokens:risk.declaredLevel==='easy'&&meta.estimatedTokens===500,
+      tieRank:meta.tieRank??0,...(task.format?{targetFormat:task.format}:{})};
+  }
+  function classifyTaskRiskFromIR(ir){
+    if(ir?.irVersion!==1)throw Error('stale_plan_missing_constraints');
+    const {declaredLevel,effectiveLevel,roleKey,roleGroup,allowCascade,minPassProb,contextTokens,requiredSpecialties,blockHighUsage1M,riskReasons}=ir;
+    return {declaredLevel,effectiveLevel,role:v2RoleKey(roleKey),roleGroup,allowCascade,minPassProb,contextTokens,
+      requiredSpecialties:[...requiredSpecialties],blockHighUsage1M,reasons:[...riskReasons]};
+  }
   function classifyTaskRisk(task={}){
+    if(task.constraintIR)return classifyTaskRiskFromIR(task.constraintIR);
     const text=String(task.text||'');
     const role=v2RoleKey(task.role);
     const level=v2NormalizeLevel(task.level??task.difficulty);
@@ -1119,7 +1140,7 @@
     const resKey=family.familyId+'|'+taskRisk.roleGroup;
     const priorAbility=cand.priorAbility??family.ability??roleScores(poolSnap.poolId)[defaultRoles.indexOf(taskRisk.role)];
     const ability=effectiveAbility(priorAbility,cand.stat??snapshot?.abilityResidualDetails?.[resKey]);
-    if(!priorAbility||!ability||ability<(task.minAbility??0))return {blocked:true,reason:'below_min_ability',ability,priorAbility};
+    if(!priorAbility||!ability||ability<Math.max(task.minAbility??0,task.constraintIR?.minAbility??0))return {blocked:true,reason:'below_min_ability',ability,priorAbility};
     const pacing=policy.pacing??snapshot?.pacing??null;
     const shadow=shadowPriceOf(poolSnap,family,nowMs,anchorPolicy,ruleVersion==='v1.0.0_baseline'?null:pacing);
     if(shadow.blocked){
@@ -1833,7 +1854,7 @@
   }
   const lib={applyModelProfile,reviewFloor,selectWave,need,opportunity,tieRanks,dsModel,slug,gemini,guessRole,defaultRoles,roleScores,roleGuide,fillLegacyRoles,topology,defaults,settings,apiCost,roleNames,validateProfile,recommend,quote,profile,compare,catalog,fit,init,copy,applyPreset,available,status,plan,run,ids,names,roles,templates,policies,presets,
     RULE_VERSIONS,RISK_MODES,FAILURE_CLASSIFICATIONS,phiScarcity,computeAbsoluteScarcity,createBudgetTrackerV11,
-    effectiveAbility,rankCandidatesV2,classifyTaskRisk,shadowPriceOf,priorPassRate,scoreCandidateV2,solveWaveV2,summarizeFailureCompact,escalateCandidateV2,
+    effectiveAbility,rankCandidatesV2,classifyTaskRisk,extractTaskConstraintIR,classifyTaskRiskFromIR,shadowPriceOf,priorPassRate,scoreCandidateV2,solveWaveV2,summarizeFailureCompact,escalateCandidateV2,
     all,api,name,examples,levels,cap,split,detect,describe,setProject,addModel,removeModel,advance,promptFor,parseAdvice};
   if(typeof module!=='undefined'&&module.exports)module.exports=lib;
   else root.Router=lib;

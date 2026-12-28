@@ -13,7 +13,9 @@
   <span class="divider"></span><button id="project" class="plain" title="修改项目名称"></button>
   <div class="right"><button class="plain" id="lang">EN</button><button class="plain" id="theme" aria-label="切换深浅色">◐</button><span class="offline"><i></i>离线模拟</span><button class="plain" id="help">调度说明</button><button class="plain" id="reset">重置</button></div>
 </div></header>
-<main class="wrap">
+<section id="board-bar" class="wrap" hidden><div class="between"><strong id="board-note"></strong><button id="board-toggle"></button></div></section>
+<section class="wrap" id="board-original" hidden></section>
+<main class="wrap" id="simulator">
   <div class="titlebar between">
     <div><h1>模型调度台</h1><p class="subtitle">按难度和角色初选，按剩余额度、成本和重置时间调整。</p></div>
     <div class="runbar">
@@ -61,6 +63,7 @@
 <dialog id="modal"><form id="editor"><div class="between dlgHead"><h2 id="dialogTitle"></h2><button type="button" aria-label="关闭" id="close" class="iconBtn">×</button></div><div id="body"></div><div class="dlgFoot"><button type="button" class="secondary" id="cancel">取消</button><button class="primary" id="save">保存设置</button></div></form></dialog>
 <div id="toast" role="status"></div>
 <script id="routelab-state" type="application/json">{}</script>
+<script src="reason-catalog.js"></script>
 <script src="router.js"></script>
 <script src="app.js"></script>
 </body>

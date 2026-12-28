@@ -86,7 +86,7 @@ function toEffort5D(effort,level='normal'){
  return level==='hard'?'high':level==='easy'?'low':'medium';
 }
 const taskMetaOf=part=>({
- text:part.text,riskText:part.riskText??part.text,role:part.role,highRisk:Boolean(part.highRisk),blocking:Boolean(part.blocking),
+ constraintIR:part.constraintIR,text:part.text,riskText:part.riskText??part.text,role:part.role,highRisk:Boolean(part.highRisk),blocking:Boolean(part.blocking),
  privacy:part.privacy,attachments:part.attachments,contextTokens:part.contextTokens,requiredSpecialties:part.requiredSpecialties,
  inputTokens:part.inputTokens,outputTokens:part.outputTokens,localOnly:part.localOnly,
  requiresVision:part.requiresVision,requiresAudio:part.requiresAudio,requiresVideo:part.requiresVideo,
@@ -225,6 +225,14 @@ function resolveRoutes(s,row,telemetry,snapshot,{previousRoute,escalate=0,taskMe
  }
  if(Object.keys(routes).length)return {decision:'ALLOW',routes,rejections:result.rejections??[]};
  return {...hold(result.rejections?.length?result.reason:snapshot.reason??'no_eligible_v2_candidate'),rejections:result.rejections??[]};
+}
+function prepareTelemetryRoutes(s,telemetry,{nowMs}={}){
+ const snapshot=snapshotFor(s,telemetry,undefined,nowMs);
+ for(const row of R.describe(s)){
+  const part=s.parts[row.index];
+  const result=resolveRoutes(s,row,telemetry,snapshot,{taskMeta:taskMetaOf(part)});
+  part.dispatch={routes:result.routes??{},reason:result.reason,rejections:result.rejections??[]};
+ }
 }
 function recommendRouteV2(s,pool,row,telemetry,options={}){
  if(!s?.pools?.[pool]||!telemetry)return hold('missing_pool_or_telemetry');
@@ -1088,4 +1096,4 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
  return {begin,status,cancel,prepare,evaluate,
   budget:t=>budgetOf(t,ledger),limits:{...p},wait:()=>completion,close:()=>{if(current)cancel(current.planId)}};
 }
-module.exports={executor,waveOptions,solveWorkflowWave,solveWorkflowWaveDetailed,executeBranch,recommendRouteV2,readings,formats,files,manifest,policy,environment,boundaries,evaluateDecision,resetsOf,budgetOf,toRole5D,toDifficulty5D,toEffort5D};
+module.exports={executor,prepareTelemetryRoutes,waveOptions,solveWorkflowWave,solveWorkflowWaveDetailed,executeBranch,recommendRouteV2,readings,formats,files,manifest,policy,environment,boundaries,evaluateDecision,resetsOf,budgetOf,toRole5D,toDifficulty5D,toEffort5D};

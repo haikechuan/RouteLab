@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-mb74/XQLSiwCffXyw3Y/UaYlWRNfz4Ae1sa1M1rvsKU=' 'sha256-POKnRV5oRyUdD+pwX3HRoUmd5ky3pd6EL7Zfla1nFbk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-OD2MLv3POHZ9nkEhtjO3FK37isdG0pZlUYs7JtgruE4=' 'sha256-5WcyOb65ub4vW6tbBZagPIBLiY6hD3/zr2X8qrzd1zE=' 'sha256-G2m8EQ8tRsunQTY9e5sYiUE+t+LnJ7wnWVPw7HSTMwA='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>RouteLab · 模型调度台</title>
 <style>
 *{box-sizing:border-box}
@@ -273,6 +273,13 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
 .dark .segments button{color:#d4dcef}
 .dark .segments button:hover{background:#384975}
 
+[hidden]{display:none!important}
+#board-bar,#board-original{padding-block:20px}
+#board-bar .between{flex-wrap:wrap;gap:12px}
+#board-bar.legacy{color:#ae211a}
+#board-original article{padding:18px 0;border-bottom:1px solid #87969766;overflow-wrap:anywhere}
+#board-original small{display:block;margin-top:8px}
+
 </style>
 </head>
 <body>
@@ -281,7 +288,9 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
   <span class="divider"></span><button id="project" class="plain" title="修改项目名称"></button>
   <div class="right"><button class="plain" id="lang">EN</button><button class="plain" id="theme" aria-label="切换深浅色">◐</button><span class="offline"><i></i>离线模拟</span><button class="plain" id="help">调度说明</button><button class="plain" id="reset">重置</button></div>
 </div></header>
-<main class="wrap">
+<section id="board-bar" class="wrap" hidden><div class="between"><strong id="board-note"></strong><button id="board-toggle"></button></div></section>
+<section class="wrap" id="board-original" hidden></section>
+<main class="wrap" id="simulator">
   <div class="titlebar between">
     <div><h1>模型调度台</h1><p class="subtitle">按难度和角色初选，按剩余额度、成本和重置时间调整。</p></div>
     <div class="runbar">
@@ -329,6 +338,58 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
 <dialog id="modal"><form id="editor"><div class="between dlgHead"><h2 id="dialogTitle"></h2><button type="button" aria-label="关闭" id="close" class="iconBtn">×</button></div><div id="body"></div><div class="dlgFoot"><button type="button" class="secondary" id="cancel">取消</button><button class="primary" id="save">保存设置</button></div></form></dialog>
 <div id="toast" role="status"></div>
 <script id="routelab-state" type="application/json">{}</script>
+<script>
+(function(root){
+ 'use strict';
+ const INPUT_LIMITS=Object.freeze({maxBriefChars:1800,maxTaskChars:500,maxTasks:6,maxWhyChars:80,maxQuestionChars:200});
+ const aliases={requires_local_executor:'requires_local',privacy_stop:'requires_local'};
+ const REASON_CATALOG=Object.create(null);
+ function add(category,titles,nextAction){
+  for(const [code,title] of Object.entries(titles)){
+   REASON_CATALOG[code]=Object.freeze({code,category,title,severity:code==='blocked_by_dependency'?'waiting':'blocked',
+    nextAction,supportedEntrypoints:Object.freeze(['live','execute','gateway','board'])});
+  }
+ }
+ add('capability',{missing_vision:'缺少可用的视觉模型',missing_multimodal_av:'缺少音视频处理能力',missing_json_strict:'缺少严格 JSON 输出能力',
+  context_window_exceeded:'上下文超过模型上限',output_window_exceeded:'输出超过模型上限',high_usage_1m_blocked:'超长上下文受限',
+  canary_low_risk_only:'试运行模型仅接受低风险任务',below_min_pass:'预计通过率未达要求',below_min_ability:'模型能力未达要求',
+  PAYLOAD_BUDGET_EXCEEDED:'材料超出大小限制'},'核对模型目录与任务要求后重新规划。');
+ add('privacy',{requires_local:'任务限定仅本地处理'},'请接入受控本地执行器，隐私限制保持不变。');
+ add('budget',{call_cap_exceeded:'已达调用次数上限',insufficient_budget:'可用预算不足',insufficient_window_quota:'当前窗口额度不足',
+  quota_exhausted:'窗口额度已耗尽',insufficient_workflow_budget:'协同预算不足',budget_group_frozen:'共享预算组已冻结'},'核对余量、待核销记录和重置时间。');
+ add('pool',{pool_unavailable:'资源池不可用',no_eligible_v2_candidate:'没有符合要求的模型',no_eligible_combination:'没有可用的模型组合',
+  pool_not_admitted:'资源池未通过准入',registry_missing:'缺少模型注册表',invalid_routing_snapshot:'资源快照无效'},'核对资源状态并重新探测。');
+ add('plan',{blocked_by_dependency:'等待前序任务',admission_revoked:'原准入已失效',stale_plan_missing_constraints:'旧计划缺少约束'},'核对依赖后重新规划。');
+ Object.freeze(REASON_CATALOG);
+ const layers={workflow:'工作流层',global:'跨计划全局层',wave_policy:'单波上限',budget_group:'共享预算组'};
+ function resolveReason(code,context={}){
+  if(Object.hasOwn(aliases,code))code=aliases[code];
+  const row=REASON_CATALOG[code];
+  if(!row)return {code,category:'unknown',severity:'blocked',title:'任务暂未放行',message:'请展开查看诊断码',diagnosticCode:code};
+  let message=row.title;
+  if(code==='requires_local'&&context.localDetected)message+='，已探测到的本地模型目录尚无受控执行器可接单，绝不自动放宽隐私限制';
+  if(context.blockedBy?.length)message+=' · 第 '+context.blockedBy.join('、')+' 项';
+  if(context.budgetLayer)message+=' · '+(layers[context.budgetLayer]||'预算');
+  for(const [key,label] of [['requiredCalls','需调用'],['remainingCalls','剩余'],['shortfallCalls','缺少'],['shortfallTokens','缺少']]){
+   if(Number.isFinite(context[key]))message+=' · '+label+' '+context[key]+(key==='shortfallTokens'?' Token':' 次');
+  }
+  return {...row,message};
+ }
+ function dedupeReasons(rows){
+  const best=new Map();
+  const score=x=>Object.values(x).filter(v=>v!=null&&v!=='').length*1000+(x.message?.length??0);
+  for(const row of rows.filter(Boolean)){
+   const key=Object.hasOwn(aliases,row.code)?aliases[row.code]:row.code;
+   if(!best.has(key)||score(row)>score(best.get(key)))best.set(key,{...row,code:key});
+  }
+  return [...best.values()];
+ }
+ const api=Object.freeze({INPUT_LIMITS,REASON_CATALOG,resolveReason,dedupeReasons});
+ if(typeof module!=='undefined'&&module.exports)module.exports=api;
+ else root.RouteLabReasonCatalog=api;
+})(globalThis);
+
+</script>
 <script>
 /* Pure deterministic simulator. No network, clocks or storage in this file. */
 (function (root) {
@@ -635,7 +696,7 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
       const level=part.level!=='auto'?part.level:project!=='auto'?project:d.level;
       const why=part.level!=='auto'?(part.advice?'助手建议 · '+part.advice:'已手动指定本项难度'):project!=='auto'?'沿用项目指定难度':d.why;
       const role=part.role;
-      const tiny=level==='easy'&&/一加一|\d+\s*[+\-*/×÷]\s*\d+/.test(part.text);
+      const tiny=part.constraintIR?.tinyTokens??(level==='easy'&&/一加一|\d+\s*[+\-*/×÷]\s*\d+/.test(part.text));
       const n=part.tokens??(level==='normal'?s.tokens[role]:level==='hard'?roleSpecs[role]?.[4]??24000:tiny?500:roleSpecs[role]?.[3]??1500);
       return {index:i,role,text:part.text,level,why,n,target:targets[level],preferred:s.prefer[role],fixed:!s.auto||s.locked[role]};
     });
@@ -889,7 +950,8 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
       const restore=text=>text.replace(/等待前序任务 (.+)/,(_,refs)=>'等待前序任务 '+refs.split('、').map(k=>order[k-1]+1).join('、'));
       const reason=restore(p.rows[i].reason);
       for(const q of Object.values(p.quotes[i]))q.block=restore(q.block);
-      rows[j]={...p.rows[i],index:j,reason};quotes[j]=p.quotes[i];
+      rows[j]={...p.rows[i],index:j,reason,
+        ...(p.rows[i].blockedBy?{blockedBy:p.rows[i].blockedBy.map(n=>order[n-1]+1)}:{})};quotes[j]=p.quotes[i];
     }
     for(const slot of Object.values(p.allocation))slot.roles=slot.roles.map(i=>order[i]).sort((a,b)=>a-b);
     return {...p,rows,quotes,order};
@@ -1089,7 +1151,11 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
       if(review)reason+=' · 能力 '+now.q+' 低于目标 '+t.target;
       const band=id!=='stop'?bandOf(i,id):null;
       const route=s.parts[i].dispatch?.routes[id];
-      return {...t,id,original,position,reason,review,...(route?{route}:{}),...(budget?{reservedTokens:id==='stop'?0:tokenHold(i,id)}:{}),...(band?{estimateBand:band}:{}),...(budgetBlock?{budgetBlock}:{}),changed:id!=='stop'&&id!==position};
+      const stopReasonCode=id!=='stop'?null:blockedAfter.length?'blocked_by_dependency':
+        s.parts[i].privacy==='local_only'?'requires_local':
+        budgetBlock==='调用次数上限'?'call_cap_exceeded':budgetBlock?'insufficient_budget':
+        s.parts[i].dispatch?.reason??'no_eligible_combination';
+      return {...t,id,original,position,reason,review,...(stopReasonCode?{stopReasonCode,blockedBy:blockedAfter}:{}),...(route?{route}:{}),...(budget?{reservedTokens:id==='stop'?0:tokenHold(i,id)}:{}),...(band?{estimateBand:band}:{}),...(budgetBlock?{budgetBlock}:{}),changed:id!=='stop'&&id!==position};
     });
     const scoreUnits=best.picks.reduce((v,id,i)=>id==='stop'?v:v+scoreOf(quotes[i][id]),0);
     return {rows,quotes,allocation,scoreUnits,solver:direct?'independent':'bounded',project:projectGrade(tasks),paused:rows.filter(r=>r.id==='stop').length,
@@ -1266,7 +1332,23 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
     if(roleKey==='docs')return 'docs_light';
     return 'coding_exec';
   }
+  function extractTaskConstraintIR(task,meta={}){
+    const role=task.role,roleKey=task.roleKey??v2RoleKey(role);
+    const risk=classifyTaskRisk({...task,constraintIR:undefined,role:roleKey,text:task.riskText??task.text});
+    const {reasons,...fields}=risk;
+    return {irVersion:1,taskId:meta.taskId??1,...fields,role,roleKey,privacy:task.privacy??'any',
+      riskReasons:reasons,dependencies:[...(task.after??[])],minAbility:task.minAbility??0,
+      estimatedTokens:meta.estimatedTokens??task.tokens??0,tinyTokens:risk.declaredLevel==='easy'&&meta.estimatedTokens===500,
+      tieRank:meta.tieRank??0,...(task.format?{targetFormat:task.format}:{})};
+  }
+  function classifyTaskRiskFromIR(ir){
+    if(ir?.irVersion!==1)throw Error('stale_plan_missing_constraints');
+    const {declaredLevel,effectiveLevel,roleKey,roleGroup,allowCascade,minPassProb,contextTokens,requiredSpecialties,blockHighUsage1M,riskReasons}=ir;
+    return {declaredLevel,effectiveLevel,role:v2RoleKey(roleKey),roleGroup,allowCascade,minPassProb,contextTokens,
+      requiredSpecialties:[...requiredSpecialties],blockHighUsage1M,reasons:[...riskReasons]};
+  }
   function classifyTaskRisk(task={}){
+    if(task.constraintIR)return classifyTaskRiskFromIR(task.constraintIR);
     const text=String(task.text||'');
     const role=v2RoleKey(task.role);
     const level=v2NormalizeLevel(task.level??task.difficulty);
@@ -1451,7 +1533,7 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
     const resKey=family.familyId+'|'+taskRisk.roleGroup;
     const priorAbility=cand.priorAbility??family.ability??roleScores(poolSnap.poolId)[defaultRoles.indexOf(taskRisk.role)];
     const ability=effectiveAbility(priorAbility,cand.stat??snapshot?.abilityResidualDetails?.[resKey]);
-    if(!priorAbility||!ability||ability<(task.minAbility??0))return {blocked:true,reason:'below_min_ability',ability,priorAbility};
+    if(!priorAbility||!ability||ability<Math.max(task.minAbility??0,task.constraintIR?.minAbility??0))return {blocked:true,reason:'below_min_ability',ability,priorAbility};
     const pacing=policy.pacing??snapshot?.pacing??null;
     const shadow=shadowPriceOf(poolSnap,family,nowMs,anchorPolicy,ruleVersion==='v1.0.0_baseline'?null:pacing);
     if(shadow.blocked){
@@ -2165,7 +2247,7 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
   }
   const lib={applyModelProfile,reviewFloor,selectWave,need,opportunity,tieRanks,dsModel,slug,gemini,guessRole,defaultRoles,roleScores,roleGuide,fillLegacyRoles,topology,defaults,settings,apiCost,roleNames,validateProfile,recommend,quote,profile,compare,catalog,fit,init,copy,applyPreset,available,status,plan,run,ids,names,roles,templates,policies,presets,
     RULE_VERSIONS,RISK_MODES,FAILURE_CLASSIFICATIONS,phiScarcity,computeAbsoluteScarcity,createBudgetTrackerV11,
-    effectiveAbility,rankCandidatesV2,classifyTaskRisk,shadowPriceOf,priorPassRate,scoreCandidateV2,solveWaveV2,summarizeFailureCompact,escalateCandidateV2,
+    effectiveAbility,rankCandidatesV2,classifyTaskRisk,extractTaskConstraintIR,classifyTaskRiskFromIR,shadowPriceOf,priorPassRate,scoreCandidateV2,solveWaveV2,summarizeFailureCompact,escalateCandidateV2,
     all,api,name,examples,levels,cap,split,detect,describe,setProject,addModel,removeModel,advance,promptFor,parseAdvice};
   if(typeof module!=='undefined'&&module.exports)module.exports=lib;
   else root.Router=lib;
@@ -2838,8 +2920,12 @@ $('export').onclick=()=>{
  const a=document.createElement('a');a.href=url;a.download='routelab.profile.json';a.click();
  setTimeout(()=>URL.revokeObjectURL(url),10000);toast('已导出资源与分工设置，不包含任务、密钥或执行记录');
 };
-build();renderHistory();render();
-if(boardView){
+let simulatorStarted=false;
+function startSimulator(){
+ if(simulatorStarted)return;
+ simulatorStarted=true;
+ build();renderHistory();render();
+ if(boardView){
  liveReadings();
  const resetView=msg=>()=>{stopClock();s=fresh();logs=[];$('brief').value=s.brief;cards();renderHistory();update(msg)};
  document.title='RouteLab · 项目分工台';
@@ -2859,6 +2945,33 @@ if(boardView){
   $('local').onclick=()=>{$('detected').querySelector('details').open=true;$('detected').scrollIntoView({block:'center'})};
  }
 }
+}
+function showSnapshot(){
+ const plan=boardView.finalPlan,bar=$('board-bar'),toggle=$('board-toggle'),original=$('board-original');
+ bar.hidden=false;
+ if(!plan){
+  bar.className='wrap legacy';$('board-note').textContent='旧格式快照，仅供试算';toggle.hidden=true;
+  return startSimulator();
+ }
+ const {total,runnableThisRound,pausedHard,waitingDependency}=plan.summary;
+ original.innerHTML='<h1>终局分工计划</h1><p>'+esc(boardView.time)+' · '+esc(boardView.planId)+'</p>'+
+  '<p>本轮可执行 '+runnableThisRound+'/'+total+' · 暂停 '+pausedHard+' · 等待依赖 '+waitingDependency+(boardView.needsClarification?' · 仍需澄清':'')+'</p>'+
+  plan.items.map(t=>{
+   const f=t.final,why=f.reasonCode?RouteLabReasonCatalog.resolveReason(f.reasonCode,f):null;
+   return '<article data-task="'+t.task+'"><b>'+esc(t.task+'. '+t.role+' · '+t.level+' → '+t.assigned)+'</b><small>'+
+    esc(why?why.message:[f.assignedModel,f.effort,t.tokens+' Token'].filter(Boolean).join(' · '))+'</small></article>';
+  }).join('');
+ function display(sim){
+  $('simulator').hidden=!sim;document.querySelector('header').hidden=!sim;document.querySelector('footer').hidden=!sim;
+  original.hidden=sim;
+  $('board-note').textContent=sim?'仅模拟试算，不改变原终局计划':'RouteLab · 原终局计划（只读）';
+  toggle.textContent=sim?'返回原终局计划':'进入模拟试算（What-If）';
+  if(sim)startSimulator();else if(simulatorStarted)stopClock();
+  toggle.onclick=()=>display(!sim);
+ }
+ display(false);
+}
+if(boardView?.planId)showSnapshot();else startSimulator();
 
 </script>
 </body>

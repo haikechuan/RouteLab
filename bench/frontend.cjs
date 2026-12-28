@@ -20,6 +20,7 @@ function page(snapshot,raw){
   FormData:class{constructor(target){return target}},
   localStorage:{getItem(){return raw},setItem(k,v){raw=v}}});
  const run=code=>vm.runInContext(code,ctx);
+ run(read('reason-catalog.js'));
  run(read('app.js'));
  return {run,element,saved:()=>JSON.parse(raw),exported:async()=>{
   element('export').onclick();
