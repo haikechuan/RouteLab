@@ -550,8 +550,9 @@ function probeDetails(r){
 }
 function probeFailure(info,results){
  for(const r of results){
-  const kind=r.error||classify(null,r.out??'');
-  const httpStatus=r.httpStatus??httpCode(r.out);
+  if(r.ok&&!r.error&&!r.auth&&!r.httpStatus)continue;
+  const kind=r.error||(!r.ok?classify(null,r.out??''):null);
+  const httpStatus=r.httpStatus??(!r.ok?httpCode(r.out):null);
   if(['native_module_mismatch','timeout','launch'].includes(kind))return {...info,state:kind,...probeDetails({state:kind})};
   if(httpStatus||r.auth||kind==='login')return {...info,cliReady:info.capabilities.structured,state:'login',...probeDetails({state:'login',httpStatus})};
  }

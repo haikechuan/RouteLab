@@ -24,3 +24,36 @@ test('login prompt, HTTP response, ABI, launch failure and timeout stay distinct
  assert.equal(T.probeDetails({state:'launch'}).runtimeError,'launch_failed');
  assert.equal(T.probeDetails({state:'ok'}).loginState,'signed_in');
 });
+test('successful CLI help text mentioning login or sign in never triggers login_required',async()=>{
+ const mcodeHelp='Usage: mcode\nCommands:\n  login [options]  Sign in to use MiniMax Code Agent features\n  logout [options]  Sign out\n';
+ const mcodeExec='--input --output-format --mode --no-ptc --max-steps --output-schema --effort --model';
+ const mcodeStub=async(_,args)=>({
+  ok:true,error:null,auth:false,httpStatus:null,
+  out:args[0]==='--version'?'0.9.2':args[0]==='--help'?mcodeHelp:mcodeExec,
+  help:args[0]==='--help'?mcodeHelp:args[0]==='exec'?mcodeExec:''
+ });
+ const mcodeUnconfirmed=await T.readMcode('fake',mcodeStub,{});
+ assert.equal(mcodeUnconfirmed.loginState,'unverified');
+ assert.equal(mcodeUnconfirmed.cliReady,true);
+ assert(mcodeUnconfirmed.models.includes('MiniMax-M3.1-Flash')&&mcodeUnconfirmed.models.includes('MiniMax-M4'));
+ const mcodeConfirmed=await T.readMcode('fake',mcodeStub,{ROUTELAB_MCODE_LOGIN_CONFIRMED:'1'});
+ assert.equal(mcodeConfirmed.loginState,'operator_confirmed');
+ assert.equal(mcodeConfirmed.state,'ok');
+ assert.equal(mcodeConfirmed.cliReady,true);
+ assert(mcodeConfirmed.models.includes('MiniMax-M3.1-Flash')&&mcodeConfirmed.models.includes('MiniMax-M4'));
+ const dshStub=async(_,args)=>({
+  ok:true,error:null,auth:false,httpStatus:null,
+  out:args[0]==='--version'?'0.3.0-rc.4':args[0]==='--help'?'login  Sign in\n':'--profile headless --json --patch',
+  help:args[0]==='--help'?'login  Sign in\n':'--profile headless --json --patch'
+ });
+ const dshUnconfirmed=await T.readDsh('fake',dshStub,{});
+ assert.equal(dshUnconfirmed.loginState,'unverified');
+ assert.equal(dshUnconfirmed.cliReady,true);
+ const explicitAuth=await T.readMcode('fake',async(_,args)=>({
+  ok:true,error:null,auth:args[0]==='--help',httpStatus:null,
+  out:args[0]==='--version'?'0.9.2':args[0]==='--help'?'login required':mcodeExec,
+  help:args[0]==='exec'?mcodeExec:''
+ }),{ROUTELAB_MCODE_LOGIN_CONFIRMED:'1'});
+ assert.equal(explicitAuth.loginState,'login_required');
+ assert.equal(explicitAuth.state,'login');
+});
