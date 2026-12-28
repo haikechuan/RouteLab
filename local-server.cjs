@@ -2,7 +2,8 @@
 const fs=require('node:fs'),http=require('node:http'),net=require('node:net'),path=require('node:path');
 const {randomUUID,randomBytes,createHash}=require('node:crypto');
 const {session,queue}=require('./mcp.cjs');
-const {executor,environment,resetsOf}=require('./execution.cjs');
+const {executor,environment,resetsOf,files,manifest}=require('./execution.cjs');
+const Q=require('./round-queue.cjs');
 const {openLedger,home,ensure}=require('./ledger.cjs');
 const {strictGrant}=require('./approve.cjs');
 const {openOperator}=require('./probes.cjs');
@@ -11,7 +12,7 @@ const R=require('./router.js'),T=require('./telemetry.cjs'),B=require('./bridge.
 const {RUN_MODES,sameSecret}=require('./workflow-control.cjs');
 const {isCancellableJob,lifecycleView}=require('./job-lifecycle.cjs');
 const ttl=15*60000;
-const HOST_FORBIDDEN_ACTIONS=new Set(['workflow_inspect','workflow_confirm','workflow_cancel','confirm','decide','approve','attest','handoff','export_feedback_preview','export_feedback_save','feedback_plan_stats','set_pool_cap','override_task_model','split_task','unsplit_task']);
+const HOST_FORBIDDEN_ACTIONS=new Set(['workflow_inspect','workflow_confirm','workflow_cancel','confirm','decide','approve','attest','handoff','export_feedback_preview','export_feedback_save','feedback_plan_stats','set_pool_cap','override_task_model','split_task','unsplit_task','start_round','reconcile_call']);
 const FX_USD_TO_CNY=7.2;
 const MODEL_OVERRIDE_RE=/^[a-z0-9][a-z0-9_.:/-]{0,120}$/i;
 function buildPricingCatalog(){
@@ -131,9 +132,12 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
   }
   return collect();
  }
- function expired(x){return x.job?.state!=='running'&&clock()-x.time>ttl}
+ function expired(x){
+  return !x.starting&&!['round_done','reconciliation_required'].includes(x.job?.roundState)&&x.job?.state!=='running'&&clock()-x.time>ttl;
+ }
  function remove(id,x){
   if(isCancellableJob(x.job))x.runner.cancel(id);
+  x.runner.forget(id);
   plans.delete(id);
  }
  function track(id,item,job){
@@ -142,7 +146,7 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
    if(closed||plans.get(id)!==item)return;
    item.job=item.runner.status(id);
    item.time=clock();
-   if(item.job.decision?.grant)item.nonce=randomUUID();
+   if(item.job.decision?.grant||item.job.round)item.nonce=randomUUID();
   }).catch(()=>{
    if(!closed&&plans.get(id)===item){
     const stopped={...item.job,state:'interrupted',errorCode:'status_unavailable'};
@@ -157,12 +161,13 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
  }
  function createPeer(source){
   let allowed=null,sessionHooks=null,pendingSplit=null,pendingUnsplit=null;
-  const runner=executor({dir,clock,diagnosticBase:base,limits,profile,ledger,scan:collect.fresh,work,
+  const runner=executor({dir,clock,diagnosticBase:base,limits,profile,ledger,scan:collect.fresh,work,mode,
    authorize:(id,meta)=>{
     if(closed||!allowed||allowed.id!==id)return false;
     if(Boolean(meta?.continue)!==Boolean(allowed.isContinue))return false;
     const consent=allowed.consent;
-    allowed=null;return {ok:true,consent};
+    const item=plans.get(id);
+    allowed=null;return {ok:true,consent,recommended:item.recommendedByTask,substitutes:item.substitutes};
    }});
   const onPlan=(preview,data)=>{
    const id=preview.planId;
@@ -191,7 +196,7 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
     pendingSplit=null;
     recommendedByTask={};
     for(const t of preview.items){
-     const freshRec={poolId:t.final?.assignedPool??null,poolName:t.assigned,modelId:t.routing?.model??null,effort:t.routing?.effort??null};
+     const freshRec={poolId:t.final?.assignedPool??null,poolName:t.assigned,modelId:t.routing?.model??null,slot:t.routing?.v2?.slot??null,effort:t.routing?.effort??null};
      if(t.task>=taskNum&&t.task<taskNum+count){
       recommendedByTask[t.task]=freshRec;
      }else{
@@ -204,7 +209,7 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
     pendingUnsplit=null;
     recommendedByTask={};
     for(const t of preview.items){
-     const freshRec={poolId:t.final?.assignedPool??null,poolName:t.assigned,modelId:t.routing?.model??null,effort:t.routing?.effort??null};
+     const freshRec={poolId:t.final?.assignedPool??null,poolName:t.assigned,modelId:t.routing?.model??null,slot:t.routing?.v2?.slot??null,effort:t.routing?.effort??null};
      if(t.task===taskNum){
       recommendedByTask[t.task]=freshRec;
      }else{
@@ -217,6 +222,7 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
      poolId:t.final?.assignedPool??null,
      poolName:t.assigned,
      modelId:t.routing?.model??null,
+     slot:t.routing?.v2?.slot??null,
      effort:t.routing?.effort??null
     }]));
    }
@@ -224,7 +230,7 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
     ?serializeTaskTree(data.taskTree)
     :data.parts.map((_,i)=>({id:'n'+(i+1),leafIndex:i+1}));
    const overrides=Object.fromEntries(data.parts.map((part,i)=>part.userOverride?[i+1,{poolId:part.userOverride.poolId,modelId:part.userOverride.modelId}]:null).filter(Boolean));
-   plans.set(id,{source,preview,tasks,taskTree,runner,time:clock(),nonce:randomUUID(),recommendedByTask,overrides,
+   plans.set(id,{source,preview,tasks,taskTree,runner,time:clock(),nonce:randomUUID(),recommendedByTask,overrides,substitutes:prev?.substitutes??[],
     replan:async()=>{
      const telemetry=await recentTelemetry();
      if(closed||plans.get(id)?.preview!==preview||plans.get(id)?.job)throw Error('计划状态已变化。');
@@ -317,6 +323,22 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
    }
    return core(message,telemetry);
   }
+  dispatch.adopt=id=>{
+   const recovered=runner.adopt(id);
+   if(!recovered)return;
+   const {parts,job,recommended}=recovered;
+   sessionHooks.adopt(id,parts);
+   const labels=R.roleNames(B.resources(profile?{profile}:{demo:true}).s);
+   const items=parts.map((p,i)=>{
+    const r=recommended[i+1]??{};
+    return {task:i+1,role:labels[p.role],level:R.levels[p.level],after:p.after,assigned:r.poolName??'未分配',
+     routing:{model:r.modelId??null,notes:[]},tokens:p.constraintIR?.estimatedTokens??0,final:{assignedPool:r.poolId??null}};
+   });
+   onPlan({planId:id,items,targets:files(parts),manifest:manifest(parts),admission:{},limits:runner.limits,
+    execution:{mode:'controlled',next:'recovered'}},{parts});
+   const item=plans.get(id);
+   item.job=job;item.recommendedByTask=recommended;
+  };
   dispatch.disconnect=()=>{initializedHosts.delete(dispatch);if(!closed)flow?.disconnect()};
   return dispatch;
  }
@@ -344,13 +366,27 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
   if(!body||typeof body!=='object'||Array.isArray(body))throw Error('无效操作');
   const {action,id,nonce}=body;
   if(action==='state'){
+   const budget=ledger.view({resets:rawLatest?resetsOf(rawLatest):{}});
    const list=[...plans.values()].map(x=>{
-    const job=x.job?.state==='running'?x.runner.status(x.preview.planId):x.job;
+    let job=x.job?.state==='running'?x.runner.status(x.preview.planId):x.job;
+    if(job?.roundState==='round_done'){
+     const rem=budget.global.remaining;
+     let nextRoundBlock=x.starting?'正在检查额度。':job.round>=job.maxRounds?'已达到轮次上限。':
+      rem.calls===0||rem.tokens===0?'共享预算不足，请等待窗口重置或人工调整预算。':null;
+     if(!nextRoundBlock){
+      const key=JSON.stringify([x.nonce,rawLatest?.at,budget.revision,budget.pools,budget.budgetGroups,Math.floor(clock()/15000)]);
+      if(x.roundCheck?.key!==key){
+       try{x.roundCheck={key,reason:x.runner.nextRoundBlock(job.planId,rawLatest)}}
+       catch{x.roundCheck={key,reason:'请检查模型和计划状态，再刷新额度。'}}
+      }
+      nextRoundBlock=x.roundCheck.reason;
+     }
+     job={...job,nextRoundBlock};Object.assign(job,lifecycleView(job));
+    }
     return {source:x.source,preview:x.preview,tasks:x.tasks,taskTree:x.taskTree||[],nonce:x.nonce,created:x.time,job,
      recommended:x.recommendedByTask||{},overrides:x.overrides||{},...lifecycleView(job)};
    });
    const adapters=A.all().filter(a=>!a.legacy).map(({id,name,quotaMode,cli})=>({id,name,quotaMode,cli}));
-   const budget=ledger.view({resets:rawLatest?resetsOf(rawLatest):{}});
    const configured=profile?B.resources({profile}):null;
    const pools=require('./pool-status.cjs').buildPoolStatusSnapshot({telemetry:rawLatest,ledgerView:budget,profile:configured?.s,limits,profileCents:configured?.s.pools.ds.cash,nowMs:clock()});
    const hostActivity={activeConnections:initializedHosts.size,lastInitializedAt,hasReceivedPlan};
@@ -433,6 +469,7 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
   if(action==='draft')return draft(body.text,profile?B.resources({profile}).s:R.init());
   if(action==='plan'||action==='demo'){
    const preview=action==='demo';
+   const substitutes=Q.choices(body.substitutes);
    const t=preview?null:await collect(true);
    if(!Array.isArray(body.tasks))throw Error('请检查任务列表。');
    const tasks=body.tasks.map(input=>{
@@ -441,14 +478,34 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
    });
    const response=(preview?demo:local)(request('plan',{tasks}),t);
    if(!response?.result?.structuredContent)throw Error(response?.result?.content?.[0]?.text||'计划无效。');
+   if(!preview)plans.get(response.result.structuredContent.planId).substitutes=substitutes;
    return response.result.structuredContent;
   }
   const item=plans.get(id);
   if(!item||!nonce||nonce!==item.nonce)throw Error('计划已变更，请重新核对。');
+  if(item.starting)throw Error('正在检查下一轮，请勿重复操作。');
+  if(action==='start_round'){
+   if(Object.keys(body).some(k=>!['action','id','nonce'].includes(k))||!item.job?.canStartNextRound)
+    throw Error('须先结束本轮、核对未知用量并确认轮次上限。');
+   item.starting=true;
+   try{
+    const t=await collect.fresh();
+    if(closed||plans.get(id)!==item||nonce!==item.nonce)throw Error('计划已变化。');
+    const job=await item.runner.startRound(id,t);
+    item.nonce=randomUUID();item.time=clock();track(id,item,job);
+    return job;
+   }finally{item.starting=false}
+  }
+  if(action==='reconcile_call'){
+   if(Object.keys(body).some(k=>!['action','id','nonce','callId','state','tokens','apiCents'].includes(k))||
+      typeof body.callId!=='string'||!body.callId.startsWith(id+':')||item.job?.roundState!=='reconciliation_required')
+    throw Error('请核对本计划的调用编号与用量。');
+   item.job=item.runner.reconcile(id,body);item.nonce=randomUUID();item.time=clock();
+   return item.job;
+  }
   if(action==='replan'&&!item.job)return item.replan();
   if(action==='override_task_model'){
    if(Object.keys(body).some(k=>!['action','id','nonce','task','override'].includes(k)))throw Error('无效模型切换参数。');
-   if(item.job)throw Error('执行已启动，不能修改模型。');
    const taskNum=body.task,override=body.override;
    if(!Number.isInteger(taskNum)||taskNum<1||taskNum>item.tasks.length)throw Error('无效任务编号。');
    let normalized=null;
@@ -462,6 +519,12 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
     if(typeof modelId!=='string'||A.isForbiddenKey(modelId)||!MODEL_OVERRIDE_RE.test(modelId))
      throw Error('无效模型编号。');
     normalized={poolId,modelId};
+   }
+   if(item.job){
+    item.job=item.runner.overrideDeferred(id,taskNum,normalized);
+    if(normalized)item.overrides[taskNum]=normalized;else delete item.overrides[taskNum];
+    item.nonce=randomUUID();item.time=clock();
+    return {ok:true,preview:item.preview,job:item.job};
    }
    const preview=await item.overrideTaskModel(taskNum,normalized);
    return {ok:true,preview};
@@ -570,6 +633,17 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
  try{await listen(ipc,socketPath);await listen(web,0,'127.0.0.1')}
  catch(e){if(ipc.listening)ipc.close();throw e}
  origin='http://127.0.0.1:'+web.address().port;
+ // Acquire the exclusive IPC endpoint before inspecting interrupted work.
+ const checkpoints=fs.readdirSync(dir,{withFileTypes:true}).filter(e=>e.isDirectory()&&
+  /^[a-f0-9-]{36}$/.test(e.name)&&fs.existsSync(path.join(dir,e.name,'job-state.json')));
+ if(checkpoints.length){
+  try{ledger.recover()}catch{console.error('[RouteLab] 账本恢复失败，待人工检查。')}
+  for(const entry of checkpoints){
+   try{
+    const peer=createPeer('recovered');peer(init);peer.adopt(entry.name);
+   }catch{console.error('[RouteLab] 无法恢复计划 '+entry.name.slice(0,8)+'，请核对状态和账本。')}
+  }
+ }
  async function close(){
   closed=true;
   for(const c of clients)c.destroy();

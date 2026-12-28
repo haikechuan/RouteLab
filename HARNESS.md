@@ -16,7 +16,7 @@ node cli.cjs --dsh --gateway
 
 - 快速直派的 MCP 会话先用 `routelab_plan`。检查 `execution.mode`、`execution.next`、`manifest`、`limits` 和 `admission.shared`。得到 `plan_only` 应停在建议阶段。`controlled` 允许请求执行，交给用户在实验台核对。没有批准时 `routelab_execute` 返回 `awaiting_confirmation`。用户在独立页确认后启动，使用 `routelab_progress` 查询，`routelab_cancel` 可撤回未执行计划或取消后续派单。
 - 没有 MCP 的客户端可将相同的 UTF-8 JSON 经标准输入送给 `node gateway.cjs --submit`，仅接收一行分工并留在实验台等待核对。追加 `--wait` 后，允许执行的计划会保持连接直到收到另一行终态。等待模式下，计划不可执行时只输出分工并以 2 退出。退出码 0 表示提交成功，等待模式下还要求执行完成。没有任务正文命令行参数。
-- 每条会话最多保留 16 份计划。未批准计划 15 分钟后过期。重新计算会更换本机确认标识。服务重启后需要新计划，账本继续有效。
+- 每条会话最多保留 16 份计划。未批准计划 15 分钟后过期。重新计算会更换本机确认标识。服务重启后旧连接和未批准的计划失效。实验台会恢复带检查点的未完成快速计划，只有操作人可以开始下一轮。账本继续有效。
 - 对不应直调模型的宿主，只授予该接入端及必要的只读能力，在宿主侧禁用 Shell、其他模型调用和任意网络请求。没有工具隔离的宿主仍可在插件范围外行动，不能声称其全部流量均已受控。宿主自行拆解任务时产生的主脑费用不由本账本自动采集。
 
 最小标准输入示例
@@ -85,7 +85,7 @@ node cli.cjs --config --demo
 ## 执行与权限
 
 - 不使用实验台时，直接 MCP 受控模式须由本机操作人显式指定 `--execute` 和独立目录，核对模型、费用和发送范围后在宿主外手动批准。参见[执行边界](EXECUTION.md)。密钥、命令、输出路径、任意 URL 和预算均不接受工具参数指定。示例和契约测试都不需要真实批准文件或账号，测试在临时目录自动创建和清理模拟计划的票据。
-- 每轮只执行一个就绪任务。检查 `receipts` 中的预估、回执用量和耗时，按 `decisions[].changes` 展示改派。已生成的文件保持原样。计划中止时列出已完成和剩余任务。对同一 `planId` 重复请求执行只返回当前状态。进程重启后已有目录阻止重复启动。
+- 快速计划在轮内依次执行已就绪的任务。检查 `receipts` 中的预估、回执用量和耗时，按 `decisions[].changes` 展示改派。已生成的文件保持原样。计划中止时列出已完成和剩余任务。对同一 `planId` 重复请求执行只返回当前状态。已有输出目录阻止重复发起首轮。收到 `round_done` 或 `reconciliation_required` 后，请列出 `pendingNextRound` 和 `reconcile`，提醒操作人到实验台处理。宿主不得自动重试或结清。
 - v0.6.0 起读取 `receipts[].usageStatus`。区分 `confirmed`（用量已确认）、`unknown`（待核对）和 `not_submitted`（确认未提交）。`durationMs` 和 `scanMs` 分开记录执行与随后探测。缺失的推理明细 `usage.reasoning` 为 `null`，取值时先检查 `usage` 是否存在。
 - 兼容旧客户端时请更新数值校验。若 `unaccountedCalls > 0`，显示 `confirmedTokens` 和待核对次数，允许总量 `tokens` 为 `null`。按量请求有待核对项时同样允许 `estimatedCents` 为空。等待执行中的计划完成后再看最终状态。遇到终态 `timeout`、`cancelled`、`provider_limit` 或 `missing_usage` 时请核对账单，禁止由宿主自动重发。
 - `local_only` 会传播到依赖该任务的后续任务。没有符合条件的执行器时暂停。若内容必须保密，请在送入会话模型之前选用本地宿主与模型。

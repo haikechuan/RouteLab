@@ -41,6 +41,16 @@ RouteLab 把同一批子任务分配给本机可用的 Coding Agent。当前会�
 
 新用户的账本和产物默认保存在个人目录下的 `.routelab`。Windows 若已有 `D:\App-Data\RouteLab\ledger`，会继续使用原数据目录。可在启动前将 `ROUTELAB_HOME` 设为本机绝对路径，实验台和各宿主须使用同一目录。详见[目录设置与升级](LEDGER.md)。
 
+### 在同一个计划中续跑
+
+本机实验台的快速派单支持多轮执行。当前任务超时或额度不足时，调度器先处理其他已就绪的任务。依赖该任务的后续项会一起等到下一轮。任务卡会标出跳过原因和已完成文件。
+
+1. 如果有「待核对」记录，先查提供方回执或账单，点击「核对并结清」。未核对的预算组保持冻结。
+2. 刷新额度，必要时为待办任务改选可用模型。调度器不会自行扩大池量。转到账本池、使用保护区额度或遇到低余额时仍会单独询问。
+3. 点击「开始第二轮」。实验台重新检查可用模型和预算，只派发未完成的任务。默认每轮最多 4 次、80,000 Token，每个计划最多 3 轮。共享预算和各池窗口保持原来的计数。
+
+重启后请用相同的数据目录和运行模式打开实验台。队列会恢复到待核对或等待下一轮，只有手动点击才会继续。新计划的 `outputs/<planId>/job-state.json` **包含任务正文**，请勿把整个输出目录公开或当成网页站点发布。交付文件以任务清单为准。旧版没有检查点的输出目录无法自动续跑。详见[队列与对账](LEDGER.md#实验台的多轮队列)。
+
 ### 同时限制单池与跨计划用量
 
 下面的 PowerShell 示例让同一个数据目录中的计划在本地 5 小时窗口内合计最多派单 3 次、预留和已用合计不超过 40,000 Token。已发出的请求可能超出预留。单池仍按各自的时间和上限重置。只想限制一项就只设置对应变量。
@@ -52,7 +62,7 @@ $env:ROUTELAB_SHARED_TOKENS = '40000'
 node local-server.cjs
 ```
 
-确保所有入口使用同一目录和配置。实验台同时显示「跨计划总剩余」与「各池独立剩余」。MCP 的 `routelab_status` 返回 `shared.global.remaining` 和 `shared.pools.<池名>.remaining`。跨计划次数和 Token 默认各自未设限，未设限字段为 `null`。每池默认仍有 4 次、80,000 Token。单计划另受 `ROUTELAB_MAX_CALLS` 和 `ROUTELAB_STOP_TOKENS` 限制。详见[窗口与记账](LEDGER.md)。
+确保所有入口使用同一目录和配置。实验台同时显示「跨计划总剩余」与「各池独立剩余」。MCP 的 `routelab_status` 返回 `shared.global.remaining` 和 `shared.pools.<池名>.remaining`。跨计划次数和 Token 默认各自未设限，未设限字段为 `null`。每池默认仍有 4 次、80,000 Token。每轮另受 `ROUTELAB_MAX_CALLS` 和 `ROUTELAB_STOP_TOKENS` 限制。详见[窗口与记账](LEDGER.md)。
 
 ### 已知使用注意
 
@@ -79,7 +89,7 @@ node local-server.cjs
 
 直接运行 `node mcp.cjs` 时默认只提供规划、重算和状态查询。启用后，每个计划须由操作人在宿主外单独确认。模型只提交任务和内容类型，不能指定输出路径、网址、密钥、命令或额度。使用前请阅读[执行边界与验收步骤](EXECUTION.md)。
 
-v0.6.0 起，先看进度中的 `unaccountedCalls`。一次调用已提交但缺少有效用量时，调度器停止派单，保留此前文件和 `confirmedTokens`，将 `tokens` 标为 `null`。请先核对平台用量再决定是否新建计划。仅需查看效果时可运行 `node bench/contract.cjs`，它使用模拟回执。
+进度中的 `unaccountedCalls` 表示用量未知的调用数。存在未知用量时，`tokens` 为 `null`，`confirmedTokens` 仍显示已知小计。实验台可继续处理其他预算组的独立任务。独立 stdio 文件票据仍只授权一次执行，遇到未知用量即停止。离线验收可运行 `node --test test/quota-defer-round.test.cjs`。
 
 在 v0.4.0 的 Windows Alma 会话中，DeepSeek Flash 完成拆解，Antigravity 生成计算脚本。首步实际用量触发切换，Codex 接手网页并引用脚本。该例使用单独设置的测试阈值，详见[工程记录](验证报告.md)。该历史样例未使用 DSH。v0.8 的 DSH 与 Codex 实测见[本版记录](验证报告.md)。
 

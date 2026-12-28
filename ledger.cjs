@@ -15,7 +15,7 @@ function codedError(message,code){
  const err=Error(message);err.code=code;return err;
 }
 const validPool=pool=>!A.isForbiddenKey(pool)&&(A.has(pool)||A.validSlug(pool));
-const validId=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}:[1-6]:[1-3]$/;
+const validId=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}:[1-9]\d?:[1-9]\d?$/;
 const ROLE_GROUPS=Object.freeze(['coding_exec','arch_review','docs_light']);
 const QUALITY_SIGNAL_SOURCES=Object.freeze(['p2_review','p3_acceptance','explicit_quality']);
 const QUALITY_SIGNAL_SET=new Set(QUALITY_SIGNAL_SOURCES);
@@ -950,6 +950,12 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   }
   throw Error('共享账本繁忙，未获准发送。');
  }
+ // Rebuild one quick plan from the validated journal, including settled attempts.
+ function planCalls(planId){
+  validPlanId(planId);
+  return [...read().records.values()].filter(r=>!r.workflowId&&r.id.startsWith(planId+':'))
+   .map(({id,state,pool,model,familyId,tokens,apiCents,usageSource})=>({id,state,pool,model,familyId,tokens,apiCents,usageSource}));
+ }
  function view(opts){
   const s=read(),v=summary(s,baseLimits,clock(),{...options,resets:opts?.resets});
   if(opts?.workflowId!==undefined||opts?.workflowLimits!==undefined)v.workflow=workflowView(s,opts);
@@ -1254,7 +1260,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
    return {event:{id,type:'rework_compression',data},result:{ok:true,id,recorded:true}};
   });
  }
- return {dir,reserve,reserveCall,reserveWave,closeInterrupted,submit,settle,settleCall,recordQualityFeedback,recordAdapterFault,recordQuotaSample,recordReworkCompression,view,recover,getPoolTokenCaps,setPoolTokenCap,poolIsolated:isolated};
+ return {dir,planCalls,reserve,reserveCall,reserveWave,closeInterrupted,submit,settle,settleCall,recordQualityFeedback,recordAdapterFault,recordQuotaSample,recordReworkCompression,view,recover,getPoolTokenCaps,setPoolTokenCap,poolIsolated:isolated};
 }
 module.exports={openLedger,readJournalReadOnly,checkWorkflow,consume,home,ensure,PERIOD,estimateBand,taskBand,outputPrior,poolCap,validateGroupLimits,USAGE_SOURCES,LEARNABLE_SOURCES,
  ROLE_GROUPS,QUALITY_SIGNAL_SOURCES,FAULT_KINDS,REWORK_ESTIMATORS,CANARY_GRADUATION_CALLS,CANARY_TRIP_FAULTS,DRIFT_WINDOW_SIZE,DRIFT_RESIDUAL_THRESHOLD,DRIFT_COOLDOWN_MS,trimmedMedian7,roleToGroup,normalizeFamilyId};

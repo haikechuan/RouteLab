@@ -349,7 +349,12 @@ function session(opts={}){
   reindexTaskTree(tree);
   return {restoredNodeId:node.id,taskNum:startLeaf,removedCount};
  }
- opts.onSessionReady?.({setTaskOverride,splitTask,unsplitTask});
+ // Private broker hook. No MCP method can import a checkpoint or supply an approval.
+ function adopt(planId,parts){
+  if(saved.has(planId)||parts.some(p=>unsafe(p.text)||unsafe(p.advice)))throw Error('恢复任务未通过检查。');
+  saved.set(planId,{parts:structuredClone(parts),restored:true});
+ }
+ opts.onSessionReady?.({setTaskOverride,splitTask,unsplitTask,adopt});
  const quick=new Set(['routelab_plan','routelab_replan','routelab_execute','routelab_progress','routelab_cancel']);
  function sessionInfo(){
   const mode=workflowBound||opts.workflowBound?.()?'workflow':fastBound?'fast_dispatch':'unbound';

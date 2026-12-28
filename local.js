@@ -5,7 +5,7 @@ const key=location.hash.slice(1)||sessionStorage.getItem('access');
 if(location.hash){sessionStorage.setItem('access',key);history.replaceState(null,'','/')}
 const defaultNames={codex:'Codex',agy:'Antigravity',agyPartner:'Claude Code',dsh:'DeepSeek Harness',mcode:'MiniMax Code',qoder:'Qoder CLI',opencode:'OpenCode',ds:'DeepSeek',stop:'暂停'};
 const nameOf=id=>(state?.names?.[id]||defaultNames[id]||id);
-const states={completed:'文件已生成',cancelled:'已取消',running:'执行中',timeout:'执行超时',paused:'暂停',
+const states={round_done:'等待下一轮',completed:'文件已生成',cancelled:'已取消',running:'执行中',timeout:'执行超时',paused:'暂停',
  confirmation_required:'待决定',exhausted:'已耗尽',
  budget_stop:'预算上限',reconciliation_required:'待核账',pool_busy:'占用中',shared_budget_stop:'预算不足',
  interrupted:'已中断',unknown:'待核对',confirmed:'已确认',not_submitted:'未提交',submitted:'已提交',reserved:'已预留',
@@ -113,6 +113,86 @@ function iconBtn(name,label,fn,css='icon-btn'){
 $('scan').replaceChildren(uiIconSvg('refresh',15));
 $('export-feedback').replaceChildren(uiIconSvg('export',15));
 if($('run-queue'))$('run-queue').replaceChildren(uiIconSvg('play',14));
+const deferText={
+ quota_subscription_exhausted:'跳过 · 订阅额度耗尽',quota_pool_exhausted:'跳过 · 池额度不足',
+ skipped_same_model:'跳过 · 同模型已耗尽',no_alternative_model:'暂无可用替代模型',
+ timeout_retryable:'本轮超时，待重试',round_budget:'本轮预算已用完',dependency_blocked:'等待前序任务',
+ reconcile_pending:'待核对',reconciled:'已核对，待重试',cancelled:'已取消，待重试',
+ interrupted:'执行中断，待重试',artifact_changed:'文件已变更，待重做'
+};
+function roundLabel(j){
+ const n=j.round+1;
+ return '开始第'+(['','','二','三','四','五','六','七','八','九','十'][n]||n)+'轮（'+j.pendingNextRound.length+' 项待处理）';
+}
+async function startNext(x){
+ try{await api('start_round',{id:x.preview.planId,nonce:x.nonce})}
+ finally{await refresh()}
+}
+function roundPanel(x,n){
+ const j=x.job;
+ if(!j?.round)return;
+ const box=el('div',undefined,'round-panel');
+ const meta=el('div',undefined,'round-history');
+ meta.append(el('strong','第 '+j.round+' / '+j.maxRounds+' 轮'));
+ if(x.source==='recovered')meta.append(el('span','重启后恢复','pill'));
+ for(const r of j.rounds){
+  const line=el('small','第 '+r.round+' 轮 · '+r.calls+' 次 · '+num(r.tokens)+' 已确认 tok · 完成 '+r.done.length+' 项');
+  line.title='完成 '+(r.done.join('、')||'无')+' · 待处理 '+(r.deferred.map(a=>a.task).join('、')||'无');
+  meta.append(line);
+ }
+ box.append(meta);
+ if(j.pendingNextRound.length&&['round_done','reconciliation_required'].includes(j.roundState)){
+  const actions=el('div',undefined,'round-actions');
+  const button=btn(roundLabel(j),()=>startNext(x),'primary start-round');
+  button.disabled=!x.canStartNextRound;
+  actions.append(button);
+  const msg=j.reconcile.length?'有 '+j.reconcile.length+' 笔用量待核对':j.nextRoundBlock||
+   (j.rounds.at(-1)?.done.length===0?'本轮未完成新任务，建议先检查额度和模型。':'下一轮只处理未完成的任务。');
+  actions.append(el('small',msg));
+  box.append(actions);
+  const hints=new Set(j.pendingNextRound.map(a=>a.hint).filter(Boolean));
+  if(j.pendingNextRound.some(a=>a.reasonCode==='artifact_changed'))hints.add('校验未通过的原文件会保留在同目录，名称以 .previous- 开头。');
+  for(const hint of hints)box.append(el('small',hint));
+  for(const r of j.reconcile){
+   const line=el('div',undefined,'round-actions');
+   line.append(el('span','任务 '+r.task+' · '+nameOf(r.pool)+' · 预留 '+num(r.tokens)+' tok'),
+    btn('核对并结清',()=>openReconcile(x,r),'xs reconcile-call'));
+   box.append(line);
+  }
+ }
+ n.append(box);
+}
+function openReconcile(x,r){
+ const dialog=$('reconcile-dialog'),choice=$('reconcile-state'),tokens=$('reconcile-tokens'),cents=$('reconcile-cents');
+ const submit=$('reconcile-submit'),error=$('reconcile-error');
+ $('reconcile-scope').textContent='计划 '+x.preview.planId.slice(0,8)+' · 任务 '+r.task+' · '+nameOf(r.pool)+' · 调用 '+r.callId;
+ $('reconcile-hold').textContent='预留 '+num(r.tokens)+' Token。请根据实际回执或账单填写，预留量不能代表实际用量。';
+ choice.value='confirmed';tokens.value='';cents.value='';error.textContent='';
+ const change=()=>{
+  const sent=choice.value==='confirmed';
+  $('reconcile-token-field').hidden=!sent;$('reconcile-fee-field').hidden=!sent||r.pool!=='ds';
+  $('reconcile-warning').textContent=sent?'结清后会按填写值记入账本。':'仅在确认请求从未发出时选择未提交，此操作会释放预留。';
+ };
+ choice.onchange=change;change();
+ $('reconcile-back').onclick=()=>dialog.close();
+ submit.onclick=async()=>{
+  error.textContent='';submit.disabled=true;
+  try{
+   const body={id:x.preview.planId,nonce:x.nonce,callId:r.callId,state:choice.value};
+   if(body.state==='confirmed'){
+    if(!/^[1-9]\d*$/.test(tokens.value.trim()))throw Error('请输入实际消耗的正整数 Token 数。');
+    body.tokens=Number(tokens.value);
+    if(r.pool==='ds'){
+     if(!/^\d+$/.test(cents.value.trim()))throw Error('请输入实际 API 费用，单位为分。');
+     body.apiCents=Number(cents.value);
+    }
+   }
+   await api('reconcile_call',body);dialog.close();await refresh();
+  }catch(e){error.textContent=e.message}finally{submit.disabled=false}
+ };
+ dialog.showModal();
+ if(!tokens.hidden)tokens.focus();
+}
 let activeRunAction=null;
 function syncRunAction(){
  const runBtn=$('run-queue');
@@ -129,13 +209,18 @@ function syncRunAction(){
    activeRunAction={label:'确认并放行执行',fn:()=>approval(x,p.decision.grant)};
    break;
   }
+  if(x.canStartNextRound){
+   activeRunAction={label:roundLabel(j),fn:()=>startNext(x)};
+   break;
+  }
   if(j?.lifecycleState==='awaiting_grant'&&j.decision?.grant){
    activeRunAction={label:'继续执行',fn:async()=>{await api('decide',{id:p.planId,nonce,consent:true,consentOptions:j.decision.grant});await refresh()}};
    break;
   }
  }
  runBtn.disabled=!activeRunAction;
- const lbl=activeRunAction?.label||'暂无可执行任务';
+ const waiting=list.find(x=>x.job?.reconcile?.length||x.job?.nextRoundBlock)?.job;
+ const lbl=activeRunAction?.label||waiting?.nextRoundBlock||(waiting?'有 '+waiting.reconcile.length+' 笔用量待核对':'暂无可执行任务');
  runBtn.setAttribute('aria-label',lbl);
  runBtn.title=lbl;
 }
@@ -517,7 +602,13 @@ function budget(){
  $('pending').replaceChildren();
  if(overrun.length)$('pending').append(el('p','超出上限','message'));
  if(!pending.length)$('pending').append(el('small','0'));
- for(const r of pending)$('pending').append(el('small',nameOf(r.pool)+' · '+states[r.state]+' · '+num(r.tokens)+' · '+money(r.apiCents)));
+ for(const r of pending){
+  const x=state.list.find(x=>x.job?.roundState==='reconciliation_required'&&x.job.reconcile.some(a=>a.callId===r.id));
+  const line=el('div',undefined,'pending-call');
+  line.append(el('small',nameOf(r.pool)+' · '+states[r.state]+' · 预留 '+num(r.tokens)+' tok · '+money(r.apiCents)));
+  if(x)line.append(btn('核对并结清',()=>openReconcile(x,x.job.reconcile.find(a=>a.callId===r.id)),'xs'));
+  $('pending').append(line);
+ }
  $('account').querySelector('summary').textContent='◴ '+pending.length;
  $('account').querySelector('summary').title='预留和待核对记录 '+pending.length+' 条';
  if(overrun.length||pending.some(p=>p.state==='unknown'))$('account').open=true;
@@ -709,7 +800,7 @@ function approval(x,consentOptions){
   const userTag=x.overrides?.[t.task]?'（用户自选）':'';
   $('scope').append(el('p',t.task+'. '+tasks[t.task-1].text+' → '+(p.manifest?.[t.task-1]||[p.targets[t.task-1]]).join('、')+' · '+t.assigned+(t.routing?.model?' / '+t.routing.model:'')+userTag));
  }
- $('scope').append(el('p','单计划最多 '+p.limits.maxCalls+' 次 · '+p.limits.timeoutSeconds+'s · API '+money(p.limits.apiCents)));
+ $('scope').append(el('p','每轮最多 '+p.limits.maxCalls+' 次 · 每项 '+p.limits.timeoutSeconds+'s · API '+money(p.limits.apiCents)+' · 最多 '+(p.limits.maxRounds??3)+' 轮，续跑须手动开始'));
  $('scope').append(el('small',num(p.limits.stopAfterTokens)+' tok · '+globalRemaining()));
  $('review').showModal();
 }
@@ -956,6 +1047,14 @@ function renderLeafTaskCard(x,t,nodeId,canSplit,expandable){
  }
  d.append(head);
 
+ const ts=j?.taskStates?.[t.task];
+ if(ts){
+  const label=ts.status==='done'?'已完成':ts.status==='running'?'执行中':ts.status==='failed'?'需人工处理':
+   deferText[ts.reasonCode]||'等待执行';
+  const badge=el('span',label,'round-badge '+ts.status);
+  badge.title=[ts.pool&&nameOf(ts.pool),ts.model,ts.attempt?'第 '+ts.attempt+' 次尝试':'尚未派单'].filter(Boolean).join(' · ');
+  mainInfo.append(badge);
+ }
  const routeBar=el('div',undefined,'task-route-bar');
  const routeInfo=el('div',undefined,'task-route-info');
  if(rec){
@@ -974,7 +1073,7 @@ function renderLeafTaskCard(x,t,nodeId,canSplit,expandable){
   routeInfo.append(tok);
  }
  routeBar.append(routeInfo);
- if(!j&&info.privacy!=='local_only'){
+ if(info.privacy!=='local_only'&&(!j||ts?.status==='deferred'||ts?.status==='pending'&&j.roundState==='round_done')){
   routeBar.append(buildModelOverrideControl(x,t));
  }
  d.append(routeBar);
@@ -1269,13 +1368,14 @@ function queue(){
   headRight.append(el('span',title,'pill '+stateClass(j?.state??(p.admission.nextTask?'waiting':'blocked'))));
   if(x.canCancel===true)headRight.append(btn('停止后续派单',async()=>{await api('cancel',params);await refresh()},'xs'));
   n.append(row(el('b',(x.source==='local'?'● ':'⇄ ')+when(x.created)),headRight),metaLine);
+  roundPanel(x,n);
   if(p.question)n.append(el('p',p.question,'message'));
   const activeDecision=j?.decision||(!j?p.decision:null);
   if(activeDecision?.prompt)n.append(el('p',activeDecision.prompt,'message'));
   else if(j?.lifecycleState==='paused_terminal'){
    n.append(el('p',resolveReason(j.pauseReasonCode??j.state).title,'message'));
   }
-  const activeExhausted=j?.exhausted||p.exhausted;
+  const activeExhausted=j?j.exhausted:p.exhausted;
   if(activeExhausted)n.append(el('p',activeExhausted.message,'message'));
   for(const msg of (j?.notices?.length?j.notices:p.notices||[])){
    const s=el('small','! '+msg);s.title=msg;n.append(s);
@@ -1379,7 +1479,7 @@ async function inspectFlow(ref){
 }
 function stateClass(value){
  return ['running','completed','ready'].includes(value)?'ready':
-  ['paused','budget_stop','confirmation_required','awaiting_confirmation','waiting'].includes(value)?'paused':'blocked';
+  ['round_done','paused','budget_stop','confirmation_required','awaiting_confirmation','waiting'].includes(value)?'paused':'blocked';
 }
 function showRuntime(){
  const replay=state.runtimeMode?.kind==='replay_benchmark'||state.non_human_verified;

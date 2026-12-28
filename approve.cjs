@@ -10,7 +10,8 @@ function strictGrant(value,expected){
   !fields.every(k=>Object.hasOwn(value,k)&&(!expected||value[k]===expected[k]))||
   !require('./adapters.cjs').validPoolId(value.pool)||
   typeof value.kind!=='string'||!Object.hasOwn(risks,value.kind)||
-  ![1,2,3,4,5,6].includes(value.task)||![1,2,3].includes(value.attempt)||value.calls!==1||
+  !Number.isSafeInteger(value.task)||value.task<1||value.task>99||
+  !Number.isSafeInteger(value.attempt)||value.attempt<1||value.attempt>99||value.calls!==1||
   !Number.isSafeInteger(value.maxTokens)||value.maxTokens<=0||
   !Number.isSafeInteger(value.expectedTokens)||value.expectedTokens<value.maxTokens)
   throw Error('放行范围与当前决策不一致。');

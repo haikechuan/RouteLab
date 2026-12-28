@@ -832,6 +832,22 @@ dialog{
 }
 dialog::backdrop{background:rgba(0,0,0,.74)}
 #pool-cap-dialog{width:min(94%,580px)}
+#notice:empty{display:none}
+#notice:not(:empty),#reconcile-error{color:#f6c990;overflow-wrap:anywhere}
+#notice:not(:empty){margin:6px 0;padding:7px 10px;border-left:2px solid currentColor}
+#reconcile-dialog{width:min(94%,460px)}
+#reconcile-dialog label:not([hidden]){display:grid;gap:5px;margin:12px 0}
+#reconcile-dialog input,#reconcile-dialog select{width:100%}
+#reconcile-scope{font-size:12px;overflow-wrap:anywhere;color:var(--fg-soft)}
+.round-panel{display:grid;gap:7px;margin:10px 0;padding:10px 12px;border:1px solid var(--edge-strong);border-radius:9px;background:var(--surface-soft)}
+.round-history,.round-actions,.pending-call{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px}
+.round-history strong{font-size:12px}
+.round-actions span,.round-actions small,.round-panel small{overflow-wrap:anywhere}
+.pending-call{margin:5px 0}
+.round-badge{display:inline-block;margin-top:5px;font-weight:550;font-size:11.5px;line-height:1.5;color:var(--fg-soft)}
+.round-badge.done{color:#8ed6b9}
+.round-badge.deferred,.round-badge.reconcile_pending,.round-badge.failed{color:#f6c990}
+.round-badge.running{color:#adc9ff}
 #pool-cap-agent{white-space:normal;max-width:100%;text-align:left;overflow-wrap:anywhere}
 .estimate-disclaimer{
  background:#1c1c22;border:1px solid #52525b;color:var(--fg-soft);

@@ -38,6 +38,7 @@
    </header>
 
    <div class="queue-body">
+    <div id="notice" role="status" aria-live="polite"></div>
     <section id="budget-bar" class="budget" aria-label="共享预算" hidden>
      <div class="budget-head">
       <h2><span class="sym" aria-hidden="true">◎</span> <span id="window"></span></h2>
@@ -87,6 +88,29 @@
  </div>
 </main>
 
+<dialog id="reconcile-dialog" aria-labelledby="reconcile-title">
+ <h2 id="reconcile-title">核对并结清</h2>
+ <p id="reconcile-scope"></p>
+ <p id="reconcile-hold" class="hint"></p>
+ <label>核对结果
+  <select id="reconcile-state">
+   <option value="confirmed">已提交，填写实际用量</option>
+   <option value="not_submitted">确认未提交</option>
+  </select>
+ </label>
+ <label id="reconcile-token-field">实际 Token 数
+  <input id="reconcile-tokens" type="text" inputmode="numeric" autocomplete="off">
+ </label>
+ <label id="reconcile-fee-field" hidden>API 实付金额（分）
+  <input id="reconcile-cents" type="text" inputmode="numeric" autocomplete="off">
+ </label>
+ <p id="reconcile-warning"></p>
+ <p id="reconcile-error" role="alert"></p>
+ <div class="bar">
+  <button id="reconcile-back" type="button">取消</button>
+  <button id="reconcile-submit" type="button" class="primary">确认结清</button>
+ </div>
+</dialog>
 <dialog id="pool-cap-dialog" aria-labelledby="pool-cap-title">
  <div class="bar title">
   <h2 id="pool-cap-title">Token 池量 · 费用预估</h2>
