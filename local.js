@@ -144,7 +144,12 @@ function queue(){
    el('small',p.planId),el('small','预估 '+num(p.items.reduce((a,t)=>a+t.tokens,0))+' Token · API 预留预测 '+money(p.admission.reservedApiCents)));
   if(p.question)n.append(el('p',p.question,'message'));
   const activeDecision=j?.decision||(!j?p.decision:null);
-  if(activeDecision)n.append(el('p',activeDecision.prompt,'message'));
+  if(activeDecision?.prompt)n.append(el('p',activeDecision.prompt,'message'));
+  else if(j?.lifecycleState==='paused_terminal'){
+   const why={missing_vision:'缺少可用的视觉模型',requires_local:'没有符合要求的本地执行器',
+    no_eligible_v2_candidate:'当前没有符合任务要求的模型'}[j.pauseReasonCode]||'当前任务无法继续';
+   n.append(el('p',why+'。本轮已停止。请核对已写入的文件，再为未完成的任务新建计划。','message'));
+  }
   const activeExhausted=j?.exhausted||p.exhausted;
   if(activeExhausted)n.append(el('p',activeExhausted.message,'message'));
   for(const msg of (j?.notices?.length?j.notices:p.notices||[]))n.append(el('small',msg));
@@ -170,15 +175,15 @@ function queue(){
    }
    n.append(d);
   }
-  if(j)n.append(el('p','已写入 '+j.completed.length+'/'+p.items.length+' 项 · 已确认 '+num(j.confirmedTokens)+' Token · 用量未知 '+j.unaccountedCalls+' 次','hint'));
+  if(j)n.append(el('p','已写入 '+j.writtenCount+'/'+p.items.length+' 项 · 已确认 '+num(j.confirmedTokens)+' Token · 用量未知 '+j.unaccountedCalls+' 次','hint'));
   if(j?.completed.length)n.append(el('small','文件位置　'+state.dir+' / '+p.planId+'　请另行审查和运行。'));
   const line=row();line.classList.add('actions');
-  if(j?.state==='running'||j?.decision)line.append(btn('停止后续派单',async()=>{await api('cancel',params);await refresh()}));
+  if(x.canCancel===true)line.append(btn('停止后续派单',async()=>{await api('cancel',params);await refresh()}));
   else line.append(btn('移除卡片',async()=>{await api('dismiss',params);await refresh()}));
   if(!j)line.append(btn('刷新并复算',async()=>{await api('replan',params);await refresh()}));
   if(!j&&p.execution.next==='await_confirmation')line.append(btn('核对并执行',()=>approval(x),'primary'));
   if(!j&&p.execution.next==='ask_user_confirmation'&&p.decision)line.append(btn('确认并放行执行',()=>approval(x,p.decision.grant),'primary'));
-  if(j&&['confirmation_required','budget_stop'].includes(j.state)&&j.decision)
+  if(j?.lifecycleState==='awaiting_grant'&&j.decision?.grant)
    line.append(btn('同意并继续执行',async()=>{await api('decide',{...params,consent:true,consentOptions:j.decision.grant});await refresh()},'primary'));
   n.append(line);$('queue').append(n);
  }

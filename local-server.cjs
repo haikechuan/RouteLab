@@ -9,7 +9,7 @@ const {openOperator}=require('./probes.cjs');
 const {address,frames}=require('./gateway.cjs');
 const R=require('./router.js'),T=require('./telemetry.cjs'),B=require('./bridge.cjs'),A=require('./adapters.cjs');
 const {RUN_MODES,sameSecret}=require('./workflow-control.cjs');
-const now=()=>Date.now();
+const {isCancellableJob,lifecycleView}=require('./job-lifecycle.cjs');
 const ttl=15*60000;
 const HOST_FORBIDDEN_ACTIONS=new Set(['workflow_inspect','workflow_confirm','workflow_cancel','confirm','decide','approve','attest','handoff','export_feedback_preview','export_feedback_save','feedback_plan_stats']);
 const FEEDBACK_ERROR_MESSAGES=Object.freeze({
@@ -59,7 +59,7 @@ function draft(text,s=R.init()){
  const labels=R.roleNames(s);s.parts=R.split(text);
  return R.describe(s).map(t=>({text:t.text,role:labels[t.role],level:R.levels[t.level],format:'md',after:[],privacy:'any'}));
 }
-async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefined,limits=environment(),scan=T.scan,work,
+async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PROFILE||undefined,limits=environment(),scan=T.scan,work,
  ledger=openLedger({dir:path.join(base,'ledger')}),mode='live_human_gated'}={}){
  if(process.env.ROUTELAB_IN_WORKER)throw Error('子任务不能启动调度服务。');
  if(!RUN_MODES.includes(mode))throw Error('无效运行模式。');
@@ -78,20 +78,28 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
  while(sameSecret(hostToken,operatorApprovalToken))hostToken=randomBytes(32).toString('hex');
  const workflows=require('./workflow-control.cjs').createWorkflowControl({base,limits,profile,ledger,scan:collect.fresh,work,mode,hostToken,operatorApprovalToken});
  let origin,closed=false,latest=null,rawLatest=null;
+ function expired(x){return x.job?.state!=='running'&&clock()-x.time>ttl}
  function remove(id,x){
-  if(x.job?.decision)x.runner.cancel(id);
+  if(isCancellableJob(x.job))x.runner.cancel(id);
   plans.delete(id);
  }
  function track(id,item,job){
   item.job=job;runners.add(item.runner);
   item.runner.wait().then(()=>{
-   item.job=item.runner.status(id);item.time=now();runners.delete(item.runner);
-   if(item.job.decision)item.nonce=randomUUID();
-  });
+   if(closed||plans.get(id)!==item)return;
+   item.job=item.runner.status(id);
+   item.time=clock();
+   if(item.job.decision?.grant)item.nonce=randomUUID();
+  }).catch(()=>{
+   if(!closed&&plans.get(id)===item){
+    const stopped={...item.job,state:'interrupted',errorCode:'status_unavailable'};
+    item.job=Object.assign(stopped,lifecycleView(stopped));
+   }
+  }).finally(()=>runners.delete(item.runner));
  }
  function prune(){
   for(const [id,x] of plans){
-   if(x.job?.state!=='running'&&now()-x.time>ttl)remove(id,x);
+   if(expired(x))remove(id,x);
   }
  }
  function createPeer(source){
@@ -122,7 +130,7 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
      return job;
     }finally{allowed=null}
    };
-   plans.set(id,{source,preview,tasks,runner,time:now(),nonce:randomUUID(),
+   plans.set(id,{source,preview,tasks,runner,time:clock(),nonce:randomUUID(),
     replan:async()=>{
      const telemetry=await collect(true);
      if(closed||plans.get(id)?.preview!==preview||plans.get(id)?.job)throw Error('计划状态已变化。');
@@ -138,13 +146,22 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
    },
     decide:async(consentOptions)=>{
     const item=plans.get(id);
-    if(closed||!item?.job||!['confirmation_required','budget_stop'].includes(item.job.state)||!item.job.decision)
+    if(closed||!item?.job||!['confirmation_required','budget_stop'].includes(item.job.state)||!item.job.decision?.grant)
      throw Error('当前计划不在等待确认状态。');
     return dispatchAuthorized(item,strictGrant(consentOptions,item.job.decision.grant),true,'无法继续执行，请检查状态。');
    }});
   };
   const flow=source==='harness'?workflows.peer():null;
-  const core=session({runner,live:true,strict:true,profile,onPlan,workflow:flow?.call});
+  // A peer reuses its executor. Older terminal views belong to the plan record.
+  function terminal(id){
+   const x=plans.get(id);
+   if(x?.runner===runner&&x.job&&!isCancellableJob(x.job)&&!expired(x))return structuredClone(x.job);
+  }
+  const scopedRunner={...runner,
+   status:id=>terminal(id)??runner.status(id),
+   cancel:id=>terminal(id)??runner.cancel(id)
+  };
+  const core=session({runner:scopedRunner,live:true,strict:true,profile,onPlan,workflow:flow?.call});
   function dispatch(message,telemetry){
    if(message?.jsonrpc!=='2.0'||(typeof message.id!=='string'&&!Number.isSafeInteger(message.id)))return core(message,telemetry);
    const tool=message.method==='tools/call'?message.params:null;
@@ -153,7 +170,7 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
     return {jsonrpc:'2.0',id:message.id,error:{code:-32602,message:'同一连接不能混用快速直派与协同工作流。'}};
    if(tool&&['routelab_execute','routelab_replan','routelab_progress','routelab_cancel'].includes(tool.name)){
     const id=tool.arguments?.planId,item=plans.get(id);
-    if(!item||item.runner!==runner||(!item.job&&now()-item.time>ttl))
+    if(!item||item.runner!==runner||expired(item))
      return {jsonrpc:'2.0',id:message.id,error:{code:-32602,message:'计划不属于本会话或已过期，请停止执行。'}};
    }
    if(tool?.name==='routelab_cancel'&&Object.keys(tool.arguments||{}).length===1){
@@ -197,10 +214,10 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
   if(!body||typeof body!=='object'||Array.isArray(body))throw Error('无效操作');
   const {action,id,nonce}=body;
   if(action==='state'){
-   const list=[...plans.values()].map(x=>({
-    source:x.source,preview:x.preview,tasks:x.tasks,nonce:x.nonce,created:x.time,
-    job:x.job?.state==='running'?x.runner.status(x.preview.planId):x.job
-   }));
+   const list=[...plans.values()].map(x=>{
+    const job=x.job?.state==='running'?x.runner.status(x.preview.planId):x.job;
+    return {source:x.source,preview:x.preview,tasks:x.tasks,nonce:x.nonce,created:x.time,job,...lifecycleView(job)};
+   });
    const adapters=A.all().filter(a=>!a.legacy).map(({id,name,quotaMode,cli})=>({id,name,quotaMode,cli}));
    return {runMode:mode,non_human_verified:mode==='replay_benchmark',workflows:workflows.list(),dir,limits,formats:require('./execution.cjs').formats,budget:ledger.view({resets:rawLatest?resetsOf(rawLatest):{}}),latest,list,adapters,names:{...A.names(),stop:'暂停'},roles:R.roleNames(B.resources(profile?{profile}:{demo:true}).s)};
   }
@@ -272,13 +289,13 @@ async function start({base=home(),profile=process.env.ROUTELAB_PROFILE||undefine
   if(!item||!nonce||nonce!==item.nonce)throw Error('计划已变更，请重新核对。');
   if(action==='replan'&&!item.job)return item.replan();
    if(action==='dismiss'&&item.job?.state!=='running'){remove(id,item);return {removed:true}}
-   if(action==='cancel'&&(item.job?.state==='running'||item.job?.decision))return item.job=item.runner.cancel(id);
+   if(action==='cancel'&&isCancellableJob(item.job))return item.job=item.runner.cancel(id);
    if(['confirm','decide'].includes(action)&&Object.keys(body).some(k=>!['action','id','nonce','consent','consentOptions'].includes(k)))
     throw Error('无效确认参数。');
   if(action==='confirm'&&!item.job&&['await_confirmation','ask_user_confirmation'].includes(item.preview.execution.next)&&body.consent===true){
    return item.run(body.consentOptions);
   }
-  if(action==='decide'&&item.job&&['confirmation_required','budget_stop'].includes(item.job.state)&&item.job.decision&&body.consent===true){
+  if(action==='decide'&&item.job&&['confirmation_required','budget_stop'].includes(item.job.state)&&item.job.decision?.grant&&body.consent===true){
    return item.decide(body.consentOptions);
   }
   throw Error('状态不允许该操作。');

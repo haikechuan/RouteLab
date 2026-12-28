@@ -1,4 +1,5 @@
 'use strict';
+const {lifecycleView,classifyJobLifecycle}=require('./job-lifecycle.cjs');
 const fs=require('node:fs'),path=require('node:path');
 const {createHash,randomUUID}=require('node:crypto');
 const {rootOf,claim,strictGrant,risks,validPlanId}=require('./approve.cjs');
@@ -776,7 +777,7 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
   view.confirmedTokens=view.tokens;
   if(unknown.length)view.tokens=null;
   if(unknown.some(r=>r.pool==='ds'))view.estimatedCents=null;
-  return view;
+  return Object.assign(view,lifecycleView(view));
  }
  function cancel(id){
   status(id);controller?.abort();
@@ -789,7 +790,7 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
  function begin(planId,data){
   validPlanId(planId);
   if(current?.planId===planId){
-   if(current.state==='confirmation_required'&&current.decision&&runtime){
+   if(classifyJobLifecycle(current)==='awaiting_grant'&&runtime){
     const expected=current.decision.grant;
     const auth=authorize?authorize(planId,{continue:true,decision:structuredClone(current.decision)}):null;
     const grant=authorize?(auth?.ok===true?strictGrant(auth.consent,expected):null):claim(root,planId,expected);
@@ -820,7 +821,7 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
   return launch(planId);
  }
  function resumeJob(planId,extraConsent){
-  if(!current||current.planId!==planId||!runtime||!['confirmation_required','budget_stop'].includes(current.state)||!current.decision)
+  if(!current||current.planId!==planId||!runtime||classifyJobLifecycle(current)!=='awaiting_grant')
    throw Error('当前计划不在等待确认状态。');
   const grant=strictGrant(extraConsent,current.decision.grant);
   if(grant.planId!==planId||rootOf(runtime.out)!==runtime.out)throw Error('计划或目录已变更。');
