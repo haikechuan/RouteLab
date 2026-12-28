@@ -119,7 +119,105 @@ test('override_task_model keeps recommendation, rotates nonce, blocks post-start
  await f.ui('override_task_model',{id:planId,nonce:done.nonce,task:1,override:null},400);
 });
 
-test('split_task remaps DAG deps, preserves untouched overrides, enforces privacy & max-6, and executes',async t=>{
+test('legacy standby models are listed separately and can be picked by explicit override',async t=>{
+ const executed=[];
+ const f=await fixture(t,{
+  scan:async()=>({
+   ...inventory(['gpt-6.3-astra','gpt-6.2-sol','gpt-6.2-astra','gpt-6-luna']),
+   dsh:{state:'ok',detected:true,cliReady:true,loginState:'operator_confirmed',models:['deepseek-flash'],version:'1.0.0',capabilities:{model:true,structured:true}}
+  }),
+  work:async args=>{
+   assert(consume(args.grant,args));
+   executed.push({pool:args.id,model:args.model});
+   args.onSubmission(true);
+   return {usage:{input:20,output:10,total:30},content:'ok'};
+  }
+ });
+ await f.ui('scan');
+ const codex=(await f.ui('state')).pools.codex;
+ assert.equal(codex.eligible,true);
+ // Active families are the default list; legacy ones are surfaced separately.
+ assert.deepEqual([...codex.models].sort(),['gpt-6-luna','gpt-6.2-sol','gpt-6.3-astra']);
+ assert.equal(codex.modelCount,3);
+ assert.deepEqual(codex.standbyModels,['gpt-6.2-astra']);
+ const planRes=await f.ui('plan',{tasks:[task('编写工具函数',{level:'常规'})]});
+ const planId=planRes.planId;
+ let cur=(await f.ui('state')).list.find(x=>x.preview.planId===planId);
+ // Never auto-recommended.
+ assert.notEqual(cur.preview.items[0].routing.model,'gpt-6.2-astra');
+ // Explicit override to the legacy model is honored.
+ const ov=await f.ui('override_task_model',{id:planId,nonce:cur.nonce,task:1,override:{poolId:'codex',modelId:'gpt-6.2-astra'}});
+ assert.equal(ov.ok,true);
+ assert.equal(ov.preview.items[0].final.assignedPool,'codex');
+ assert.equal(ov.preview.items[0].routing.model,'gpt-6.2-astra');
+ // The full execution path (pre-submit recheck included) accepts the legacy override.
+ cur=(await f.ui('state')).list.find(x=>x.preview.planId===planId);
+ await f.ui('confirm',{id:planId,nonce:cur.nonce,consent:true});
+ for(let i=0;i<100;i++){
+  cur=(await f.ui('state')).list.find(x=>x.preview.planId===planId);
+  if(cur?.job&&cur.job.state!=='running')break;
+  await new Promise(r=>setTimeout(r,15));
+ }
+ assert.equal(executed.length,1);
+ assert.deepEqual(executed[0],{pool:'codex',model:'gpt-6.2-astra'});
+ // Restoring the recommendation on a fresh plan brings back an active family only.
+ const plan2=(await f.ui('plan',{tasks:[task('再写一个工具函数',{level:'常规'})]})).planId;
+ cur=(await f.ui('state')).list.find(x=>x.preview.planId===plan2);
+ await f.ui('override_task_model',{id:plan2,nonce:cur.nonce,task:1,override:{poolId:'codex',modelId:'gpt-6.2-astra'}});
+ cur=(await f.ui('state')).list.find(x=>x.preview.planId===plan2);
+ const reset=await f.ui('override_task_model',{id:plan2,nonce:cur.nonce,task:1,override:null});
+ assert.equal(reset.ok,true);
+ assert.notEqual(reset.preview.items[0].routing.model,'gpt-6.2-astra');
+});
+
+test('split, unsplit and override reuse the fresh snapshot and only re-probe once it expires',async t=>{
+ let now=Date.parse('2026-12-28T20:00:00.000Z'),scans=0;
+ const f=await fixture(t,{
+  clock:()=>now,
+  scan:async()=>{
+   scans++;
+   return {
+    ...inventory(['gpt-6.3-astra','gpt-6.2-sol','gpt-6-luna'],['gemini-4-neon-high']),
+    at:new Date(now).toISOString(),
+    dsh:{state:'ok',detected:true,cliReady:true,loginState:'operator_confirmed',models:['deepseek-flash'],version:'1.0.0',capabilities:{model:true,structured:true}}
+   };
+  }
+ });
+ await f.ui('scan');
+ const planRes=await f.ui('plan',{tasks:[task('实现核心模块',{level:'复杂',format:'js',children:[
+  {text:'编写核心数据结构与导出接口',level:'常规',format:'js'},
+  {text:'编写边界参数校验与错误处理',level:'常规',format:'js'}
+ ]})]});
+ const planId=planRes.planId;
+ const beforeEditing=scans;
+ let cur=await f.find(planId);
+
+ // Fresh snapshot: split, override and unsplit must not probe the CLIs again.
+ const split=await f.ui('split_task',{id:planId,nonce:cur.nonce,task:1});
+ assert.equal(split.ok,true);
+ assert.equal(scans,beforeEditing);
+ cur=await f.find(planId);
+ const ov=await f.ui('override_task_model',{id:planId,nonce:cur.nonce,task:1,override:{poolId:'codex',modelId:'gpt-6.2-sol'}});
+ assert.equal(ov.ok,true);
+ assert.equal(scans,beforeEditing);
+ cur=await f.find(planId);
+ const un=await f.ui('unsplit_task',{id:planId,nonce:cur.nonce,nodeId:split.splitNodeId});
+ assert.equal(un.ok,true);
+ assert.equal(scans,beforeEditing);
+
+ // Once the snapshot leaves the freshness window (75s) the next edit reads once, then stays fast.
+ now+=80000;
+ cur=await f.find(planId);
+ const again=await f.ui('split_task',{id:planId,nonce:cur.nonce,task:1});
+ assert.equal(again.ok,true);
+ assert.equal(scans,beforeEditing+1);
+ cur=await f.find(planId);
+ const again2=await f.ui('unsplit_task',{id:planId,nonce:cur.nonce,nodeId:again.splitNodeId});
+ assert.equal(again2.ok,true);
+ assert.equal(scans,beforeEditing+1);
+});
+
+test('split_task remaps DAG deps, preserves untouched overrides, enforces privacy & per-branch max-6, and executes',async t=>{
  const executed=[];
  const f=await fixture(t,{
   scan:async()=>({
@@ -135,12 +233,20 @@ test('split_task remaps DAG deps, preserves untouched overrides, enforces privac
  });
  const st0=await f.ui('state');
  const planRes=await f.ui('plan',{tasks:[
-  task('实现核心模块',{role:st0.roles[2],level:'复杂',format:'js'}),
+  task('实现核心模块',{role:st0.roles[2],level:'复杂',format:'js',children:[
+   {text:'编写核心数据结构与导出接口',role:st0.roles[2],level:'常规',format:'js'},
+   {text:'编写边界参数校验与错误处理',role:st0.roles[2],level:'常规',format:'js'}
+  ]}),
   task('集成测试与验收',{role:st0.roles[5],level:'常规',format:'md',after:[1]}),
   task('本地保密整理',{role:st0.roles[6],level:'简单',format:'md',privacy:'local_only'})
  ]});
  const planId=planRes.planId;
  let cur=(await f.ui('state')).list.find(x=>x.preview.planId===planId);
+ // Host-authored preset children are surfaced as expandable counts; tasks without preset have none.
+ assert.equal(planRes.items[0].expandable,2);
+ assert.equal(planRes.items[1].expandable,undefined);
+ assert.equal(cur.taskTree[0].expandable,2);
+ assert.equal(cur.taskTree[1].expandable,undefined);
 
  // Override task 2 before splitting task 1; untouched task 2's override should shift to index 3!
  await f.ui('override_task_model',{id:planId,nonce:cur.nonce,task:2,override:{poolId:'codex',modelId:'gpt-6-luna'}});
@@ -153,8 +259,8 @@ test('split_task remaps DAG deps, preserves untouched overrides, enforces privac
   {text:'保密子项二',role:st0.roles[6],level:'简单',format:'md',privacy:'local_only'}
  ]},400);
 
- // Exceeding max 6 tasks must be rejected (3 - 1 + 5 = 7)
- await f.ui('split_task',{id:planId,nonce:origNonce,task:1,subTasks:Array.from({length:5},(_,i)=>({
+ // Exceeding the per-branch cap of 6 leaves must be rejected (1 - 1 + 7 = 7)
+ await f.ui('split_task',{id:planId,nonce:origNonce,task:1,subTasks:Array.from({length:7},(_,i)=>({
   text:'子项 '+(i+1),role:st0.roles[2],level:'简单',format:'js',privacy:'any'
  }))},400);
 
@@ -169,7 +275,10 @@ test('split_task remaps DAG deps, preserves untouched overrides, enforces privac
  assert.equal(cur.taskTree[0].id,autoRes.splitNodeId);
  assert.equal(cur.taskTree[0].parent.text,'实现核心模块');
  assert.equal(cur.taskTree[0].children.length,2);
- // Auto-split defaults to parallel so every sub-task is immediately runnable & gets a live model recommendation
+ // Expanded children are the host-authored preset texts, not template suffixes.
+ assert.equal(cur.tasks[0].text,'编写核心数据结构与导出接口');
+ assert.equal(cur.tasks[1].text,'编写边界参数校验与错误处理');
+ // Preset children default to parallel so every sub-task is immediately runnable & gets a live model recommendation
  assert.deepEqual(cur.preview.items[0].after,[]);
  assert.deepEqual(cur.preview.items[1].after,[]);
  // Former task 2 is now task 3, depends on BOTH [1, 2], and kept its user override!
@@ -226,6 +335,84 @@ test('split_task remaps DAG deps, preserves untouched overrides, enforces privac
  ]},400);
  await f.ui('unsplit_task',{id:planId,nonce:cur.nonce,nodeId:spAgain.splitNodeId},400);
 });
+
+test('split_task expands only host-authored preset children, nests, rejects tasks without a preset, and restores the preset on unsplit',async t=>{
+ const f=await fixture(t,{
+  scan:async()=>({
+   ...inventory(['gpt-6.2-sol','gpt-6-luna'],['gemini-4-neon-high','gemini-helium-high']),
+   dsh:{state:'ok',detected:true,cliReady:true,loginState:'operator_confirmed',models:['deepseek-flash','deepseek-v4-pro'],version:'1.0.0',capabilities:{model:true,structured:true}}
+  })
+ });
+ const st0=await f.ui('state');
+ const preset=[
+  {text:'定义数据结构字段',role:st0.roles[2],level:'简单',format:'js'},
+  {text:'实现序列化与导出',role:st0.roles[2],level:'简单',format:'js'}
+ ];
+ const planRes=await f.ui('plan',{tasks:[
+  task('实现核心模块',{role:st0.roles[2],level:'复杂',format:'js',children:[
+   {text:'编写核心数据结构与导出接口',role:st0.roles[2],level:'常规',format:'js',children:preset},
+   {text:'编写边界参数校验与错误处理',role:st0.roles[2],level:'常规',format:'js'}
+  ]}),
+  task('集成测试与验收',{role:st0.roles[5],level:'常规',after:[1],format:'md'})
+ ]});
+ const planId=planRes.planId;
+ const find=async()=>f.find(planId);
+ let cur=await find();
+ assert.equal(planRes.items[0].expandable,2);
+ assert.equal(planRes.items[1].expandable,undefined);
+ assert.equal(cur.taskTree[0].expandable,2);
+ assert.equal(cur.taskTree[1].expandable,undefined);
+
+ // Expanding task 1 uses the preset texts verbatim and keeps the child's own nested preset.
+ const first=await f.ui('split_task',{id:planId,nonce:cur.nonce,task:1});
+ assert.equal(first.ok,true);
+ assert.equal(first.count,2);
+ cur=await find();
+ assert.equal(cur.preview.items.length,3);
+ assert.equal(cur.tasks[0].text,'编写核心数据结构与导出接口');
+ assert.equal(cur.tasks[1].text,'编写边界参数校验与错误处理');
+ assert.equal(cur.taskTree[0].children[0].expandable,2);
+ assert.equal(cur.taskTree[0].children[1].expandable,undefined);
+ assert.deepEqual(cur.preview.items[2].after,[1,2]);
+
+ // Nested expansion of child 1 uses its preset children.
+ const second=await f.ui('split_task',{id:planId,nonce:cur.nonce,task:1});
+ assert.equal(second.ok,true);
+ assert.equal(second.count,2);
+ cur=await find();
+ assert.equal(cur.preview.items.length,4);
+ assert.equal(cur.tasks[0].text,'定义数据结构字段');
+ assert.equal(cur.tasks[1].text,'实现序列化与导出');
+ assert.equal(cur.taskTree[0].children[0].children.length,2);
+
+ // A task with no preset cannot be split automatically (leaf 3 = former preset child 2).
+ await f.ui('split_task',{id:planId,nonce:cur.nonce,task:3},400);
+ await f.ui('split_task',{id:planId,nonce:cur.nonce,task:4},400);
+
+ // Unsplit the root: text and preset come back, so it can be expanded again.
+ const un=await f.ui('unsplit_task',{id:planId,nonce:cur.nonce,nodeId:first.splitNodeId});
+ assert.equal(un.ok,true);
+ assert.equal(un.removedCount,3);
+ cur=await find();
+ assert.equal(cur.preview.items.length,2);
+ assert.equal(cur.tasks[0].text,'实现核心模块');
+ assert.equal(cur.taskTree[0].expandable,2);
+ const again=await f.ui('split_task',{id:planId,nonce:cur.nonce,task:1});
+ assert.equal(again.ok,true);
+ assert.equal(again.count,2);
+
+ // Preset validation: 1 child, 4 children, over-depth, and privacy widening are rejected.
+ const badPlan=children=>f.ui('plan',{tasks:[task('边界检查',{children})]},400);
+ await badPlan([{text:'只有一个子任务'}]);
+ await badPlan([{text:'一'},{text:'二'},{text:'三'},{text:'四'}]);
+ let deep=[{text:'末级一'},{text:'末级二'}];
+ for(let d=0;d<3;d++)deep=[{text:'第'+(d+1)+'层一',children:deep},{text:'第'+(d+1)+'层二'}];
+ await badPlan(deep);
+ await f.ui('plan',{tasks:[task('本地保密任务',{privacy:'local_only',children:[
+  {text:'保密子项一',privacy:'any'},{text:'保密子项二',privacy:'local_only'}
+ ]})]},400);
+});
+
 
 test('workbench sidebar icons, peer agyPartner with Claude Code icon, pool cap dialog, model override UI, and zero overflow',t=>{
  const prevPartner=process.env.ROUTELAB_AGY_PARTNER;
@@ -371,7 +558,10 @@ test('workbench sidebar icons, peer agyPartner with Claude Code icon, pool cap d
   assert.equal(runDisabledEmpty,true);
 
   // Create a plan and verify queue model override select shows recommendation and switches model
-  await service.ui('plan',{tasks:[task('编写模块')]});
+  await service.ui('plan',{tasks:[task('编写模块',{children:[
+   {text:'编写核心函数',children:[{text:'实现主逻辑'},{text:'实现参数校验'}]},
+   {text:'编写使用说明'}
+  ]})]});
   await run('refresh()');
   await wait("!!document.querySelector('.model-override-select')");
   const topbarActs=await run(`({

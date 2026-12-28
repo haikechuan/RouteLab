@@ -90,7 +90,7 @@ function serializeTaskTree(nodes){
     children:serializeTaskTree(n.children)
    };
   }
-  return {id:n.id,leafIndex:n.leafIndex};
+  return {id:n.id,leafIndex:n.leafIndex,...(n.preset?.items?.length?{expandable:n.preset.items.length}:{})};
  });
 }
 function draft(text,s=R.init()){
@@ -119,6 +119,18 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
  while(sameSecret(hostToken,operatorApprovalToken))hostToken=randomBytes(32).toString('hex');
  const workflows=require('./workflow-control.cjs').createWorkflowControl({base,limits,profile,ledger,scan:collect.fresh,work,mode,hostToken,operatorApprovalToken});
  let origin,closed=false,latest=null,rawLatest=null;
+ // Editing a pending plan (split/unsplit/override/replan) only recomputes assignments, it
+ // does not need a brand-new probe. Reuse the snapshot while it is still inside the
+ // freshness window; a forced probe takes ~6s because `agy usage --json` alone is slow,
+ // which made those buttons feel frozen. An expired snapshot still triggers one read.
+ function recentTelemetry(){
+  const t=rawLatest,at=t?Date.parse(t.at):NaN,now=clock();
+  if(Number.isFinite(at)&&now>=at&&now-at<T.TELEMETRY_FRESH_MS){
+   const windows=[...(t.codex?.windows||[]),...(t.agy?.groupWindows||t.agy?.windows||[])];
+   if(!T.quotaFreshness(t.at,windows,now).isStale)return Promise.resolve(t);
+  }
+  return collect();
+ }
  function expired(x){return x.job?.state!=='running'&&clock()-x.time>ttl}
  function remove(id,x){
   if(isCancellableJob(x.job))x.runner.cancel(id);
@@ -214,7 +226,7 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
    const overrides=Object.fromEntries(data.parts.map((part,i)=>part.userOverride?[i+1,{poolId:part.userOverride.poolId,modelId:part.userOverride.modelId}]:null).filter(Boolean));
    plans.set(id,{source,preview,tasks,taskTree,runner,time:clock(),nonce:randomUUID(),recommendedByTask,overrides,
     replan:async()=>{
-     const telemetry=await collect(true);
+     const telemetry=await recentTelemetry();
      if(closed||plans.get(id)?.preview!==preview||plans.get(id)?.job)throw Error('计划状态已变化。');
      const answer=dispatch(request('replan',{planId:id}),telemetry);
      if(!answer?.result?.structuredContent)throw Error('原会话无法复算，请重新规划。');
@@ -223,7 +235,7 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
     overrideTaskModel:async(taskNum,override)=>{
      if(closed||plans.get(id)?.preview!==preview||plans.get(id)?.job)throw Error('计划状态已变化。');
      if(!sessionHooks?.setTaskOverride?.(id,taskNum,override))throw Error('无法更新该任务的模型选择。');
-     const telemetry=await collect(true);
+     const telemetry=await recentTelemetry();
      if(closed||plans.get(id)?.job)throw Error('计划状态已变化。');
      const answer=dispatch(request('replan',{planId:id}),telemetry);
      if(!answer?.result?.structuredContent)throw Error('无法按新模型重新规划，请刷新后重试。');
@@ -234,7 +246,7 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
      const res=sessionHooks.splitTask(id,taskNum,subTasks??null,Boolean(sequential));
      pendingSplit={planId:id,taskNum,count:res.count};
      try{
-      const telemetry=await collect(true);
+      const telemetry=await recentTelemetry();
       if(closed||plans.get(id)?.job)throw Error('计划状态已变化。');
       const answer=dispatch(request('replan',{planId:id}),telemetry);
       if(!answer?.result?.structuredContent)throw Error('拆分后无法按调度算法重排，请刷新后重试。');
@@ -246,7 +258,7 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
      const res=sessionHooks.unsplitTask(id,nodeId);
      pendingUnsplit={planId:id,taskNum:res.taskNum,removedCount:res.removedCount};
      try{
-      const telemetry=await collect(true);
+      const telemetry=await recentTelemetry();
       if(closed||plans.get(id)?.job)throw Error('计划状态已变化。');
       const answer=dispatch(request('replan',{planId:id}),telemetry);
       if(!answer?.result?.structuredContent)throw Error('回退后无法按调度算法重排，请刷新后重试。');

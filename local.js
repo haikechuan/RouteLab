@@ -264,18 +264,33 @@ function buildPopover(item,win,stale){
 
  const ul=el('ul',undefined,'popover-list');
  const priceMap=new Map(pricingOf(item.id).map(p=>[p.familyId,p]));
- if(item.models.length){
-  const fx=Number.isFinite(state?.fxUsdToCny)?state.fxUsdToCny:7.2;
-  const poolCap=item.localLedger?.cap??null;
+ const standbyModels=Array.isArray(item.standbyModels)?item.standbyModels:[];
+ const modelRow=modelId=>{
+  const li=el('li');
+  li.append(el('code',modelId));
+  const matched=priceMap.get(modelId)||priceMap.get(modelId.replace(/-(low|medium|high|xhigh)$/i,''));
+  if(matched){
+   const fx=Number.isFinite(state?.fxUsdToCny)?state.fxUsdToCny:7.2;
+   const poolCap=item.localLedger?.cap??null;
+   const poolTxt=poolCap?' · 池≈'+cny((poolCap/1e6)*matched.blended8020*fx):'';
+   li.append(el('span','$'+matched.input+'/$'+matched.output+'/1M'+poolTxt,'popover-price'));
+  }
+  return li;
+ };
+ if(item.models.length||standbyModels.length){
   for(const modelId of item.models){
-   const li=el('li');
-   li.append(el('code',modelId));
-   const matched=priceMap.get(modelId)||priceMap.get(modelId.replace(/-(low|medium|high|xhigh)$/i,''));
-   if(matched){
-    const poolTxt=poolCap?' · 池≈'+cny((poolCap/1e6)*matched.blended8020*fx):'';
-    li.append(el('span','$'+matched.input+'/$'+matched.output+'/1M'+poolTxt,'popover-price'));
-   }
+   const li=modelRow(modelId);
+   li.dataset.model=modelId;li.dataset.tier='active';
    ul.append(li);
+  }
+  if(standbyModels.length){
+   const sep=el('li');sep.className='popover-standby-head';sep.textContent='备用（legacy，仅手动选择时使用）';
+   ul.append(sep);
+   for(const modelId of standbyModels){
+    const li=modelRow(modelId);
+    li.classList.add('is-standby');li.dataset.model=modelId;li.dataset.tier='standby';
+    ul.append(li);
+   }
   }
  }else{
   const empty=el('li');
@@ -285,7 +300,7 @@ function buildPopover(item,win,stale){
  pop.append(ul);
 
  const meta=el('div',undefined,'popover-meta');
- meta.append(el('span','◫ '+item.modelCount+(item.version?' · v'+item.version:'')));
+ meta.append(el('span','◫ '+item.modelCount+(standbyModels.length?' (+'+standbyModels.length+' 备用)':'')+(item.version?' · v'+item.version:'')));
  if(item.id==='agyPartner')meta.append(el('span','Claude Code 独立窗口'));
  if(stale)meta.append(el('span','↻ '+when(item.vendorQuota.sampledAt)));
  if(win){
@@ -725,6 +740,18 @@ function buildModelOverrideControl(planItem,taskRow){
    og.append(new Option(modelId,val,isSelected,isSelected));
   }
   sel.append(og);
+  const standby=Array.isArray(pl.standbyModels)?pl.standbyModels:[];
+  if(standby.length){
+   const ogLegacy=document.createElement('optgroup');
+   ogLegacy.label=pl.name+' · 备用（legacy）';
+   ogLegacy.dataset.pool=pl.id;
+   for(const modelId of standby){
+    const val=pl.id+'::'+modelId;
+    const isSelected=Boolean(curOverride&&curOverride.poolId===pl.id&&curOverride.modelId===modelId);
+    ogLegacy.append(new Option(modelId+'（备用）',val,isSelected,isSelected));
+   }
+   sel.append(ogLegacy);
+  }
  }
  if(curOverride&&!sel.value.includes('::')){
   const val=curOverride.poolId+'::'+curOverride.modelId;
@@ -903,7 +930,7 @@ function sumSubtreeTokens(node,itemByTask){
  return itemByTask.get(node.leafIndex)?.reservedTokens||0;
 }
 
-function renderLeafTaskCard(x,t,nodeId,canSplit){
+function renderLeafTaskCard(x,t,nodeId,canSplit,expandable){
  const {preview:p,job:j,nonce}=x;
  const info=x.tasks[t.task-1],d=el('div',undefined,'task');
  d.dataset.nodeId=nodeId;
@@ -918,14 +945,13 @@ function renderLeafTaskCard(x,t,nodeId,canSplit){
   el('small',t.role+' · '+t.level+' · '+(p.manifest?.[t.task-1]||[p.targets[t.task-1]]).join('/')+(t.after.length?' · ↳'+t.after.join(','):'')+(info.privacy==='local_only'?' · 🔒':''),'task-meta')
  );
  head.append(mainInfo);
- if(!j){
-  const splitBtn=iconBtn('plus',canSplit?'自动细分任务 '+t.task:'已达 '+INPUT_LIMITS.maxTasks+' 项上限',async()=>{
+ if(!j&&canSplit){
+  const splitBtn=iconBtn('plus','展开主脑预置的 '+(expandable||'')+' 个细分支：'+t.task,async()=>{
    const res=await api('split_task',{id:p.planId,nonce,task:t.task});
    markTransition('split',p.planId,res.splitNodeId);
    pendingFocus={planId:p.planId,nodeId:res.splitNodeId,isUnsplit:false};
    await refresh();
   },'task-split-btn');
-  splitBtn.disabled=!canSplit;
   head.append(splitBtn);
  }
  d.append(head);
@@ -989,7 +1015,8 @@ function renderTreeNode(x,node,itemByTask,canSplit,opts={}){
  const {singleLevel=false,rootId=null}=opts;
  if(node.leafIndex!=null){
   const t=itemByTask.get(node.leafIndex);
-  return t?renderLeafTaskCard(x,t,node.id,canSplit):el('div');
+  const leafCanSplit=typeof canSplit==='function'?canSplit(node):canSplit;
+  return t?renderLeafTaskCard(x,t,node.id,leafCanSplit,node.expandable):el('div');
  }
  const branch=el('div',undefined,'task-branch');
  branch.dataset.nodeId=node.id;
@@ -1198,10 +1225,12 @@ function queue(){
  for(const x of list){
   const {preview:p,job:j,nonce}=x,params={id:p.planId,nonce};
   const itemByTask=new Map(p.items.map(t=>[t.task,t]));
-  const canSplit=!j&&p.items.length<INPUT_LIMITS.maxTasks;
   const tree=Array.isArray(x.taskTree)&&x.taskTree.length
    ?x.taskTree
    :p.items.map(t=>({id:'t'+t.task,leafIndex:t.task}));
+  // Split only expands the sub-branches the host model pre-authored (node.expandable).
+  // No preset children means no split button; the whole task stays with one model.
+  const canSplit=node=>!j&&Number(node?.expandable)>0;
   const hasSplit=planHasSplit(tree);
   if(!hasSplit)planViewMode.delete(p.planId);
   if(pendingFocus?.planId===p.planId){

@@ -90,10 +90,16 @@ function buildPoolStatusSnapshot({telemetry,ledgerView,profile,env=process.env,n
   const {pool,...item}=evaluatePoolEligibility({poolId:id,adapter,telemetry,ledgerView,profile,env,nowMs,pool:s.pools[id]??{},limits,profileCents});
   const families=snapshot?.pools?.[id]?.activeFamilies??[];
   const models=pool.models.filter(m=>families.some(f=>f.rawIds?.includes(m)||f.defaultSlug===m||f.familyId===m));
+  // Standby (legacy) families still exist upstream but are not auto-recommended.
+  // Surface them separately so the workbench can list every model the CLI reports,
+  // while routing keeps recommending active families only.
+  const standbyFamilies=snapshot?.pools?.[id]?.standbyFamilies??[];
+  const standbyModels=[...new Set(standbyFamilies.flatMap(f=>(f.rawIds?.length?f.rawIds:[f.defaultSlug]).filter(Boolean)))]
+   .filter(m=>pool.models.includes(m)&&!models.includes(m));
   if(!models.length&&item.eligible){
    item.eligible=false;item.blockers.push('no_models');item.message=reason(id,{},item.blockers);
   }
-  pools[id]={...item,models,modelCount:models.length};
+  pools[id]={...item,models,modelCount:models.length,standbyModels};
  }
  for(const [id,name,key] of [['ollama','Ollama','ollama'],['lmstudio','LM Studio','lms']]){
   const models=telemetry?.[id]?.models??telemetry?.localModels?.[key]??[];

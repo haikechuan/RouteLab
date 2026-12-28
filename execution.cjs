@@ -155,12 +155,27 @@ function snapshotFor(s,telemetry,ledgerView,nowMs){
  const enabledPools=new Set(R.all(s).filter(id=>s.pools[id].enabled&&A.isEnabled(A.get(id))));
  return K.dispatchSnapshot({telemetry,ledgerView,enabledPools,nowMs});
 }
+// A user override may target a legacy (standby) family the CLI still reports.
+// Promote exactly that family into the active list for this evaluation only;
+// automatic recommendations never see it.
+function promoteOverrideFamily(snapshot,override){
+ const pool=snapshot?.pools?.[override.poolId];
+ if(!pool)return snapshot;
+ const match=f=>f.familyId===override.modelId||(f.rawIds||[]).includes(override.modelId);
+ if((pool.activeFamilies||[]).some(match))return snapshot;
+ const hit=(pool.standbyFamilies||[]).find(match);
+ if(!hit)return snapshot;
+ return {...snapshot,pools:{...snapshot.pools,[override.poolId]:{...pool,
+  activeFamilies:[...(pool.activeFamilies||[]),{...hit,disposition:'active'}],
+  standbyFamilies:(pool.standbyFamilies||[]).filter(f=>f!==hit)}}};
+}
 function resolveRoutes(s,row,telemetry,snapshot,{previousRoute,escalate=0,taskMeta={},mode=s.mode,failureSummary}={}){
  const tier=['fast','standard','deep'][Math.min(2,Math.max(0,['easy','normal','hard'].indexOf(row.level)+escalate))];
  const roleIndex=typeof row.role==='number'?row.role:R.defaultRoles.indexOf(taskMeta.role);
  const task={...taskMeta,level:row.level,role:taskMeta.role??row.role,
   text:taskMeta.riskText??taskMeta.text??row.text??''};
  const userOverride=taskMeta.userOverride&&!previousRoute?taskMeta.userOverride:null;
+ if(userOverride)snapshot=promoteOverrideFamily(snapshot,userOverride);
  const policy={mode,...(userOverride?{allowUserOverrideBelowMinPass:true}:{}),constrain({poolSnap,family,modelId,effort}){
   const id=poolSnap.poolId,pool=s.pools[id],tel=poolTelemetry(telemetry,id);
   if(userOverride&&(id!==userOverride.poolId||modelId!==userOverride.modelId))return null;

@@ -16,6 +16,26 @@ const task=object({
  why:string(INPUT_LIMITS.maxWhyChars,0),after:{type:'array',items:{type:'integer',minimum:1,maximum:R.cap},maxItems:5,uniqueItems:true,description:'填写无环依赖编号，从 1 开始'}
 },['text','role','level','after']);
 const E=require('./execution.cjs');
+// 主脑预置分支：plan 的调用方（主脑）预先写好每个任务可展开的具体细分支。
+// 实验台只展示顶层，用户点开时才按预置展开；没有预置就不能再拆，也不再套模板自动拆。
+const PRESET_LIMITS=Object.freeze({minChildren:2,maxChildren:3,maxDepth:3,maxNodes:36});
+const childTask={
+ type:'object',
+ properties:{
+  text:{...string(INPUT_LIMITS.maxTaskChars),description:'细分支的具体交付内容（做什么、交付什么、验收点），不能只写模板标签。'},
+  role:{type:'string',enum:R.roles,description:'省略则沿用父任务角色。'},
+  level:{type:'string',enum:Object.values(R.levels),description:'省略则沿用父任务难度。'},
+  format:{type:'string',enum:E.formats,description:'省略则沿用父任务文件格式。'},
+  privacy:{type:'string',enum:['local_only','any'],description:'省略则沿用父任务隐私标签；不能比父任务更宽松。'},
+  sequential:{type:'boolean',description:'为 true 时，本细分支自己的 children 按顺序依赖执行。'},
+  children:{type:'array',minItems:PRESET_LIMITS.minChildren,maxItems:PRESET_LIMITS.maxChildren,items:{$ref:'#/$defs/childTask'},description:'可再预置下一层细分支，最多 '+PRESET_LIMITS.maxDepth+' 层。'}
+ },
+ required:['text'],
+ additionalProperties:false
+};
+task.properties.children={type:'array',minItems:PRESET_LIMITS.minChildren,maxItems:PRESET_LIMITS.maxChildren,items:{$ref:'#/$defs/childTask'},
+ description:'主脑预置的细分支（'+PRESET_LIMITS.minChildren+'–'+PRESET_LIMITS.maxChildren+' 项，可再嵌套，最多 '+PRESET_LIMITS.maxDepth+' 层，整份计划不超过 '+PRESET_LIMITS.maxNodes+' 个细分支）。用户不展开时本任务整项交给一个模型；点开时按这里预置的细分支执行。请写具体任务内容，不要写模板占位。'};
+task.properties.sequential={type:'boolean',description:'本任务的预置细分支是否按顺序依赖（默认并行）。'};
 const noFallback=' RouteLab 为唯一派单入口。禁止通过 Shell、外部工具或 API 直调 Agent、代替用户确认，或以重发规避拒绝。无法执行时停止并说明原因。';
 const typed=value=>({structuredContent:value,content:[{type:'text',text:JSON.stringify(value)}]});
 const actions=['execute','progress','cancel'].map((action,i)=>({
@@ -27,8 +47,8 @@ const actions=['execute','progress','cancel'].map((action,i)=>({
  annotations:{readOnlyHint:i===1,destructiveHint:false,openWorldHint:i===0},_meta:{'alma/outputSafetyMode':'exact'}
 }));
 const tools=[
- {name:'routelab_plan',description:'用户提出项目或分工需求时，先用当前会话模型判断难度。请为每项显式填写 after 数组，无前序依赖填 []。一次性提交全部 1–6 个子任务，覆盖所有实际工作。仅在单一需求时提交一项。每项给出角色、难度和前序依赖。插件只按本地资源返回分配建议，不调用模型或执行工作。请按编号解释建议与复核项。',
-  inputSchema:object({tasks:{type:'array',minItems:1,maxItems:R.cap,items:task},question:{...string(INPUT_LIMITS.maxQuestionChars,0),description:'仅填必须由用户澄清的一个疑问，不能填项目原文。没有问题请省略。'}},['tasks'])},
+ {name:'routelab_plan',description:'用户提出项目或分工需求时，先用当前会话模型判断难度。请为每项显式填写 after 数组，无前序依赖填 []。一次性提交全部 1–6 个子任务（顶层分支），覆盖所有实际工作。仅在单一需求时提交一项。每项给出角色、难度和前序依赖。每个任务可用 children 由你（主脑）预先写好可展开的 '+PRESET_LIMITS.minChildren+'–'+PRESET_LIMITS.maxChildren+' 个具体细分支（可再嵌套，最多 '+PRESET_LIMITS.maxDepth+' 层，整份计划不超过 '+PRESET_LIMITS.maxNodes+' 个细分支）；实验台只展示顶层，用户点开时才按你的预置展开，没预置就不能再拆。细分支要写清具体交付内容，不要写模板占位词。插件只按本地资源返回分配建议，不调用模型或执行工作。请按编号解释建议与复核项。',
+  inputSchema:{...object({tasks:{type:'array',minItems:1,maxItems:R.cap,items:task},question:{...string(INPUT_LIMITS.maxQuestionChars,0),description:'仅填必须由用户澄清的一个疑问，不能填项目原文。没有问题请省略。'}},['tasks']),$defs:{childTask}}},
  {name:'routelab_replan',description:'复用本进程已分析的子任务，重新读取本地资源配置并计算分配。无需再次分析；这不会修改额度。',
   inputSchema:object({planId:string(36,36)},['planId'])}
 ];
@@ -48,6 +68,27 @@ const restricted=[
  /\b(?:powershell|pwsh|cmd|bash|sh|zsh|dash|node|python\d?|perl)(?:\.exe)?\s+(?:[^\r\n]{0,80}\s)?[-/](?:[eilx]*c|k|e|command|encodedcommand|enc|file|eval)\b|\$\(|\b(?:invoke-expression|iex|start-process|curl|wget|rm|del|sudo|chmod)\s+[-/\w$]/i
 ];
 const unsafe=x=>restricted.some(re=>re.test(x));
+// Validate a host-authored preset subtree (children of one task) before it is stored.
+function checkPresetChildren(children,depth,counter,parentPrivacy,labels){
+ if(depth>PRESET_LIMITS.maxDepth)throw Error('细分支最多 '+PRESET_LIMITS.maxDepth+' 层。');
+ if(!Array.isArray(children)||children.length<PRESET_LIMITS.minChildren||children.length>PRESET_LIMITS.maxChildren)
+  throw Error('每层细分支须为 '+PRESET_LIMITS.minChildren+'–'+PRESET_LIMITS.maxChildren+' 项。');
+ for(const sub of children){
+  if(!record(sub)||!fields(sub,['text','role','level','format','privacy','sequential','children']))
+   throw Error('细分支只接受 text、role、level、format、privacy、sequential、children。');
+  if(typeof sub.text!=='string'||!sub.text.trim()||sub.text.length>INPUT_LIMITS.maxTaskChars)
+   throw Error('细分支描述须为 1–'+INPUT_LIMITS.maxTaskChars+' 字。');
+  if(unsafe(sub.text))throw Error('细分支请移除密钥、路径、URL 和命令，仅描述工作目标。');
+  if(sub.role!==undefined&&!labels.includes(sub.role))throw Error('细分支角色无效。');
+  if(sub.level!==undefined&&!Object.values(R.levels).includes(sub.level))throw Error('细分支难度无效。');
+  if(sub.format!==undefined&&!E.formats.includes(sub.format))throw Error('细分支文件格式不受支持。');
+  if(sub.privacy!==undefined&&!['any','local_only'].includes(sub.privacy))throw Error('细分支隐私标签无效。');
+  if(parentPrivacy==='local_only'&&sub.privacy==='any')throw Error('仅限本地任务拆分后不能放宽为云端可执行。');
+  if(sub.sequential!==undefined&&typeof sub.sequential!=='boolean')throw Error('细分支顺序标记无效。');
+  if(++counter.n>PRESET_LIMITS.maxNodes)throw Error('细分支总数超过 '+PRESET_LIMITS.maxNodes+' 项上限。');
+  if(sub.children!==undefined)checkPresetChildren(sub.children,depth+1,counter,sub.privacy??parentPrivacy,labels);
+ }
+}
 function workflowTool(){
  const {actions,formats}=require('./workflow-control.cjs');
  const value=string(64,64);
@@ -102,50 +143,9 @@ function session(opts={}){
   }
   return true;
  }
- const AUTO_SPLIT_TEMPLATES={
-  frontend:['核心交互与逻辑','页面结构与样式渲染'],
-  backend:['数据模型与接口契约','业务逻辑与边界校验'],
-  coding:['核心函数与数据结构','边界校验与模块导出'],
-  architecture:['模块边界与接口设计','风险点与落地方案审查'],
-  review:['逻辑与边界缺陷核查','安全与回归风险验收'],
-  testing:['核心路径测试用例','异常边界与回归验证'],
-  docs:['结构大纲与核心说明','示例补充与校对润色']
- };
- function autoSplitPart(part,labels,maxSub){
-  const cap=Math.min(3,maxSub);
-  const rawText=String(part.text||'').trim().replace(/[。\s]+$/,'');
-  const clauses=rawText.split(/[；;。\n]+/)
-   .map(s=>s.trim().replace(/^[\s—\-·]+/,''))
-   .filter(s=>s.length>=4);
-  if(clauses.length>=2&&clauses.length<=cap){
-   return clauses.map(clause=>{
-    const roleIdx=R.guessRole(clause);
-    const det=R.detect(clause);
-    return {
-     text:clause.slice(0,INPUT_LIMITS.maxTaskChars),
-     role:labels[roleIdx]??labels[part.role],
-     level:R.levels[det.level]??R.levels[part.level],
-     format:part.format??'md',
-     privacy:part.privacy??'any'
-    };
-   });
-  }
-  const stem=rawText.replace(/\s*—\s*[^—]{2,24}$/,'').trim()||rawText;
-  const suffixes=AUTO_SPLIT_TEMPLATES[part.roleKey]||['模块实现 · 一','集成校验 · 二'];
-  const subLevel=part.level==='hard'?'normal':part.level;
-  const maxBody=Math.max(20,INPUT_LIMITS.maxTaskChars-16);
-  const trimmed=stem.length>maxBody?stem.slice(0,maxBody)+'…':stem;
-  return suffixes.map(tag=>({
-   text:trimmed+' — '+tag,
-   role:labels[part.role],
-   level:R.levels[subLevel]??R.levels[part.level],
-   format:part.format??'md',
-   privacy:part.privacy??'any'
-  }));
- }
  function ensureTaskTree(data){
   if(!Array.isArray(data.taskTree)||!data.taskTree.length){
-   data.taskTree=data.parts.map((_,i)=>({id:'n'+(i+1),leafIndex:i+1,children:null}));
+   data.taskTree=data.parts.map((_,i)=>({id:'n'+(i+1),leafIndex:i+1,children:null,...(data.parts[i].preset?{preset:data.parts[i].preset}:{})}));
    data._nextNodeId=data.parts.length;
   }
   if(!Number.isInteger(data._nextNodeId))data._nextNodeId=data.taskTree.length;
@@ -194,15 +194,27 @@ function session(opts={}){
   const data=saved.get(planId);
   if(!data?.parts?.length)throw Error('没有此计划。请使用本进程返回的 planId。');
   if(!Number.isInteger(taskNum)||taskNum<1||taskNum>data.parts.length)throw Error('无效任务编号。');
-  const maxSub=R.cap-data.parts.length+1;
-  if(maxSub<2)throw Error('单轮最多 '+R.cap+' 项任务，已达上限。');
+  const tree=ensureTaskTree(data);
+  const parent=data.parts[taskNum-1];
+  const targetNode=findLeafNode(tree,taskNum);
+  if(!targetNode)throw Error('未找到可拆分的任务节点。');
+  const preset=targetNode.preset&&Array.isArray(targetNode.preset.items)&&targetNode.preset.items.length?targetNode.preset:null;
+  let rawSubs,branchLeaves=null;
+  if(subTasks==null){
+   // Expand only the host-authored preset children; there is no template fallback.
+   if(!preset)throw Error('主脑未为该任务预设细分支，不能拆分。');
+   rawSubs=preset.items;
+   sequential=sequential||Boolean(preset.sequential);
+  }else{
+   // Operator-supplied explicit split: bounded by the per-branch leaf cap.
+   const branchRoot=tree.find(node=>collectLeafIndices(node).includes(taskNum));
+   branchLeaves=branchRoot?collectLeafIndices(branchRoot).length:1;
+   if(R.cap-branchLeaves+1<2)throw Error('该分支已拆到 '+R.cap+' 项上限。');
+   rawSubs=subTasks;
+  }
   const loaded=B.resources({profile:opts.profile,telemetry:opts.telemetry,nowMs:opts.clock?.()});
   const labels=R.roleNames(loaded.s);
   const roleIds=loaded.s.roleIds||R.defaultRoles;
-  const parent=data.parts[taskNum-1];
-  const tree=ensureTaskTree(data);
-  const targetNode=findLeafNode(tree,taskNum);
-  if(!targetNode)throw Error('未找到可拆分的任务节点。');
   const snapshot={
    text:parent.text,
    role:parent.role,
@@ -212,12 +224,14 @@ function session(opts={}){
    levelLabel:R.levels[parent.level],
    format:parent.format??'md',
    privacy:parent.privacy??'any',
+   ...(preset?{preset:structuredClone(preset)}:{}),
    ...(parent.userOverride?{userOverride:{poolId:parent.userOverride.poolId,modelId:parent.userOverride.modelId}}:{})
   };
-  const rawSubs=subTasks==null?autoSplitPart({...parent,roleKey:parent.roleKey??roleIds[parent.role]},labels,maxSub):subTasks;
   if(!Array.isArray(rawSubs)||rawSubs.length<2)throw Error('请至少拆分为 2 个子任务。');
-  const nextTotal=data.parts.length-1+rawSubs.length;
-  if(nextTotal>R.cap)throw Error('单轮最多 '+R.cap+' 项任务，当前拆分后共 '+nextTotal+' 项。');
+  if(branchLeaves!==null){
+   const nextBranchLeaves=branchLeaves-1+rawSubs.length;
+   if(nextBranchLeaves>R.cap)throw Error('单支最多 '+R.cap+' 项任务，当前分支拆分后共 '+nextBranchLeaves+' 项。');
+  }
   const m=rawSubs.length,delta=m-1;
   const levelMap=Object.fromEntries(Object.entries(R.levels).map(([k,v])=>[v,k]));
   const normalizedSubs=rawSubs.map((sub,j)=>{
@@ -260,10 +274,17 @@ function session(opts={}){
    part.constraintIR=R.extractTaskConstraintIR(part,{taskId:row.index+1,tieRank:ranks[row.index],estimatedTokens:row.n});
   }
   data.parts=nextParts;
-  const newChildren=normalizedSubs.map(()=>({id:'n'+(++data._nextNodeId),leafIndex:null,children:null}));
+  const newChildren=normalizedSubs.map((_,j)=>{
+   const sub=rawSubs[j];
+   const node={id:'n'+(++data._nextNodeId),leafIndex:null,children:null};
+   if(sub&&Array.isArray(sub.children)&&sub.children.length)
+    node.preset={items:structuredClone(sub.children),sequential:sub.sequential===true};
+   return node;
+  });
   targetNode.snapshot=snapshot;
   targetNode.leafIndex=null;
   targetNode.children=newChildren;
+  if(targetNode.preset)delete targetNode.preset;
   reindexTaskTree(tree);
   return {count:normalizedSubs.length,splitNodeId:targetNode.id,childIds:newChildren.map(c=>c.id)};
  }
@@ -324,6 +345,7 @@ function session(opts={}){
   data.parts=nextParts;
   node.children=null;
   delete node.snapshot;
+  if(snap.preset)node.preset=snap.preset;
   reindexTaskTree(tree);
   return {restoredNodeId:node.id,taskNum:startLeaf,removedCount};
  }
@@ -390,13 +412,20 @@ function session(opts={}){
   let data,planId;
   if(name==='routelab_plan'){
    if(!fields(args,['tasks','question'])||!Array.isArray(args.tasks)||
-      args.tasks.some(t=>!fields(t,['text','role','level','why','after','privacy',...(opts.runner?['format']:[])])||
+      args.tasks.some(t=>!fields(t,['text','role','level','why','after','privacy','children','sequential',...(opts.runner?['format']:[])])||
         (t.why!==undefined&&(typeof t.why!=='string'||t.why.length>INPUT_LIMITS.maxWhyChars))||
-        (t.after!==undefined&&(!Array.isArray(t.after)||new Set(t.after).size!==t.after.length)))||
-      (args.question!==undefined&&(typeof args.question!=='string'||args.question.length>INPUT_LIMITS.maxQuestionChars)))throw Error('只接受任务、角色、难度、依据、依赖和待确认问题。');
+        (t.after!==undefined&&(!Array.isArray(t.after)||new Set(t.after).size!==t.after.length))||
+        (t.sequential!==undefined&&typeof t.sequential!=='boolean'))||
+      (args.question!==undefined&&(typeof args.question!=='string'||args.question.length>INPUT_LIMITS.maxQuestionChars)))throw Error('只接受任务、角色、难度、依据、依赖、预置细分支和待确认问题。');
    const long=args.tasks.findIndex(t=>typeof t.text==='string'&&t.text.length>task.properties.text.maxLength);
    if(long!==-1)throw Error('第 '+(long+1)+' 项 text 超过 500 字，请保留接口和验收条件，压缩后重新提交计划。');
-   data=R.parseAdvice(JSON.stringify(args),labels);
+   const presetCounter={n:0};
+   args.tasks.forEach((t,i)=>{
+     if(t.children!==undefined)checkPresetChildren(t.children,1,presetCounter,t.privacy??'any',labels);
+     else if(t.sequential===true)throw Error('第 '+(i+1)+' 项设置了 sequential，但没有 children 细分支。');
+   });
+   // parseAdvice only reads the top-level task fields; strip presets so its 8,000-char input cap covers real task text.
+   data=R.parseAdvice(JSON.stringify({...args,tasks:args.tasks.map(({children,sequential,...rest})=>rest)}),labels);
    const invalid=data.parts.findIndex(t=>unsafe(t.text)||unsafe(t.advice));
    if(invalid>=0||unsafe(data.question))throw Error((invalid>=0?'第 '+(invalid+1)+' 项':'澄清问题')+'请移除密钥、路径、URL 和命令，仅描述工作目标。');
    data.parts.forEach(p=>{p.roleKey=roleIds[p.role]});
@@ -404,6 +433,10 @@ function session(opts={}){
      const fmt=args.tasks[i].format??'md';
      if(!E.formats.includes(fmt))throw Error('不支持的文件类型。');
      p.format=fmt;
+   });
+   data.parts.forEach((p,i)=>{
+     const raw=args.tasks[i].children;
+     if(Array.isArray(raw)&&raw.length)p.preset={items:structuredClone(raw),sequential:args.tasks[i].sequential===true};
    });
    const ranks=R.tieRanks(data.parts);
    for(const row of R.describe({...loaded.s,parts:data.parts})){
@@ -420,6 +453,10 @@ function session(opts={}){
    }
   }
   const answer=B.advise(data,{...current,planId,isReplan:name==='routelab_replan'},loaded);
+  if(Array.isArray(answer.items))answer.items.forEach((it,i)=>{
+   const preset=data.parts[i]?.preset;
+   if(preset?.items?.length)it.expandable=preset.items.length;
+  });
   if(!saved.has(planId)){
    if(!opts.runner){
     data.parts=data.parts.map(({constraintIR:ir})=>({
@@ -427,7 +464,7 @@ function session(opts={}){
      privacy:ir.privacy,after:ir.dependencies,text:'',tokens:ir.tinyTokens?500:null
     }));
    }
-   data.taskTree=data.parts.map((_,i)=>({id:'n'+(i+1),leafIndex:i+1,children:null}));
+   data.taskTree=data.parts.map((_,i)=>({id:'n'+(i+1),leafIndex:i+1,children:null,...(data.parts[i].preset?{preset:data.parts[i].preset}:{})}));
    data._nextNodeId=data.parts.length;
    saved.set(planId,data);
    if(saved.size>16)saved.delete(saved.keys().next().value);
@@ -482,8 +519,8 @@ function session(opts={}){
      t=structuredClone(t);const role=t.inputSchema.properties.tasks.items.properties.role;
      role.enum=discoverRoles();role.description=R.roleGuide(role.enum)+'。按交付物选一个角色，简单翻译和摘要优先轻档。';
      if(opts.runner)t.description=opts.onPlan
-      ?'在受控入口提交 1 至 6 项任务，逐项填写 after 与白名单 format。规划本身不执行。返回里的 userAction 是给使用者看的待办，请原样转告：由使用者本人在独立实验台页面确认这份计划；确认后实验台会自动派单，不需要再调用 routelab_execute，用 routelab_progress 查询即可。未确认时等待，不能替用户操作。'
-      :'在受控入口提交 1 至 6 项任务，逐项填写 after 与白名单 format。规划本身不执行。由本人独立批准，使用 routelab_execute 请求执行、routelab_progress 核对。未批准时等待，不能替用户操作。';
+      ?'在受控入口提交 1 至 6 项任务（顶层分支），逐项填写 after 与白名单 format。可用 children 由你（主脑）为任务预置 2–3 个具体细分支（可再嵌套，最多 3 层，整份计划不超过 36 个细分支）；实验台只展示顶层，用户点开时才按预置展开，没预置就不能再拆。细分支要写清具体交付内容，不要写模板占位。规划本身不执行。返回里的 userAction 是给使用者看的待办，请原样转告：由使用者本人在独立实验台页面确认这份计划；确认后实验台会自动派单，不需要再调用 routelab_execute，用 routelab_progress 查询即可。未确认时等待，不能替用户操作。'
+      :'在受控入口提交 1 至 6 项任务（顶层分支），逐项填写 after 与白名单 format。可用 children 由你（主脑）为任务预置 2–3 个具体细分支（可再嵌套，最多 3 层，整份计划不超过 36 个细分支）；实验台只展示顶层，用户点开时才按预置展开，没预置就不能再拆。规划本身不执行。由本人独立批准，使用 routelab_execute 请求执行、routelab_progress 核对。未批准时等待，不能替用户操作。';
      if(opts.runner)t.inputSchema.properties.tasks.items.properties.format={type:"string",enum:E.formats,description:'单文件后缀，或 web（三个静态文件）、android（三个源码片段）。仅生成文件，不能自行构建、安装或修改现有目录。'};
     }
     return {...t,description:t.description+' 规划本身不调用外部工作模型。'+noFallback+(opts.preview?' 自动更新本机分工快照。':''),
