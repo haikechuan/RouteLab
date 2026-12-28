@@ -6,7 +6,7 @@ const assert=require('node:assert/strict'),R=require('./router.js');
 const {createInterface}=require('node:readline');
 const {childEnv}=require('./probes.cjs');
 const env=childEnv();
-const adapterFiles=['agent.ts','cli.cjs','router.js','bridge.cjs','telemetry.cjs','probes.cjs','package.json'];
+const adapterFiles=['agent.ts','cli.cjs','router.js','reason-catalog.js','freshness.cjs','bridge.cjs','telemetry.cjs','probes.cjs','package.json'];
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'routelab-'));
 const host=process.argv[2]?path.resolve(process.argv[2]):null;
 const profile=path.join(temp,'sample.profile.json');

@@ -43,7 +43,23 @@
   }
   return [...best.values()];
  }
- const api=Object.freeze({INPUT_LIMITS,REASON_CATALOG,resolveReason,dedupeReasons});
+ function suggestedFormats(text){
+  const found=[];
+  if(/python|\.py\b/i.test(text))found.push('py');
+  if(/node(?:\.js)?|javascript|浏览器脚本/i.test(text))found.push('js');
+  if(/json/i.test(text))found.push('json');
+  if(/android|安卓/i.test(text))found.push('android');
+  if(/网页|网站/i.test(text))found.push('html','web');
+  return found;
+ }
+ function targetNames(formats,bundles){
+  return formats.map((ext,i)=>{
+   const base='task'+(i+1);
+   if(Object.hasOwn(bundles,ext))return bundles[ext].map(file=>base+'-'+ext+'/'+file);
+   return [(ext==='html'&&formats.indexOf(ext)===i?'index':base)+'.'+ext];
+  });
+ }
+ const api=Object.freeze({INPUT_LIMITS,suggestedFormats,targetNames,REASON_CATALOG,resolveReason,dedupeReasons});
  if(typeof module!=='undefined'&&module.exports)module.exports=api;
  else root.RouteLabReasonCatalog=api;
 })(globalThis);

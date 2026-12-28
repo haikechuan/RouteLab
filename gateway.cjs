@@ -1,4 +1,5 @@
 'use strict';
+// --config --gateway forwards to the running console. Set login flags on the console before launch.
 // Minimal host adapter. No shell, model credentials, approval or local execution fallback.
 const fs=require('node:fs'),net=require('node:net'),path=require('node:path');
 const {createHash}=require('node:crypto');

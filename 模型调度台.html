@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-OD2MLv3POHZ9nkEhtjO3FK37isdG0pZlUYs7JtgruE4=' 'sha256-5WcyOb65ub4vW6tbBZagPIBLiY6hD3/zr2X8qrzd1zE=' 'sha256-G2m8EQ8tRsunQTY9e5sYiUE+t+LnJ7wnWVPw7HSTMwA='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-bSVznDJ1uu3UgC5DX1UfyTASX+M7QGADwldeGNtW5q8=' 'sha256-SefpyYGxK4bmEwg72sz6QWxXW9ObqcgZYMNYQmZUzUk=' 'sha256-G2m8EQ8tRsunQTY9e5sYiUE+t+LnJ7wnWVPw7HSTMwA='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>RouteLab · 模型调度台</title>
 <style>
 *{box-sizing:border-box}
@@ -384,7 +384,23 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
   }
   return [...best.values()];
  }
- const api=Object.freeze({INPUT_LIMITS,REASON_CATALOG,resolveReason,dedupeReasons});
+ function suggestedFormats(text){
+  const found=[];
+  if(/python|\.py\b/i.test(text))found.push('py');
+  if(/node(?:\.js)?|javascript|浏览器脚本/i.test(text))found.push('js');
+  if(/json/i.test(text))found.push('json');
+  if(/android|安卓/i.test(text))found.push('android');
+  if(/网页|网站/i.test(text))found.push('html','web');
+  return found;
+ }
+ function targetNames(formats,bundles){
+  return formats.map((ext,i)=>{
+   const base='task'+(i+1);
+   if(Object.hasOwn(bundles,ext))return bundles[ext].map(file=>base+'-'+ext+'/'+file);
+   return [(ext==='html'&&formats.indexOf(ext)===i?'index':base)+'.'+ext];
+  });
+ }
+ const api=Object.freeze({INPUT_LIMITS,suggestedFormats,targetNames,REASON_CATALOG,resolveReason,dedupeReasons});
  if(typeof module!=='undefined'&&module.exports)module.exports=api;
  else root.RouteLabReasonCatalog=api;
 })(globalThis);
@@ -482,7 +498,8 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
     hard:['复杂项目','优化前端大规模渲染性能；设计分布式事务；重构多线程调度算法'],
     math:['单个小任务','计算 1+1 等于多少']
   };
-  const cap=6;
+  const {INPUT_LIMITS}=typeof module!=='undefined'&&module.exports?require('./reason-catalog.js'):root.RouteLabReasonCatalog;
+  const cap=INPUT_LIMITS.maxTasks;
   const all=s=>Object.keys(s.pools);
   const api=(s,id)=>s.pools[id].kind==='api';
   const name=(s,id)=>names[id]||s.pools[id]?.name||'未知模型';
@@ -862,7 +879,7 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
     const parts=data.tasks.map((t,i)=>{
       const exact=labels.indexOf(t?.role);
       const role=exact>=0?exact:oldLabels.indexOf(t?.role), level=Object.keys(levels).find(k=>levels[k]===t?.level);
-      if(role<0||!level||typeof t.text!=='string'||!t.text.trim()||t.text.length>500)throw Error('第 '+(i+1)+' 项的内容、角色或难度不符合格式。');
+      if(role<0||!level||typeof t.text!=='string'||!t.text.trim()||t.text.length>INPUT_LIMITS.maxTaskChars)throw Error('第 '+(i+1)+' 项的内容、角色或难度不符合格式。');
       let after=t.after??[];
       // Only infer unequivocal "all preceding" references when the host omitted after.
       const evidence=t.text+' '+(typeof t.why==='string'?t.why:'');
@@ -873,10 +890,10 @@ html.dark{color-scheme:dark;--ink:#ecf2fc;--line:#3a4761;--muted:#b8c5dc;--wash:
       }
       if(!Array.isArray(after)||!after.every(n=>Number.isInteger(n)&&n>=1&&n<=data.tasks.length))throw Error('无效依赖');
       if(t.privacy!==undefined&&!['any','local_only'].includes(t.privacy))throw Error('无效隐私标签');
-      return {text:t.text.trim(),role,level,tokens:null,...(t.privacy?{privacy:t.privacy}:{}),advice:typeof t.why==='string'?t.why.trim().slice(0,80):'',after:[...new Set(after)]};
+      return {text:t.text.trim(),role,level,tokens:null,...(t.privacy?{privacy:t.privacy}:{}),advice:typeof t.why==='string'?t.why.trim().slice(0,INPUT_LIMITS.maxWhyChars):'',after:[...new Set(after)]};
     });
     topology(parts);
-    return {parts,question:typeof data.question==='string'?data.question.trim().slice(0,200):''};
+    return {parts,question:typeof data.question==='string'?data.question.trim().slice(0,INPUT_LIMITS.maxQuestionChars):''};
   }
   function quote(s,t,id,info,c=settings(s)) {
     const local=s.pools[id].kind==='local';

@@ -4,6 +4,8 @@ const {parseArgs}=require('node:util');
 const {version}=require('./package.json');
 
 const help='RouteLab '+version+'\n'+
+  '  node cli.cjs --doctor [--json] [--profile 文件] [--registry 文件] [--alma]\n'+
+  '  看建议 --config --live | 网页审批 --config --gateway | 受控写文件 --config --execute 已有目录 | 只读分工快照 --config --board --live\n'+
   '任务正文仅从 UTF-8 标准输入读取，最多 1800 字。\n'+
   '  echo "1+1" | node cli.cjs --demo\n'+
   '  node cli.cjs [--stdin] [--live | --verified-only] [--profile 文件]\n'+
@@ -28,7 +30,7 @@ function options(args){
  let parsed;
  try{
   parsed=parseArgs({args,strict:true,allowPositionals:false,tokens:true,options:{
-   help:{...flag,short:'h'},version:{...flag,short:'v'},demo:flag,live:flag,'verified-only':flag,
+   doctor:flag,json:flag,help:{...flag,short:'h'},version:{...flag,short:'v'},demo:flag,live:flag,'verified-only':flag,
    profile:{type:'string'},stdin:flag,scan:flag,desktop:flag,config:flag,codex:flag,dsh:flag,
    board:flag,alma:flag,gateway:flag,execute:{type:'string'},autoloop:{type:'string'},
    'fact-requests':flag,'apply-fact-proposal':{type:'string'},'confirm-diff':{type:'string'},
@@ -44,6 +46,8 @@ function options(args){
  const {values:v,tokens}=parsed;
  const names=tokens.filter(t=>t.kind==='option').map(t=>t.name);
  if(new Set(names).size!==names.length)throw Error('不允许重复指定参数。');
+ if(v.json&&!v.doctor)throw Error('--json 仅与 --doctor 合用。');
+ if(v.doctor&&names.some(n=>!['doctor','json','profile','registry','alma'].includes(n)))throw Error('--doctor 只允许配合 --json、--profile、--registry 或 --alma。');
  if(v.help||v.version||v.autoloop!==undefined||v['feedback-plan-stats']!==undefined){
   if(names.length!==1)throw Error('帮助、版本、宿主模式与纯规划统计开关必须单独使用。');
   if(v['feedback-plan-stats']!==undefined&&!['status','on','off','reset'].includes(v['feedback-plan-stats']))
@@ -102,8 +106,9 @@ function config(v){
 }
 
 function checkedText(text){
+ const {INPUT_LIMITS}=require('./reason-catalog.js');
  const value=text.trim();
- if(!value||value.length>1800||value.includes('\0'))throw Error('请提供 1 至 1800 字的 UTF-8 任务正文。');
+ if(!value||value.length>INPUT_LIMITS.maxBriefChars||value.includes('\0'))throw Error('请提供 1 至 1800 字的 UTF-8 任务正文。');
  return value;
 }
 async function stdin(){
@@ -169,6 +174,11 @@ async function plan(v){
 const regOpts=v=>({...(v.registry?{registryPath:v.registry}:{}),...(v['snapshot-dir']?{snapshotDir:v['snapshot-dir']}:{})});
 async function main(args){
  const v=options(args);
+ if(v.doctor){
+  const doctor=require('./doctor.cjs');
+  const report=await doctor.inspect(v);
+  return v.json?JSON.stringify(report,null,2):doctor.format(report);
+ }
  if(v.help)return help;
  if(v.version)return version;
  if(v['feedback-plan-stats']!==undefined){

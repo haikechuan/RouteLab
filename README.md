@@ -4,7 +4,7 @@ RouteLab 把同一批子任务分配给本机可用的 Coding Agent。当前会�
 
 本版内置[七种角色与旧配置迁移](调度规则说明.md)，每轮最多六项任务。支持[单池单次放行](EXECUTION.md)和[分池账本](LEDGER.md)。DeepSeek Harness 的登录与独立余额查询需分别核对，详见[适配器说明](ADAPTERS.md)。首次试用请指定独立的 `ROUTELAB_HOME`，避免新旧服务共写同一账本。
 
-**v1.1.0 正式版** · [运行版本](package.json) · [版本变化与回档](CHANGELOG.md) · [下阶段清单](NEXT.md) · [测试数据和下一步](验证报告.md) · [v1.1.0 基准原始数据](bench/results.json)
+**v1.2.0 本地候选版** · [运行版本](package.json) · [版本变化与回档](CHANGELOG.md) · [下阶段清单](NEXT.md) · [测试数据和下一步](验证报告.md) · [离线基准原始数据](bench/results.json)
 
 本版使用离线样例验证。以下 v1.0.0 实机记录只说明历史验证范围。
 
@@ -18,9 +18,24 @@ RouteLab 把同一批子任务分配给本机可用的 Coding Agent。当前会�
 
 如需保留自己的逐次回执，请先将 `model-registry.json` 复制到仓库外的私有目录，将 `ROUTELAB_MODEL_REGISTRY` 设为副本的绝对路径。验证和运行时使用同一副本。`--verify-model` 会把精确用量写入所选注册表。发布前运行 `node --test test/regression-wave2-registry-canary.test.cjs`，检查公开副本是否混入私人读数。
 
+## 先选使用目标
+
+在项目目录运行 `node cli.cjs --doctor`，对照 Node、CLI 启动路径和数据目录。需要机器可读的自检结果时加 `--json`。自检不启动外部工作模型，原生模块能静态识别时会核对 ABI。标注“待本人核验”的登录与执行能力仍需操作人检查。
+
+| 使用目标 | 打印 MCP 配置 | 使用方式 |
+| --- | --- | --- |
+| 只看分工建议 | `node cli.cjs --config --live` | 按探测结果规划，无法执行 |
+| 网页审批 | `node cli.cjs --config --gateway` | 先启动实验台，再从同一数据目录连接 |
+| 受控写文件 | `node cli.cjs --config --execute 已有独立目录` | 使用者独立授权，只向指定目录写入 |
+| 分工快照 | `node cli.cjs --config --board --live` | 只读显示原计划，可切换到模拟试算 |
+
+网关与快照参数互斥。纯规划与受控模式各自的分工页面保留任务编号和脱敏约束，澄清原文只在原会话中显示。旧格式缺少约束时请重新规划。快速派单与协同工作流使用不同宿主连接，移除卡片、过期或取消均不解锁模式。
+
 ## 本机实验台
 
-下载并解压完整源码，使用 Node.js 24 或更新版本，无需安装依赖。Windows 双击 [启动RouteLab.cmd](启动RouteLab.cmd)，也可在项目根目录运行 `node local-server.cjs`，用本机浏览器打开终端显示的私有链接。只读探测后可加载 AA 示例、模拟分工或按本机资源规划。真实请求由操作人在独立页面核对后单独批准，关闭终端会停止服务。详见[共享预算与恢复](LEDGER.md)。
+下载并解压完整源码，使用 Node.js 24 或更新版本，无需安装依赖。Windows 双击 [启动RouteLab.cmd](启动RouteLab.cmd)，也可在项目根目录运行 `node local-server.cjs`。Windows 会打开操作页。按 O 可再次打开，按 Ctrl+C 安全停服。若已有实例，请回到原终端。其他系统仅提供本机服务提示，终端不会输出授权链接。只读探测后可加载 AA 示例、模拟分工或按本机资源规划。真实请求由操作人在独立页面核对后单独批准，关闭终端会停止服务。详见[共享预算与恢复](LEDGER.md)。
+
+登录声明与预算设置由实验台启动时的环境决定。只给 `gateway.cjs` 设置变量不会改变已运行的实例。声明登录仅表示本人确认。
 
 推荐用 `node cli.cjs --config --gateway` 生成连接本机实验台的配置。不同宿主在相同数据目录下共用预算和统一派单入口。网关也支持 JSON 标准输入。接入步骤见[宿主契约](HARNESS.md)。
 

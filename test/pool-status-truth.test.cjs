@@ -46,3 +46,14 @@ test('dynamic adapters appear without a client whitelist',t=>{
  const p=build({telemetry:tel}).fixturealt;
  assert.equal(p.detected,true);assert.equal(p.eligible,false);assert.equal(p.name,'Fixture');
 });
+
+test('zero global headroom, unlimited global budget and frozen shared groups are separate',()=>{
+ const nowMs=Date.now(),telemetry={...inventory(),at:new Date(nowMs).toISOString()};
+ const view={pools:{codex:{remaining:{calls:4,tokens:80000}}},global:{remaining:{calls:null,tokens:null}},poolGroups:{codex:'shared'}};
+ const status=()=>build({telemetry,ledgerView:view,nowMs}).codex;
+ assert(status().eligible);
+ view.global.remaining.calls=0;assert(status().blockers.includes('quota_exhausted'));
+ view.global.remaining.calls=null;
+ view.budgetGroups={shared:{frozen:true}};view.blockedGroups=['shared'];
+ assert(!status().eligible);assert.equal(status().blockers[0],'budget_group_frozen');
+});

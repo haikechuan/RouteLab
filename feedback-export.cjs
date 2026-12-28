@@ -1471,7 +1471,20 @@ function exportFeedbackToDir({
   };
 }
 
+// Use the same journal verifier as export. No openLedger/change, opt-in or mkdir.
+function inspectFeedbackState({ledgerDir=path.join(home(),'ledger'),optInFile=defaultOptInFile()}={}){
+  try {
+    if(readJournalReadOnly(ledgerDir).exists)return 'has_receipts';
+  } catch(err) {
+    if(err.code==='LEDGER_CORRUPT')return 'ledger_corrupted';
+    throw err;
+  }
+  const counts=managePlanOnlyOptIn({op:'status',filePath:optInFile});
+  return counts.totalPlanRequests>0?'plan_only_stats':'never_executed';
+}
+
 module.exports = {
+  inspectFeedbackState,
   SCHEMA_VERSION,
   SUMMARY_VERSION,
   OPTIN_SCHEMA_VERSION,

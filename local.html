@@ -11,9 +11,11 @@
 <body>
 <header><div class="wrap head">
  <div class="brand"><b aria-hidden="true">R</b> RouteLab <span>本机实验台</span></div>
+ <span id="runtime" class="pill">连接中</span>
  <div class="bar"><span class="lamp" id="connection">连接中</span><button class="quiet" id="export-feedback">导出反馈</button><button id="scan">刷新额度</button></div>
 </div></header>
 <main class="wrap">
+ <section id="host-info" aria-live="polite"><b id="host-state"></b><small id="data-root"></small></section>
  <div class="bar title"><h1>可用资源与各池独立剩余</h1><small id="scanned">等待本机探测</small></div>
  <section id="resources" aria-label="本机资源"></section>
  <section class="budget" aria-label="共享预算">
@@ -27,8 +29,13 @@
   <section class="panel">
    <div class="bar title"><h2>新建计划</h2><button class="quiet" id="sample">载入 AA 示例</button></div>
    <label for="brief">项目需求</label>
-   <textarea id="brief" rows="3" maxlength="1800" placeholder="输入需求或按行列出任务，最多六项。"></textarea>
+   <textarea id="brief" rows="3" placeholder="输入需求或按行列出任务，最多六项。"></textarea>
    <div class="bar"><small>使用本地规则拆分，可逐项修改。</small><button id="split">拆分任务</button></div>
+   <small id="brief-count"></small>
+   <div id="draft-warning" class="message" hidden>
+    <strong>需求已变更，原拆分待更新</strong>
+    <div class="bar"><button id="keep">保留当前手调任务</button><button id="resplit">按新需求重新拆分</button></div>
+   </div>
    <div id="draft"></div>
    <div class="bar actions"><button id="demo">模拟预览</button><button class="primary" id="plan">用本机额度规划</button></div>
    <div id="trial"></div>
@@ -41,13 +48,15 @@
   </section>
  </div>
  <details class="help"><summary>如何让不同宿主共用这个入口</summary>
+ <p>只看分工建议用 <code>node cli.cjs --config --live</code>网页审批用 <code>node cli.cjs --config --gateway</code>受控写文件用 <code>node cli.cjs --config --execute 已有独立目录</code>离线分工快照用 <code>node cli.cjs --config --board --live</code></p>
+ <p>先运行 <code>node cli.cjs --doctor</code>核对数据目录。登录确认变量应在启动实验台前设置，单独配置 gateway.cjs 不会影响已经运行的实验台。</p>
  <p>保持实验台运行，在相同用户和数据目录下使用以下任一命令生成宿主配置。只有任务和状态进入宿主通道，真实执行需要你在本页核对并批准。</p>
  <code>node cli.cjs --config --gateway</code><code>node cli.cjs --codex --gateway</code><code>node cli.cjs --dsh --gateway</code>
  <p>未提供 MCP 的宿主可向 node gateway.cjs --submit --wait 的标准输入发送任务 JSON。协同审校可使用同一连接的 routelab_workflow 或 node gateway.cjs --workflow。请在宿主侧关闭独立终端、其他 Agent 和外部 API 直调权限。独立于 RouteLab 的外部消费无法自动归属。</p>
  </details>
  <footer id="folder"></footer>
 </main>
-<dialog id="flow-review"><div id="flow-scope"></div></dialog>
+<dialog id="flow-review"><p class="replay-warning" hidden>离线回放 · 合成数据</p><div id="flow-scope"></div></dialog>
 <dialog id="feedback-dialog">
  <h2>导出使用反馈</h2>
  <p>默认摘要只显示调用次数和质量覆盖区间。仅保存到本机，不自动发送。公开反馈请只写问题描述。</p>
@@ -73,9 +82,10 @@
  <div class="bar actions"><button id="fb-close" type="button">关闭</button><button id="fb-save" type="button" class="primary" disabled>保存到本机目录</button></div>
 </dialog>
 <dialog id="review">
- <h2>确认一次真实执行</h2>
+ <p class="replay-warning" hidden>离线回放 · 合成数据</p>
+ <h2 id="review-title">确认一次真实执行</h2>
  <div id="scope"></div>
- <p>任务内容和所需的前置文件可能发送给云端执行器，消耗订阅或 API 额度。执行中可能改派或重试。取消无法撤回已提交的调用。</p>
+ <p id="review-caution">任务内容和所需的前置文件可能发送给云端执行器，消耗订阅或 API 额度。执行中可能改派或重试。取消无法撤回已提交的调用。</p>
  <div class="bar"><button id="back">返回核对</button><button id="send" class="primary">确认并开始</button></div>
 </dialog>
 </body></html>

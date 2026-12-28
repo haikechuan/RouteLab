@@ -54,10 +54,11 @@ function safeStatus(t){
  }]));
  return {at:t.at,codex:pool(t.codex),agy:pool(t.agy),...extra,ds:{state:t.ds.state,cents:t.ds.cents??null,models:t.ds.models}};
 }
+const {INPUT_LIMITS,suggestedFormats}=require('./reason-catalog.js');
 function draft(text,s=R.init()){
- if(typeof text!=='string'||text.length>1800)throw Error('请提供 1–1800 字需求。');
+ if(typeof text!=='string'||text.length>INPUT_LIMITS.maxBriefChars)throw Error('请提供 1–1800 字需求。');
  const labels=R.roleNames(s);s.parts=R.split(text);
- return R.describe(s).map(t=>({text:t.text,role:labels[t.role],level:R.levels[t.level],format:'md',after:[],privacy:'any'}));
+ return R.describe(s).map(t=>({text:t.text,role:labels[t.role],level:R.levels[t.level],format:'md',after:[],privacy:'any',...(suggestedFormats(t.text).length?{suggestedFormats:suggestedFormats(t.text)}:{})}));
 }
 async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PROFILE||undefined,limits=environment(),scan=T.scan,work,
  ledger=openLedger({dir:path.join(base,'ledger')}),mode='live_human_gated'}={}){
@@ -227,7 +228,8 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
    const configured=profile?B.resources({profile}):null;
    const pools=require('./pool-status.cjs').buildPoolStatusSnapshot({telemetry:rawLatest,ledgerView:budget,profile:configured?.s,limits,profileCents:configured?.s.pools.ds.cash,nowMs:clock()});
    const hostActivity={activeConnections:initializedHosts.size,lastInitializedAt,hasReceivedPlan};
-   return {schemaVersion:2,pools,hostActivity,localDetected:Boolean(rawLatest?.local?.length),runMode:mode,non_human_verified:mode==='replay_benchmark',workflows:workflows.list(),dir,limits,formats:require('./execution.cjs').formats,budget,latest,list,adapters,names:{...A.names(),stop:'暂停'},roles:R.roleNames(B.resources(profile?{profile}:{demo:true}).s)};
+   return {schemaVersion:2,pools,hostActivity,dataDir:base,formatBundles:require('./execution.cjs').formatBundles,
+    runtimeMode:{kind:mode==='replay_benchmark'?'replay_benchmark':'live_gateway',nonHumanVerified:mode==='replay_benchmark'},localDetected:Boolean(rawLatest?.local?.length),runMode:mode,non_human_verified:mode==='replay_benchmark',workflows:workflows.list(),dir,limits,formats:require('./execution.cjs').formats,budget,latest,list,adapters,names:{...A.names(),stop:'暂停'},roles:R.roleNames(B.resources(profile?{profile}:{demo:true}).s)};
   }
   if(['workflow_inspect','workflow_confirm','workflow_cancel'].includes(action))
    return workflows.operator(body,{token:operatorApprovalToken,role:'operator'});
@@ -270,9 +272,20 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
     };
    }
    let preview;
-   try{preview=FE.exportFeedbackToDir(options)}catch(err){throw feedbackErr(err)}
+   try{
+    if(!FE.ALLOWED_WINDOWS.includes(windowMode))throw Object.assign(Error(),{code:'INVALID_WINDOW'});
+    if(baselineModel&&!FE.BUNDLED_PRICING.allowedFrontierBaselines.includes(baselineModel))throw Object.assign(Error(),{code:'INVALID_BASELINE_MODEL'});
+    const feedbackState=FE.inspectFeedbackState(options);
+    if(feedbackState==='ledger_corrupted')throw Object.assign(Error(),{code:'LEDGER_CORRUPT'});
+    if(feedbackState!=='has_receipts'){
+     const planStats=FE.managePlanOnlyOptIn({op:'status',filePath:options.optInFile});
+     return {ok:true,status:feedbackState,feedbackState,planStats,canSave:false,
+      message:feedbackState==='plan_only_stats'?'仅有纯规划统计，暂无执行回执。':'尚无执行回执。首次受控执行后可预览和导出反馈。'};
+    }
+    preview=FE.exportFeedbackToDir(options);
+   }catch(err){throw feedbackErr(err)}
    return {
-    ok:true,status:'preview',previewDigest:preview.previewDigest,window:windowMode,baselineModel,localDetails,
+    ok:true,status:'preview',feedbackState:'has_receipts',canSave:true,previewDigest:preview.previewDigest,window:windowMode,baselineModel,localDetails,
     jsonSha256:createHash('sha256').update(preview.jsonText,'utf8').digest('hex'),
     mdSha256:createHash('sha256').update(preview.mdText,'utf8').digest('hex'),
     report:preview.report,jsonText:preview.jsonText,mdText:preview.mdText,
@@ -372,16 +385,38 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
  }
  return {origin,operatorUrl:origin+'/#'+operatorApprovalToken,hostToken,mode,close};
 }
-if(require.main===module){
- start().then(service=>{
-  const stop=()=>service.close().then(()=>process.exit(0));
-  process.once('SIGINT',stop);process.once('SIGTERM',stop);
-  console.log('RouteLab · 本机实验台。请保持本窗口运行，按 Ctrl+C 停止。授权链接仅供本人使用。');
-  if(process.argv.includes('--open')&&process.platform==='win32'){
-   openOperator(service.operatorUrl,err=>{
-    if(err&&process.stdout.isTTY)console.log(service.operatorUrl);
-   });
-  }else console.log(service.operatorUrl);
- }).catch(e=>{console.error(e.code==='EADDRINUSE'?'此数据目录已启动实验台，请使用原窗口。':'实验台无法启动，请检查本机目录、额度设置和权限。');process.exitCode=1});
+function launcher(service,{input=process.stdin,signals=process,platform=process.platform,open=openOperator,log=console.log,
+ autoOpen=process.argv.includes('--open')}={}){
+ const tty=!!input.isTTY&&typeof input.setRawMode==='function';
+ let closing;
+ function reopen(){
+  if(closing)return;
+  if(platform!=='win32'){log('此系统未启用自动打开。请使用受支持的 Windows 启动器，或按 Ctrl+C 退出。');return}
+  const failed=()=>log(tty?'无法打开浏览器。请检查默认浏览器，按 O 重试。':'无法打开浏览器。请检查默认浏览器并在交互终端重新启动。');
+  try{open(service.operatorUrl,err=>{if(err)failed()})}catch{failed()}
+ }
+ function key(chunk){
+  const text=String(chunk);
+  if(text.includes('\u0003'))return stop();
+  if(/[Oo]/.test(text))reopen();
+ }
+ function stop(){
+  if(closing)return closing;
+  signals.off('SIGINT',stop);signals.off('SIGTERM',stop);
+  if(tty){input.off('data',key);try{input.setRawMode(false)}finally{input.pause()}}
+  closing=Promise.resolve().then(()=>service.close()).catch(()=>{log('停止时发生异常，请核对本机状态。');process.exitCode=1});
+  return closing;
+ }
+ signals.once('SIGINT',stop);signals.once('SIGTERM',stop);
+ if(tty){input.setRawMode(true);input.on('data',key);input.resume()}
+ log('RouteLab · 保持窗口运行，Ctrl+C 安全停止。'+(tty&&platform==='win32'?'按 O 重新打开操作页。':''));
+ if(autoOpen||tty)reopen();
+ return {stop,reopen};
 }
-module.exports={start,draft};
+if(require.main===module){
+ start().then(service=>launcher(service)).catch(e=>{
+  console.error(e.code==='EADDRINUSE'?'此数据目录已有实验台。请查看原窗口并按 O 打开页面。':'实验台无法启动，请运行 node cli.cjs --doctor 核对目录和配置。');
+  process.exitCode=1;
+ });
+}
+module.exports={start,draft,launcher};

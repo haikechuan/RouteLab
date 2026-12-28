@@ -89,7 +89,8 @@
     hard:['复杂项目','优化前端大规模渲染性能；设计分布式事务；重构多线程调度算法'],
     math:['单个小任务','计算 1+1 等于多少']
   };
-  const cap=6;
+  const {INPUT_LIMITS}=typeof module!=='undefined'&&module.exports?require('./reason-catalog.js'):root.RouteLabReasonCatalog;
+  const cap=INPUT_LIMITS.maxTasks;
   const all=s=>Object.keys(s.pools);
   const api=(s,id)=>s.pools[id].kind==='api';
   const name=(s,id)=>names[id]||s.pools[id]?.name||'未知模型';
@@ -469,7 +470,7 @@
     const parts=data.tasks.map((t,i)=>{
       const exact=labels.indexOf(t?.role);
       const role=exact>=0?exact:oldLabels.indexOf(t?.role), level=Object.keys(levels).find(k=>levels[k]===t?.level);
-      if(role<0||!level||typeof t.text!=='string'||!t.text.trim()||t.text.length>500)throw Error('第 '+(i+1)+' 项的内容、角色或难度不符合格式。');
+      if(role<0||!level||typeof t.text!=='string'||!t.text.trim()||t.text.length>INPUT_LIMITS.maxTaskChars)throw Error('第 '+(i+1)+' 项的内容、角色或难度不符合格式。');
       let after=t.after??[];
       // Only infer unequivocal "all preceding" references when the host omitted after.
       const evidence=t.text+' '+(typeof t.why==='string'?t.why:'');
@@ -480,10 +481,10 @@
       }
       if(!Array.isArray(after)||!after.every(n=>Number.isInteger(n)&&n>=1&&n<=data.tasks.length))throw Error('无效依赖');
       if(t.privacy!==undefined&&!['any','local_only'].includes(t.privacy))throw Error('无效隐私标签');
-      return {text:t.text.trim(),role,level,tokens:null,...(t.privacy?{privacy:t.privacy}:{}),advice:typeof t.why==='string'?t.why.trim().slice(0,80):'',after:[...new Set(after)]};
+      return {text:t.text.trim(),role,level,tokens:null,...(t.privacy?{privacy:t.privacy}:{}),advice:typeof t.why==='string'?t.why.trim().slice(0,INPUT_LIMITS.maxWhyChars):'',after:[...new Set(after)]};
     });
     topology(parts);
-    return {parts,question:typeof data.question==='string'?data.question.trim().slice(0,200):''};
+    return {parts,question:typeof data.question==='string'?data.question.trim().slice(0,INPUT_LIMITS.maxQuestionChars):''};
   }
   function quote(s,t,id,info,c=settings(s)) {
     const local=s.pools[id].kind==='local';

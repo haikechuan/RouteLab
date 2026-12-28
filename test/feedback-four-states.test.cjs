@@ -1,0 +1,28 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const {spawnSync}=require('node:child_process'),FE=require('../feedback-export.cjs'),{fixture,task}=require('./support.cjs');
+test('web preview is read-only in all four states, CLI/save retain fail-closed errors',async t=>{
+ const f=await fixture(t),ledgerDir=path.join(f.base,'ledger'),optInFile=path.join(f.base,FE.OPTIN_FILENAME);
+ const inspect=()=>FE.inspectFeedbackState({ledgerDir,optInFile});
+ const cli=()=>spawnSync(process.execPath,['cli.cjs','--export-feedback','--ledger-dir',ledgerDir],{windowsHide:true,env:{...require('../probes.cjs').childEnv(),ROUTELAB_HOME:f.base}}).status;
+ assert.equal(inspect(),'never_executed');
+ assert.equal((await f.ui('export_feedback_preview')).status,'never_executed');
+ assert.equal((await f.ui('export_feedback_save',{previewDigest:'0'.repeat(64),reviewed:true,format:'json'},400)).code,'LEDGER_MISSING');
+ assert.equal(cli(),2);assert(!fs.existsSync(ledgerDir));
+ await f.ui('feedback_plan_stats',{op:'on'});
+ const record=()=>FE.recordPlanOnlyStats({items:[{poolId:'codex',roleId:'coding',levelKey:'normal'}],paused:0,review:0},{filePath:optInFile});
+ record();assert.equal(inspect(),'plan_only_stats');
+ const preview=await f.ui('export_feedback_preview');
+ assert.equal(preview.planStats.totalPlanRequests,1);assert.equal(preview.canSave,false);
+ await f.ui('feedback_plan_stats',{op:'off'});record();
+ assert.equal((await f.ui('export_feedback_preview')).planStats.totalPlanRequests,1);
+ assert.equal(cli(),2);assert(!fs.existsSync(ledgerDir));
+ await f.run(await f.peer(),[task()]);
+ assert.equal(inspect(),'has_receipts');
+ assert.equal((await f.ui('export_feedback_preview')).feedbackState,'has_receipts');
+ const first=path.join(ledgerDir,'000000001.json');
+ fs.writeFileSync(first,'{}');
+ assert.equal(inspect(),'ledger_corrupted');
+ assert.equal((await f.ui('export_feedback_preview',{},400)).code,'LEDGER_CORRUPT');
+ assert.equal(cli(),1);assert.equal(fs.readFileSync(first,'utf8'),'{}');
+});
