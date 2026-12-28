@@ -578,6 +578,16 @@ function waveOptions({profile,ledger,limits,telemetry,branches,shared,minimum=0}
  const prepare=makePreparer(ledger,limits,profile);
  const base=B.resources({profile,telemetry,strict:true}).s;
  const snapshot=snapshotFor(base,telemetry,shared);
+ // Only explain a freeze if it affects a configured worker in this wave's inventory.
+ if(diagnostics&&shared.blockedGroups?.length){
+  const workers=R.all(base).filter(id=>{
+   const a=A.get(id),p=base.pools[id];
+   return a?.cli&&a.freshContext&&!a.legacy&&A.isEnabled(a)&&p.enabled&&p.models?.length;
+  });
+  const frozen=workers.filter(id=>shared.budgetGroups?.[shared.poolGroups?.[id]]?.frozen);
+  const available=workers.filter(id=>snapshot.pools?.[id]?.activeFamilies?.length).length;
+  if(frozen.length&&available<branches.length)diagnostics.frozenCapacity={available};
+ }
  return branches.map((branch,index)=>{
   const s=R.copy(base),role=(s.roleIds||R.defaultRoles).indexOf(branch.role);
   if(role<0){diagnostics?.rejectedCandidates.push({branch:index+1,reason:'unknown_role'});return [];}

@@ -17,6 +17,10 @@ test('web preview is read-only in all four states, CLI/save retain fail-closed e
  await f.ui('feedback_plan_stats',{op:'off'});record();
  assert.equal((await f.ui('export_feedback_preview')).planStats.totalPlanRequests,1);
  assert.equal(cli(),2);assert(!fs.existsSync(ledgerDir));
+ // An already existing, valid empty journal retains the legacy T10 export contract.
+ fs.mkdirSync(ledgerDir);
+ assert.equal(inspect(),'has_receipts');
+ assert.equal(cli(),0);assert.deepEqual(fs.readdirSync(ledgerDir),[]);
  await f.run(await f.peer(),[task()]);
  assert.equal(inspect(),'has_receipts');
  assert.equal((await f.ui('export_feedback_preview')).feedbackState,'has_receipts');

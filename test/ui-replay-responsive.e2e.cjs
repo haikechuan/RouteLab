@@ -2,7 +2,9 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {withBrowser}=require('./browser.cjs'),{task,inventory}=require('./support.cjs');
 for(const mode of ['replay_benchmark','live_human_gated']){
- test('isolated '+mode+' header, dialogs, queue and viewport',t=>withBrowser(t,{mode,scan:async()=>({...inventory(),
+ test('isolated '+mode+' header, dialogs, queue and viewport',t=>{
+  let offset=0;
+  return withBrowser(t,{mode,clock:()=>Date.now()+offset,scan:async()=>({...inventory(),
   mcode:{state:'login',loginState:'unverified',cliReady:true,models:[],version:'0.9.2'},
   qoder:{state:'probe_only',detected:true,models:[]}})},async({page,service,run})=>{
   const replay=mode==='replay_benchmark',warning='离线回放 · 合成数据';
@@ -32,9 +34,25 @@ for(const mode of ['replay_benchmark','live_human_gated']){
     assert(overflow.every(n=>n<=0),[mode,dialog,width,zoom,overflow].join(' '));
    }
   }
+  const sample=await run("state.pools.codex.vendorQuota.sampledAt");
+  offset=95000;
+  await run("refresh()");
+  assert.equal(await run("state.pools.codex.vendorQuota.sampledAt"),sample);
+  assert.equal(await run("state.pools.codex.eligible"),false);
+  const card=await run("document.querySelector('[data-pool=codex]').innerText");
+  assert.match(card,/读数已过期/);assert.match(card,/重新探测/);
+  const shared={workflow:{remaining:{calls:1,tokens:1}},global:{remaining:{calls:0,tokens:1000000}}};
+  const lookahead=require('../workflow.cjs').lookaheadWorkflowBudget({},shared);
+  const view=require('../bridge.cjs').workflowView({state:'ready',phase:'proposals',workflowId:'test',artifacts:[],reviews:[]},
+   shared.workflow,{preview:{state:'budget_stop',reason:'insufficient_workflow_budget',routingReason:'insufficient_workflow_budget',lookahead}});
+  const report=await run("(()=>{const saved=state.workflows;try{state.workflows=["+JSON.stringify(view)+"];renderFlows();return {text:$('flows').innerText,buttons:$('flows').querySelectorAll('button').length}}finally{state.workflows=saved;renderFlows()}})()");
+  assert.equal(report.buttons,0);
+  assert.equal(report.text.match(/工作流层/g)?.length,1);assert.equal(report.text.match(/跨计划全局层/g)?.length,1);
+  assert.doesNotMatch(report.text,/insufficient_workflow_budget|扩充预算|部分阶段/);
   assert.equal(service.calls,replay?1:0);
   await run("lost(new Error('offline'))");assert(await run("$('connection').classList.contains('offline')"));
- }));
+  });
+ });
 }
 
 test('CSP board toggles What-If and restores the immutable final plan',t=>withBrowser(t,{},async({page,service,run,wait})=>{

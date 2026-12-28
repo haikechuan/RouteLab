@@ -270,11 +270,18 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
   });
   const calls=Math.min(policy.maxCalls,left.calls,shared.global.remaining.calls??Infinity);
   const tokens=Math.min(policy.stopAfterTokens,left.tokens,shared.global.remaining.tokens??Infinity);
-  if(policy.maxCalls<branches.length||!policy.stopAfterTokens){
+  function noteWaveLimit(){
    lookahead.layers.unshift({budgetLayer:'wave_policy',requiredCalls:branches.length,remainingCalls:policy.maxCalls,
     shortfallCalls:Math.max(0,branches.length-policy.maxCalls),shortfallTokens:Math.max(0,lookahead.stages[0].expected-policy.stopAfterTokens)});
    lookahead.budgetLayer='wave_policy';
+   lookahead.feasible=false;
+   lookahead.supportedActions=[];
+   const gap=lookahead.layers[0];
+   lookahead.bottleneck=gap.shortfallCalls?(gap.shortfallTokens?'both':'calls'):'tokens';
+   lookahead.shortfall={calls:Math.max(lookahead.shortfall.calls,gap.shortfallCalls),
+    tokens:Math.max(lookahead.shortfall.tokens,gap.shortfallTokens)};
   }
+  if(policy.maxCalls<branches.length)noteWaveLimit();
   if(calls<branches.length||!tokens){
    const schedulingRationale={rejectedCandidates:[],rerouteReasons:[],budgetBottleneck:lookahead.bottleneck??'calls',lookahead};
    return {state:'budget_stop',decision:'HOLD_AND_ESCALATE',reason:'insufficient_workflow_budget',
@@ -319,11 +326,19 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
    {calls,tokens,authors:s.authors,review,acceptance,minimum});
   const selected=solved.selected;
   const schedulingRationale={...solved.rationale,lookahead};
-  const frozen=!selected&&shared.blockedGroups?.length&&Object.values(shared.budgetGroups??{}).some(g=>g.frozen);
+  // A forecast only explains a failed solve. It cannot reject a feasible assignment.
+  const frozen=!selected&&solved.rationale.frozenCapacity;
   if(frozen){
-   lookahead.layers.push({budgetLayer:'budget_group',requiredCalls:branches.length,remainingCalls:0,
-    shortfallCalls:branches.length,shortfallTokens:lookahead.stages[0].expected});
+   const gap=branches.length-frozen.available;
+   lookahead.layers.push({budgetLayer:'budget_group',requiredCalls:branches.length,remainingCalls:frozen.available,
+    shortfallCalls:gap,shortfallTokens:lookahead.stages[0].perCallTokens*gap});
    lookahead.budgetLayer='budget_group';
+  }else if(!selected&&tokens===policy.stopAfterTokens&&tokens<lookahead.stages[0].expected){
+   noteWaveLimit();
+   schedulingRationale.budgetBottleneck=lookahead.bottleneck;
+   return {state:'paused',decision:'HOLD_AND_ESCALATE',reason:'insufficient_workflow_budget',
+    routingReason:'insufficient_workflow_budget',budgetLayer:lookahead.budgetLayer,supportedActions:[],schedulingRationale,
+    lookahead,shortfall:lookahead.shortfall,options:lookahead.options,...(incrementalContext?{incrementalContext}:{})};
   }
   if(!selected)return {state:'paused',decision:'HOLD_AND_ESCALATE',reason:frozen?'budget_group_frozen':'no_eligible_combination',
    budgetLayer:lookahead.budgetLayer,supportedActions:[],
@@ -354,7 +369,10 @@ function createWave({store,ledger,scan,work,authorize,profile,limits=E.environme
   requireState(!busy);busy=true;pending=null;
   try{
    const q=await quote(request,format,signal,{partialPhaseOnly});
-   if(!q.intent)return {...q,budgetLayer:q.budgetLayer??q.lookahead?.budgetLayer??null,supportedActions:[]};
+   if(!q.intent){
+    if(q.lookahead)q.lookahead.supportedActions=[];
+    return {...q,budgetLayer:q.budgetLayer??q.lookahead?.budgetLayer??null,supportedActions:[]};
+   }
    const planId=randomUUID(),batchId=randomUUID();
    const decisions=q.intent.assignments.flatMap(x=>x.risks.map(r=>({
     branchId:x.slot,prompt:r.prompt,

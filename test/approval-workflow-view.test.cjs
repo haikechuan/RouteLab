@@ -25,3 +25,36 @@ test('budget layers, dedupe and neutral unknown codes',()=>{
  assert.match(r.message,/共享预算组/);assert.doesNotMatch(resolveReason('other').message,/Token/);
  assert.equal(resolveReason('requires_local_executor').code,'requires_local');
 });
+
+test('workflow quote distinguishes a wave ceiling from an unavailable or unrelated group',async t=>{
+ const {createHash,randomUUID}=require('node:crypto'),{temp,inventory}=require('./support.cjs');
+ const {workflowView}=require('../bridge.cjs'),request='整理说明';
+ const s={state:'ready',phase:'proposals',level:'normal',workflowId:randomUUID(),workflowLimits:{calls:10,tokens:160000},
+  requestHash:createHash('sha256').update(request).digest('hex'),artifacts:[],reviews:[]};
+ const dir=temp(t),ledger=require('../ledger.cjs').openLedger({dir});
+ const base=ledger.view({workflowId:s.workflowId,workflowLimits:s.workflowLimits});
+ async function preview(limits={},frozen,models=['gemini-4-carbon-medium']){
+  const budget=structuredClone(base);
+  if(frozen){
+   const group=budget.poolGroups[frozen];
+   budget.budgetGroups[group].frozen=true;budget.blockedGroups.push(group);budget.blocked.push(frozen);
+  }
+  const wave=W.createWave({store:{snapshot:()=>s},ledger:{view:()=>budget},scan:async()=>inventory(['gpt-6.2-sol'],models),
+   work:()=>assert.fail('preview must not execute a worker'),limits});
+  const p=await wave.preview(request),v=workflowView(s,budget.workflow,{preview:p});
+  assert.deepEqual(v.supportedActions,v.next==='stop'?[]:['terminate']);
+  assert.deepEqual(v.preview.supportedActions,v.supportedActions);
+  return p;
+ }
+ assert.equal((await preview()).assignments.length,2);
+ for(const [limits,dim] of [[{maxCalls:1},'calls'],[{stopAfterTokens:1},'tokens']]){
+  const p=await preview(limits);
+  assert.equal(p.budgetLayer,'wave_policy');assert.equal(p.reason,'insufficient_workflow_budget');
+  assert.equal(p.lookahead.bottleneck,dim);assert(p.shortfall[dim]>0);assert.deepEqual(p.lookahead.supportedActions,[]);
+ }
+ const blocked=await preview({},'codex');
+ assert.equal(blocked.reason,'budget_group_frozen');assert.equal(blocked.budgetLayer,'budget_group');
+ assert.equal(blocked.lookahead.layers[0].shortfallCalls,1);
+ assert.equal((await preview({},'dsh',[])).reason,'no_eligible_combination');
+ assert.deepEqual(require('node:fs').readdirSync(dir),[]);
+});
