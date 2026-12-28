@@ -4,9 +4,9 @@ RouteLab 把同一批子任务分配给本机可用的 Coding Agent。当前会�
 
 本版内置[七种角色与旧配置迁移](调度规则说明.md)，每轮最多六项任务。支持[单池单次放行](EXECUTION.md)和[分池账本](LEDGER.md)。DeepSeek Harness 的登录与独立余额查询需分别核对，详见[适配器说明](ADAPTERS.md)。首次试用请指定独立的 `ROUTELAB_HOME`，避免新旧服务共写同一账本。
 
-**v1.2.0 本地构建 · 待真机签收** · [运行版本](package.json) · [版本变化与回档](CHANGELOG.md) · [下阶段清单](NEXT.md) · [测试数据和下一步](验证报告.md) · [离线基准原始数据](bench/results.json)
+**v1.2.0 · Windows x64 离线全量回归与三池最小额度真机签收** · [运行版本](package.json) · [版本变化与回档](CHANGELOG.md) · [下阶段清单](NEXT.md) · [测试数据和下一步](验证报告.md) · [离线基准原始数据](bench/results.json)
 
-本版使用离线样例验证。以下 v1.0.0 实机记录只说明历史验证范围。
+本版已在 Windows x64 完成 Node 24/26 双运行时离线回归，并在 Node 26 隔离目录完成 `agy`、`dsh`、`mcode` 最小额度人工签收（`codex` 与默认关闭的 `agyPartner` 本轮未实派，macOS / Linux 未实机验证），详见[验证报告](验证报告.md)。以下 v1.0.0 实机记录只说明历史验证范围。
 
 本仓库采用 [MITNC-1.0 (MIT + NO CLAUDE)](LICENSE) 源码可用协议。使用和再分发前请阅读完整条款，尤其是第 2 条的排除范围。协议原文来自 [the-shop/mitnc](https://github.com/the-shop/mitnc)。
 
