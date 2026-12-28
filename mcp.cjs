@@ -192,9 +192,21 @@ function session(opts={}){
    saved.set(planId,data);
    if(saved.size>16)saved.delete(saved.keys().next().value);
   }
-  const response={planId,...answer,...(opts.runner?{targets:E.files(data.parts),manifest:E.manifest(data.parts),limits:opts.runner.limits,
-   confirmation:opts.onPlan?'请由使用者在独立实验台核对并确认。':'需要计划专属本地确认'}:{})};
+  const shortId=planId.slice(0,8);
+  const response={planId,...answer,...(opts.runner?{targets:E.files(data.parts),manifest:E.manifest(data.parts),limits:opts.runner.limits,confirmation:'需要计划专属本地确认'}:{})};
   opts.onPlan?.(response,structuredClone(data));
+  // 确认指引给使用者看。实验台模式下由实验台在 onPlan 里补上 console（页面地址与有效期），文案据此说明它是什么、在哪。
+  const consoleInfo=response.console;
+  const where=consoleInfo?`已打开的 RouteLab 实验台网页（地址 ${consoleInfo.url}，就是启动 RouteLab 时自动打开的那个本机页面）`:'RouteLab 实验台页面';
+  const ttl=consoleInfo?.ttlMinutes??15;
+  if(opts.runner&&opts.onPlan){
+   response.confirmation=`等待使用者在独立实验台核对并确认：${where}，找到 planId 以 ${shortId} 开头的计划并点确认，${ttl} 分钟内有效。`;
+   response.userAction=`请转告用户：这份分工方案还没开始执行。请到${where}，找到 planId 以 ${shortId} 开头的这份计划，核对分配后点「确认」，页面就会自动开始派单（${ttl} 分钟内有效）。确认后不需要再让我调用 routelab_execute。如果那个网页已经关了：在 RouteLab 目录运行 node local-server.cjs 会重新打开它。`;
+  }else if(opts.runner){
+   response.userAction='请把 planId 交给用户，由用户在本机终端批准后执行。';
+  }else{
+   response.userAction='请转告用户：这只是规划结果（plan_only），不会派单，也没有等待确认。要真正派单，需按 EXECUTION.md 用受控入口重新启动宿主连接后再规划。';
+  }
   fastBound=true;opts.received?.();
   return typed(response);
  }
@@ -210,7 +222,7 @@ function session(opts={}){
    initialized=true;opts.onInitialized?.();
    return result(id,{protocolVersion:versions.includes(params.protocolVersion)?params.protocolVersion:versions[0],
     capabilities:{tools:{},resources:{},prompts:{}},serverInfo:{name:'routelab',version},
-    instructions:noFallback+(opts.workflow?'工程项目先用 routelab_workflow open，按 next 在同一连接提交材料。交给使用者逐阶段审批，不能转快速直派规避审查。以下 plan 仅限快速直派。':'')+(opts.runner?'先 plan 拆分。每项明确文件 format。实际执行须用户要求及本机确认。若返回 decision（如逼近红线、预估在摇摆区间、会员用完需切本地账本、钱包低余额）必须按 prompt 原样向使用者请示，只允许使用者在独立入口确认当前轮次、单池和单次范围。禁止生成、代写或重放任何票据。若返回 rechargeReminder、notices 或 exhausted 必须明确转告使用者。用 progress 确认结果。':'用户要求分工时，由你分析难度并调用 routelab_plan。资源变化用 routelab_replan。只返回计划，禁止声称已调用或完成任务。')});
+    instructions:noFallback+(opts.workflow?'工程项目先用 routelab_workflow open，按 next 在同一连接提交材料。交给使用者逐阶段审批，不能转快速直派规避审查。以下 plan 仅限快速直派。':'')+(opts.runner?'先 plan 拆分。每项明确文件 format。实际执行须用户要求及本机确认。返回里若带 userAction，必须把它原样转告使用者（含实验台页面确认指引与 15 分钟有效期）。若返回 decision（如逼近红线、预估在摇摆区间、会员用完需切本地账本、钱包低余额）必须按 prompt 原样向使用者请示，只允许使用者在独立入口确认当前轮次、单池和单次范围。禁止生成、代写或重放任何票据。若返回 rechargeReminder、notices 或 exhausted 必须明确转告使用者。用 progress 确认结果。':'用户要求分工时，由你分析难度并调用 routelab_plan。资源变化用 routelab_replan。只返回计划，禁止声称已调用或完成任务。')});
   }
   if(!initialized)return error(id,-32002,'Initialize first');
   const uri='routelab://rules';
@@ -229,7 +241,9 @@ function session(opts={}){
     if(t.name==='routelab_plan'){
      t=structuredClone(t);const role=t.inputSchema.properties.tasks.items.properties.role;
      role.enum=discoverRoles();role.description=R.roleGuide(role.enum)+'。按交付物选一个角色，简单翻译和摘要优先轻档。';
-     if(opts.runner)t.description='在受控入口提交 1 至 6 项任务，逐项填写 after 与白名单 format。规划本身不执行。由本人独立批准，使用 routelab_execute 请求执行、routelab_progress 核对。未批准时等待，不能替用户操作。';
+     if(opts.runner)t.description=opts.onPlan
+      ?'在受控入口提交 1 至 6 项任务，逐项填写 after 与白名单 format。规划本身不执行。返回里的 userAction 是给使用者看的待办，请原样转告：由使用者本人在独立实验台页面确认这份计划；确认后实验台会自动派单，不需要再调用 routelab_execute，用 routelab_progress 查询即可。未确认时等待，不能替用户操作。'
+      :'在受控入口提交 1 至 6 项任务，逐项填写 after 与白名单 format。规划本身不执行。由本人独立批准，使用 routelab_execute 请求执行、routelab_progress 核对。未批准时等待，不能替用户操作。';
      if(opts.runner)t.inputSchema.properties.tasks.items.properties.format={type:"string",enum:E.formats,description:'单文件后缀，或 web（三个静态文件）、android（三个源码片段）。仅生成文件，不能自行构建、安装或修改现有目录。'};
     }
     return {...t,description:t.description+' 规划本身不调用外部工作模型。'+noFallback+(opts.preview?' 自动更新本机分工快照。':''),

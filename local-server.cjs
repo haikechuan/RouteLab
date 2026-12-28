@@ -116,6 +116,8 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
    }});
   const onPlan=(preview,data)=>{
    const id=preview.planId;
+   // Tell the host where the operator page lives (base URL only; the approval token never leaves this process).
+   preview.console={url:origin,ttlMinutes:Math.round(ttl/60000)};
    const prev=plans.get(id);
    if(closed||prev?.job)throw Error('已启动，不能修改计划。');
    prune();
