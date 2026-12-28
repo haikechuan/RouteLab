@@ -1,4 +1,5 @@
 'use strict';
+const {TELEMETRY_FRESH_MS,quotaFreshness}=require('./freshness.cjs');
 // Only fixed, read-only providers. Never run a user prompt or accept a path/URL from MCP.
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {executable,resolveCli,childEnv,refreshPath}=require('./probes.cjs');
@@ -164,13 +165,19 @@ function inventory(){
  }
  return {paths,agents};
 }
-function warn(provider,state){
+function warn(provider,state,httpStatus){
  // No exception messages, response bodies, account names, paths, URLs or credentials on stderr.
- console.error('[RouteLab] '+provider+' · '+(labels[state]||'查询未成功'));
+ console.error('[RouteLab] '+provider+' · '+([401,403].includes(httpStatus)?'HTTP '+httpStatus:labels[state]||'查询未成功'));
+}
+function httpCode(text){
+ const match=String(text).match(/\b(?:HTTP(?:\/\d(?:\.\d)?)?|http[_ ]?status|status(?: code)?)\s*[:=]?\s*(401|403)\b/i);
+ return match?Number(match[1]):null;
 }
 function classify(error,text=''){
+ if(/NODE_MODULE_VERSION|ERR_DLOPEN_FAILED|compiled against a different Node\.js version/i.test(text+' '+(error?.code||'')))return 'native_module_mismatch';
+ if(httpCode(text))return 'login';
  if(error?.killed||error?.name==='TimeoutError'||/TIMEOUT|TIMEDOUT/.test(error?.code||error?.cause?.code||'')||/\btimeout\b|timed out/i.test(text))return 'timeout';
- if(/\b401\b|unauthori[sz]ed|sign in|login required|authentication required|not authenticated|waiting for authentication/i.test(text))return 'login';
+ if(/\b401\b|unauthori[sz]ed|sign in|not logged in|login required|authentication required|not authenticated|waiting for authentication/i.test(text))return 'login';
  if(/\b429\b|too many requests|rate limit exceeded/i.test(text))return 'limited';
  if(error?.name==='SyntaxError')return 'invalid';
  if(/EPERM|EACCES|ENOENT|EINVAL/.test(error?.code))return 'launch';
@@ -182,10 +189,11 @@ async function run(file,args,timeout=4000,signal){
  if(!entry)return {ok:false,out:'',help:'',error:'launch'};
  return new Promise(resolve=>{
   execFile(entry.file,[...entry.args,...args],{cwd:os.homedir(),windowsHide:true,timeout,signal,env:childEnv(),maxBuffer:1024*1024},(error,out,err)=>{
-    const reason=error?classify(error,err+out):null;
+    const diagnostic=(err+out).slice(0,8192),httpStatus=httpCode(diagnostic);
+    const reason=error||httpStatus?classify(error,diagnostic):null;
     if(reason&&!signal?.aborted)warn('agy '+(args[0]==='-p'?'/usage':args[0]),reason);
     resolve({ok:!error,out,auth:reason==='login'||/login required|authentication required|not authenticated|waiting for authentication/i.test(err+out),
-     error:reason,help:args[0]==='--help'?out+err:''});
+     error:reason,httpStatus,help:args[0]==='--help'?out+err:''});
   });
  });
 }
@@ -210,9 +218,13 @@ function readCodex(file,signal){
  if(!file||process.env.ROUTELAB_IN_PROBE)return Promise.resolve({...codexResult(),state:file?'unknown':'missing'});
  return new Promise(resolve=>{
   const entry=resolveCli(file);
-  if(!entry)return resolve({...codexResult(),state:'launch'});
-  const proc=spawn(entry.file,[...entry.args,'app-server','--stdio'],{cwd:os.homedir(),env:childEnv(),windowsHide:true,stdio:['pipe','pipe','ignore']});
+  if(!entry)return resolve({...codexResult(),state:'launch',runtimeError:'launch_failed'});
+  const proc=spawn(entry.file,[...entry.args,'app-server','--stdio'],{cwd:os.homedir(),env:childEnv(),windowsHide:true,stdio:['pipe','pipe','pipe']});
   const results={};
+  let stderr=Buffer.alloc(0),httpStatus=null;
+  proc.stderr?.on('data',chunk=>{
+   if(stderr.length<8192)stderr=Buffer.concat([stderr,Buffer.from(chunk).subarray(0,8192-stderr.length)]);
+  });
   let settled=false;
   // Allow for slow quota reads without extending the worker time limit.
   const timer=setTimeout(()=>finish('timeout'),14000);
@@ -223,18 +235,26 @@ function readCodex(file,signal){
     settled=true;clearTimeout(timer);signal?.removeEventListener('abort',cancel);
     proc.stdin.end();proc.kill();
     const result=codexResult(results[2],results[4],results[3]);
+    const diagnostic=stderr.toString('utf8');
+    stderr=Buffer.alloc(0);
+    if(!results[2]&&diagnostic){
+     const kind=classify(null,diagnostic);
+     if(kind!=='network')reason=kind;
+     httpStatus??=httpCode(diagnostic);
+    }
     if(reason)warn('Codex',reason);
     if(!results[2]&&reason)result.state=reason;
     if(results[2]&&result.state==='unknown')warn('Codex','invalid');
-    resolve(result);
+    resolve({...result,...probeDetails({...result,httpStatus})});
   }
-  proc.on('error',e=>finish(classify(e)));proc.on('close',()=>finish('launch'));proc.stdin.on('error',()=>finish('launch'));
+  proc.on('error',e=>finish(classify(e)));proc.on('close',()=>finish('launch'));proc.stdin.on('error',()=>{ /* close drains buffered diagnostics */ });
   function send(id,method,params){proc.stdin.write(JSON.stringify({id,method,params})+'\n')}
   createInterface({input:proc.stdout}).on('line',line=>{
    if(settled)return;
    let msg;try{msg=JSON.parse(line)}catch{return}
    if(!msg)return;
    if(msg.error&&[1,2,3,4].includes(msg.id)){
+    httpStatus=httpCode(msg.error.message);
     const reason=classify(null,String(msg.error.code)+' '+String(msg.error.message));
     if(msg.id<=2)return finish(reason);
     warn('Codex',reason);
@@ -366,7 +386,7 @@ async function readAgy(file,runCli=run){
  else if(r.state==='unsupported')hints.push('当前 CLI 没有可核验的额度入口，请检查是否支持 agy usage。');
  else if(r.state==='ok'&&(!r.models.length||!r.capabilities?.model||!r.capabilities.structured))
   hints.push('额度可见，自动执行所需的模型目录或结构化能力尚未确认。');
- return {plan:'unknown',...r,account,hints};
+ return {plan:'unknown',...r,...probeDetails(r),account,hints};
 }
 async function queryAgy(file,runCli){
  const info={state:'missing',models:[],groups:[],windows:[],source:'agy CLI'};
@@ -381,7 +401,7 @@ async function queryAgy(file,runCli){
   caps.usage?runCli(file,caps.usageJson?['usage','--json']:['usage'],16000):null
  ]);
  if(models?.auth||models&&!models.ok)info.catalogError=models.auth?'login':models.error||'unknown';
- if(models?.auth&&!direct)return {...info,state:'login'};
+ if(models?.auth&&!direct)return {...info,httpStatus:models.httpStatus,state:'login'};
  const parsedCatalog=parseAgyModelCatalog(models?.ok&&!models.auth?models.out:'');
  info.models=parsedCatalog.models;
  info.modelCatalog=parsedCatalog.modelCatalog;
@@ -389,7 +409,7 @@ async function queryAgy(file,runCli){
  if(!caps.usage&&!legacy)return {...info,state:models?.error||help.error||'unsupported'};
  info.source=legacy?'agy /usage':caps.usageJson?'agy usage --json':'agy usage';
  const quota=legacy?await runCli(file,['-p','/usage','--output-format','json'],11500):direct;
- if(!quota.ok||quota.auth)return {...info,state:quota.auth?'login':quota.error||'unknown'};
+ if(!quota.ok||quota.auth)return {...info,httpStatus:quota.httpStatus,state:quota.auth?'login':quota.error||'unknown'};
  let text=quota.out;
  if(legacy){
   let x;try{x=JSON.parse(text)}catch{}
@@ -403,16 +423,17 @@ async function queryAgy(file,runCli){
  return {...info,...parsed};
 }
 async function json(url,headers={},timeout=2500,label,check=x=>x!==null&&typeof x==='object',signal){
- let state='invalid';
+ let state='invalid',httpStatus;
  try{
   const r=await fetch(url,{headers,redirect:'error',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(timeout)]):AbortSignal.timeout(timeout)});
   if(r.ok){
    const data=await r.json();
    if(check(data))return {data};
-  }else state=[401,403].includes(r.status)?'login':r.status===429?'limited':r.status===402&&label==='DeepSeek balance'?'blocked':'http';
+  }else if([401,403].includes(r.status)){state='login';httpStatus=r.status}
+  else state=r.status===429?'limited':r.status===402&&label==='DeepSeek balance'?'blocked':'http';
  }catch(e){state=classify(e)}
- if(label&&!signal?.aborted)warn(label,state);
- return {error:state};
+ if(label&&!signal?.aborted)warn(label,state,httpStatus);
+ return {error:state,...(httpStatus?{httpStatus}:{})};
 }
 function balance(payload){
  if(payload?.is_available===false)return {state:'blocked',cents:0};
@@ -436,7 +457,7 @@ async function deepseek(signal){
   json('https://api.deepseek.com/models',headers,4800,'DeepSeek models',x=>Array.isArray(x?.data),signal)]);
  const amount=b.error==='blocked'?{state:'blocked',cents:0}:b.error?{state:b.error}:balance(b.data);
  if(amount.state==='unknown'){warn('DeepSeek balance','invalid');amount.state='invalid'}
- return {...amount,models:unique((m.data?.data||[]).map(t=>t?.id)),...(m.error?{catalogError:m.error}:{})};
+ return {...amount,...probeDetails({state:amount.state,httpStatus:b.httpStatus??m.httpStatus}),models:unique((m.data?.data||[]).map(t=>t?.id)),...(m.error?{catalogError:m.error}:{})};
 }
 async function alma(signal){
  const base='http://127.0.0.1:23001/api/';
@@ -509,7 +530,7 @@ async function ledgerCatalog(adapter,file,runCli,help,env){
  // Once a directory is advertised, an empty/error result must never bring
  // back an old local model. Unknown IDs remain visible for fact collection.
  const result=await runCli(file,[...command,'--json'],5000);
- if(!result.ok||result.auth)return {models:[],receipt:false,catalogError:result.auth?'login':result.error||'unknown'};
+ if(!result.ok||result.auth)return {models:[],receipt:false,httpStatus:result.httpStatus,catalogError:result.auth?'login':result.error||'unknown'};
  try{
   const raw=JSON.parse(result.out),rows=Array.isArray(raw)?raw:raw.models??raw.data;
   const models=unique(rows.filter(r=>!r?.hidden&&!r?.retired).map(r=>typeof r==='string'?r:r?.id??r?.model)
@@ -518,7 +539,23 @@ async function ledgerCatalog(adapter,file,runCli,help,env){
   return {models,catalogSource:'dynamic',receipt:models.some(m=>verified.has(m))};
  }catch{return {models:[],receipt:false,catalogError:'invalid'}}
 }
-const probeAuthError=results=>results.find(r=>r.auth||r.error==='login');
+function probeDetails(r){
+ const runtimeError=({timeout:'probe_timeout',launch:'launch_failed',native_module_mismatch:'native_module_mismatch'})[r.state];
+ if(runtimeError)return {runtimeError};
+ if([401,403].includes(r.httpStatus))return {loginState:'auth_http_error',httpStatus:r.httpStatus};
+ if(r.loginState)return {loginState:r.loginState};
+ if(r.state==='login')return {loginState:'login_required'};
+ if(r.state==='ok'&&r.quotaMode!=='ledger')return {loginState:'signed_in'};
+ return {};
+}
+function probeFailure(info,results){
+ for(const r of results){
+  const kind=r.error||classify(null,r.out??'');
+  const httpStatus=r.httpStatus??httpCode(r.out);
+  if(['native_module_mismatch','timeout','launch'].includes(kind))return {...info,state:kind,...probeDetails({state:kind})};
+  if(httpStatus||r.auth||kind==='login')return {...info,cliReady:info.capabilities.structured,state:'login',...probeDetails({state:'login',httpStatus})};
+ }
+}
 async function readDsh(file,runCli=run,env=process.env){
  const adapter=A.get('dsh');
  const info={state:'missing',models:[],quotaMode:'ledger',capabilities:{},source:'dsh CLI',
@@ -538,11 +575,12 @@ async function readDsh(file,runCli=run,env=process.env){
   model:true,
   structured:/headless/i.test(hText)&&/--json\b/.test(hText)&&/--patch\b/.test(hText)
  };
- if(probeAuthError([ver,rootHelp,headlessHelp]))return {...info,cliReady:caps.structured,loginState:'login_required',state:'login'};
+ const failure=probeFailure(info,[ver,rootHelp,headlessHelp]);
+ if(failure)return failure;
  if(!caps.structured||!headlessHelp.ok)return {...info,state:headlessHelp.error||rootHelp.error||'unsupported'};
  const {receipt,...catalog}=await ledgerCatalog(adapter,file,runCli,hText,env);
  Object.assign(info,catalog);
- if(info.catalogError==='login')return {...info,state:'login',loginState:'login_required'};
+ if(info.catalogError==='login')return {...info,state:'login',...probeDetails({state:'login',httpStatus:info.httpStatus})};
  info.protocolCheck={headless:Boolean(caps.headless),disableToolsVerified:Boolean(caps.patch),officialUsageReceipt:receipt};
  const identity=dshIdentity(env);
  return {...info,...identity,cliReady:true,state:identity.loginState==='operator_confirmed'?'ok':'login'};
@@ -573,12 +611,13 @@ async function readMcode(file,runCli=run,env=process.env){
   model:/--model\b/.test(hText)
  };
  caps.structured=Boolean(caps.headless&&caps.lightweight&&caps.noPtc&&caps.schema&&caps.model);
- if(probeAuthError([ver,rootHelp,execHelp]))return {...info,cliReady:caps.structured,loginState:'login_required',state:'login'};
+ const failure=probeFailure(info,[ver,rootHelp,execHelp]);
+ if(failure)return failure;
  if(!caps.structured||!execHelp.ok)return {...info,state:execHelp.error||'unsupported'};
  const catalogHelp=(rootHelp.help||rootHelp.out||'')+'\n'+hText;
  const {receipt,...catalog}=await ledgerCatalog(adapter,file,runCli,catalogHelp,env);
  Object.assign(info,catalog);
- if(info.catalogError==='login')return {...info,state:'login',loginState:'login_required'};
+ if(info.catalogError==='login')return {...info,state:'login',...probeDetails({state:'login',httpStatus:info.httpStatus})};
  info.protocolCheck={
   headless:Boolean(caps.headless),
   disableToolsVerified:Boolean(caps.lightweight&&caps.noPtc),
@@ -589,7 +628,8 @@ async function readMcode(file,runCli=run,env=process.env){
 }
 async function readLedgerCli(adapter,file,runCli=run){
  const info={state:'missing',models:[],quotaMode:'ledger',capabilities:{},source:adapter.cli+' CLI'};
- if(adapter.admissionMode==='probe_only')return {...info,state:'probe_only',admissionMode:'probe_only',cliReady:false};
+ if(!file)return {...info,detected:false,integrationPolicy:adapter.admissionMode};
+ if(adapter.admissionMode==='probe_only')return {...info,detected:true,integrationPolicy:'probe_only',state:'probe_only',admissionMode:'probe_only',cliReady:false};
  if(!file||process.env.ROUTELAB_IN_PROBE)return {...info,state:file?'unknown':'missing'};
  if(typeof adapter.probe==='function')return adapter.probe(file,runCli);
  const [ver,help]=await Promise.all([runCli(file,['--version'],4000),runCli(file,['--help'],4000)]);
@@ -662,11 +702,11 @@ function collector(read=scan,clock=Date.now){
  };
  return get;
 }
-const labels={probe_only:'仅探测，不可调度',network:'网络错误',timeout:'查询超时',http:'HTTP 请求失败',invalid:'返回结构异常',limited:'HTTP 429 限流',launch:'CLI 启动失败',missing:'未检测到 CLI',unknown:'查询未成功',login:'鉴权失败或未登录（HTTP 401）',unsupported:'CLI 不支持额度命令',
+const labels={probe_only:'仅探测，不可调度',network:'网络错误',timeout:'查询超时',http:'HTTP 请求失败',invalid:'返回结构异常',limited:'HTTP 429 限流',launch:'CLI 启动失败',missing:'未检测到 CLI',unknown:'查询未成功',login:'登录状态待核对',native_module_mismatch:'当前 Node 与原生模块 ABI 不兼容',unsupported:'CLI 不支持额度命令',
  partial:'窗口不完整或未选额度组',blocked:'账号不可用',noKey:'未提供独立 API Key',currency:'无可核对的人民币余额',ok:'已读取'};
-function apply(s,t,{strict=false,profile}={}){
- const notes={},verified={},seen=Date.now();
- const valid=seen-Date.parse(t.at)<75000&&seen>=Date.parse(t.at);
+function apply(s,t,{strict=false,profile,nowMs=Date.now(),env=process.env}={}){
+ const notes={},verified={},seen=nowMs;
+ const valid=!quotaFreshness(t.at,[],seen).isStale;
  const grant=(id,pool,scores)=>{
   const old=s.pools[id];
   s.pools[id]={...pool,enabled:pool.enabled&&(old?.enabled??true)};
@@ -693,7 +733,7 @@ function apply(s,t,{strict=false,profile}={}){
   }
   const a=r.windows.find(w=>w.minutes===300),b=r.windows.find(w=>w.minutes===10080);
   const fresh=w=>w&&pct(w.remaining)&&(!w.reset||Date.parse(w.reset)>seen);
-  const ready=valid&&(id==='codex'||personal)&&r.state==='ok'&&fresh(a)&&fresh(b);
+  const ready=!quotaFreshness(t.at,r.windows,seen).isStale&&(id==='codex'||personal)&&r.state==='ok'&&fresh(a)&&fresh(b);
   verified[id]=ready;
   p.used=id==='codex'?r.lifetimeTokens??0:0;
   p.left=ready?Math.floor(a.remaining):0;p.week=ready?Math.floor(b.remaining):0;
@@ -726,7 +766,7 @@ function apply(s,t,{strict=false,profile}={}){
   const pc=lr.protocolCheck;
   const protocolOk=pc?pc.headless===true&&pc.disableToolsVerified===true&&pc.officialUsageReceipt===true:
    lr.capabilities?.structured===true;
-  const verifiedModels=metered?verifiedLedgerModels(a):null;
+  const verifiedModels=metered?verifiedLedgerModels(a,env):null;
   const models=metered?(lr.models||[]).filter(m=>verifiedModels.has(m)):lr.models;
   const ready=valid&&lr.state==='ok'&&a.admissionMode!=='probe_only'&&lr.capabilities?.structured!==false&&
    (!metered||lr.cliReady===true&&lr.loginState==='operator_confirmed'&&protocolOk&&models.length>0);
@@ -765,4 +805,4 @@ function apply(s,t,{strict=false,profile}={}){
  s.telemetry=t;s.verified=verified;s.resourceNotes=notes;s.preset='custom';
  return {s,source:'本机采集 · 仅作规划，消耗与费用为预测'};
 }
-module.exports={inventory,executable,readCodex,readAgy,readDsh,readMcode,readLedgerCli,resetAt,agyCapabilities,deepseek,parseAgy,parseAgyJson,codexResult,balance,apply,scan,collector,detectPendingEvaluation,labels};
+module.exports={TELEMETRY_FRESH_MS,quotaFreshness,probeDetails,classify,inventory,executable,readCodex,readAgy,readDsh,readMcode,readLedgerCli,resetAt,agyCapabilities,deepseek,parseAgy,parseAgyJson,codexResult,balance,apply,scan,collector,detectPendingEvaluation,labels};

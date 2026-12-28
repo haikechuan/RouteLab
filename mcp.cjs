@@ -88,9 +88,18 @@ function session(opts={}){
    _meta:{'alma/outputSafetyMode':'exact'}
   });
  }
- let initialized=false;
+ let initialized=false,fastBound=false,workflowBound=false;
+ const quick=new Set(['routelab_plan','routelab_replan','routelab_execute','routelab_progress','routelab_cancel']);
+ function sessionInfo(){
+  const mode=workflowBound||opts.workflowBound?.()?'workflow':fastBound?'fast_dispatch':'unbound';
+  const allowedTools=advertised.map(t=>t.name).filter(n=>mode==='workflow'?!quick.has(n):mode!=='fast_dispatch'||n!=='routelab_workflow');
+  return {mode,allowedTools,recoveryHint:mode==='unbound'?null:'当前连接已锁定模式。如需切换，请新建宿主连接。'};
+ }
  function call(name,args,telemetry){
-  if(name==='routelab_workflow')return opts.workflow(args,(x,secretOnly)=>secretOnly?restricted[0].test(x):unsafe(x)).then(typed);
+  if(name==='routelab_workflow')return opts.workflow(args,(x,secretOnly)=>secretOnly?restricted[0].test(x):unsafe(x)).then(value=>{
+    if(args.action==='open'&&value?.workflowId){workflowBound=true;opts.received?.()}
+    return typed(value);
+   });
   if(opts.runner&&actions.some(t=>t.name===name)){
    const id=args?.planId;
    const progress=name==='routelab_progress',wait=args?.waitSeconds??0;
@@ -104,7 +113,7 @@ function session(opts={}){
    }
    return typed(opts.runner.status(id));
   }
-  const current={...opts,telemetry};
+  const current={...opts,telemetry,nowMs:opts.clock?.()};
   if(name==='routelab_propose_facts'){
    if(!fields(args,['proposal'])||!record(args.proposal))throw Error('只接受 proposal 对象。');
    const planned=MF.planFactProposalApply(args.proposal);
@@ -121,13 +130,16 @@ function session(opts={}){
   }
   if(name==='routelab_status'){
    if(!fields(args??{},['refresh'])||(args?.refresh!==undefined&&typeof args.refresh!=='boolean'))throw Error('只能设置 refresh 布尔值。');
-   const {s}=B.resources(current);
+   const {s,profileCents}=B.resources(current);
+   const shared=opts.runner?opts.runner.budget(telemetry):E.budgetOf(telemetry);
    let factInfo={registryVerifiedAt:null,staleAfterDays:14,registryStale:false,hasActionablePending:false,stalePending:{models:[],clis:[]},requests:[]};
    try{factInfo=MF.buildFactRequests({telemetry})}catch{}
    return typed({
     ...telemetry,
     notes:s.resourceNotes,
-    shared:opts.runner?opts.runner.budget(telemetry):E.budgetOf(telemetry),
+    shared,session:sessionInfo(),schemaVersion:2,
+    pools:require('./pool-status.cjs').buildPoolStatusSnapshot({telemetry,ledgerView:shared,state:s,profile:opts.profile,
+     profileCents,limits:opts.runner?.limits,nowMs:opts.clock?.()}),
     hasActionablePending:Boolean(factInfo.hasActionablePending),
     stalePending:factInfo.stalePending||{models:[],clis:[]},
     registry:{verifiedAt:factInfo.registryVerifiedAt,staleAfterDays:factInfo.staleAfterDays,stale:factInfo.registryStale},
@@ -182,6 +194,7 @@ function session(opts={}){
   const response={planId,...answer,...(opts.runner?{targets:E.files(data.parts),manifest:E.manifest(data.parts),limits:opts.runner.limits,
    confirmation:opts.onPlan?'请由使用者在独立实验台核对并确认。':'需要计划专属本地确认'}:{})};
   opts.onPlan?.(response,structuredClone(data));
+  fastBound=true;opts.received?.();
   return typed(response);
  }
  return (message,telemetry=opts.telemetry)=>{
@@ -193,7 +206,7 @@ function session(opts={}){
   if(method==='initialize'){
    if(typeof params?.protocolVersion!=='string')return error(id,-32602,'Missing protocolVersion');
    if(initialized)return error(id,-32600,'Already initialized');
-   initialized=true;
+   initialized=true;opts.onInitialized?.();
    return result(id,{protocolVersion:versions.includes(params.protocolVersion)?params.protocolVersion:versions[0],
     capabilities:{tools:{},resources:{},prompts:{}},serverInfo:{name:'routelab',version},
     instructions:noFallback+(opts.workflow?'工程项目先用 routelab_workflow open，按 next 在同一连接提交材料。交给使用者逐阶段审批，不能转快速直派规避审查。以下 plan 仅限快速直派。':'')+(opts.runner?'先 plan 拆分。每项明确文件 format。实际执行须用户要求及本机确认。若返回 decision（如逼近红线、预估在摇摆区间、会员用完需切本地账本、钱包低余额）必须按 prompt 原样向使用者请示，只允许使用者在独立入口确认当前轮次、单池和单次范围。禁止生成、代写或重放任何票据。若返回 rechargeReminder、notices 或 exhausted 必须明确转告使用者。用 progress 确认结果。':'用户要求分工时，由你分析难度并调用 routelab_plan。资源变化用 routelab_replan。只返回计划，禁止声称已调用或完成任务。')});
@@ -211,18 +224,23 @@ function session(opts={}){
    return result(id,{messages:[{role:'user',content:{type:'text',text}}]});
   }
   if(method==='tools/list')return result(id,{tools:advertised.map(t=>{
-    if(t.name==='routelab_workflow'||t.name==='routelab_status'||actions.includes(t))return t;
+    if(t.name==='routelab_propose_facts'||t.name==='routelab_workflow'||t.name==='routelab_status'||actions.includes(t))return t;
     if(t.name==='routelab_plan'){
      t=structuredClone(t);const role=t.inputSchema.properties.tasks.items.properties.role;
      role.enum=discoverRoles();role.description=R.roleGuide(role.enum)+'。按交付物选一个角色，简单翻译和摘要优先轻档。';
      if(opts.runner)t.description='在受控入口提交 1 至 6 项任务，逐项填写 after 与白名单 format。规划本身不执行。由本人独立批准，使用 routelab_execute 请求执行、routelab_progress 核对。未批准时等待，不能替用户操作。';
      if(opts.runner)t.inputSchema.properties.tasks.items.properties.format={type:"string",enum:E.formats,description:'单文件后缀，或 web（三个静态文件）、android（三个源码片段）。仅生成文件，不能自行构建、安装或修改现有目录。'};
     }
-    return {...t,description:t.description+noFallback+(opts.preview?' 自动更新本机分工快照。':''),
-     annotations:{...t.annotations,openWorldHint:!!opts.live,readOnlyHint:!opts.preview}};
+    return {...t,description:t.description+' 规划本身不调用外部工作模型。'+noFallback+(opts.preview?' 自动更新本机分工快照。':''),
+     annotations:{...t.annotations,openWorldHint:!!opts.live,readOnlyHint:!opts.preview&&!opts.onPlan}};
   })});
   if(method!=='tools/call')return error(id,-32601,'Method not found');
   if(!advertised.some(t=>t.name===params?.name))return error(id,-32602,'Unknown tool');
+  const info=sessionInfo();
+  if(!info.allowedTools.includes(params.name)){
+   return {jsonrpc:'2.0',id,error:{code:-32602,message:'同一连接不能混用快速直派与协同工作流。'+info.recoveryHint,
+    data:{code:'session_mode_conflict',...info}}};
+  }
   try{
    const out=call(params.name,params.arguments,telemetry);
    return out?.then?out.then(x=>result(id,x),()=>result(id,{isError:true,content:[{type:'text',text:'请求未通过，请核对当前会话、阶段、版本与材料格式。'}]})):result(id,out)

@@ -7,7 +7,7 @@ function discover(dirs){
  return Object.keys(R.catalog).filter(k=>executable(R.catalog[k].cli,dirs));
 }
 const validate=R.validateProfile;
-function resources({profile,demo=false,found,telemetry,strict}={}){
+function resources({profile,demo=false,found,telemetry,strict,nowMs}={}){
  if(process.env.ROUTELAB_MODEL_PROFILE){
   const K=require('./routing-kernel.cjs');
   const resolved=require('node:path').resolve(process.env.ROUTELAB_MODEL_PROFILE);
@@ -22,7 +22,7 @@ function resources({profile,demo=false,found,telemetry,strict}={}){
   }catch{throw Error('资源配置无法读取或格式错误，已停止规划。')}
   if(telemetry){
    const profileCents=s.pools.ds.cash;
-   return {...require('./telemetry.cjs').apply(s,telemetry,{profile,strict}),profileCents};
+   return {...require('./telemetry.cjs').apply(s,telemetry,{profile,strict,nowMs}),profileCents};
   }
   return {s,source:'本地配置快照'};
  }
@@ -30,7 +30,7 @@ function resources({profile,demo=false,found,telemetry,strict}={}){
   if(typeof demo==='string')R.applyPreset(s,demo);
   return {s,source:'三模型模拟'};
  }
- if(telemetry)return require('./telemetry.cjs').apply(s,telemetry,{strict});
+ if(telemetry)return require('./telemetry.cjs').apply(s,telemetry,{strict,nowMs});
  R.fit(s,found??discover());
  return {s,source:'本机命令检测，余量为模拟值'};
 }

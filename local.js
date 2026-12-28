@@ -39,39 +39,53 @@ function handle(node,fn,disabledAfter=()=>false){
 function btn(label,fn,css){const b=el('button',label,css);b.type='button';return handle(b,fn)}
 let state,selected,last='',requestId=0;
 function pools(){
- const latest=state.latest;
- $('scanned').textContent=latest?'上次探测 '+when(latest.at)+' · 派单前重新读取':'仅采集本机已接入的执行器';
- $('resources').replaceChildren();
- const list=(state.adapters||[{id:'codex',quotaMode:'live'},{id:'agy',quotaMode:'live'},{id:'dsh',quotaMode:'ledger'}])
-  .filter(a=>['codex','agy','dsh'].includes(a.id)||latest?.[a.id]?.state==='ok'||state.budget.byPool?.[a.id]?.calls);
- if(latest?.ds?.state==='ok'||state.limits.apiCents>0)list.push({id:'ds',quotaMode:'live',api:true});
- for(const item of list){
-  const id=item.id,p=latest?.[id],ok=p?.state==='ok',isApi=id==='ds',isLedger=item.quotaMode==='ledger';
-  const short=p?.windows?.find(w=>w.minutes===300),week=p?.windows?.find(w=>w.minutes===10080);
-  const node=el('article',undefined,'pool');
-  const mark=state.budget.blocked.includes(id)?'待核对':state.budget.inFlight.includes(id)?'使用中':!p?'读取中':ok?(isLedger?'本地账本':'已读取'):'待核实';
-  node.append(row(el('h3',nameOf(id)),el('span',mark,ok&&['已读取','本地账本'].includes(mark)?'pill':'pill warn')));
-  const pWin=state.budget.pools?.[id];
-  const usage=pWin?.spent||state.budget.byPool?.[id],held=pWin?.held||state.budget.heldByPool?.[id];
-  const cap=pWin?.limits?.tokens??state.budget.limits.tokens,used=(usage?.tokens||0)+(held?.tokens||0);
-  const pct=Math.max(0,Math.ceil((cap-used)/Math.max(1,cap)*100));
-  const dshWallet=id==='dsh'&&p?.walletBinding==='operator_confirmed'&&['ok','blocked'].includes(latest?.ds?.state)?latest.ds.cents:null;
-  const value=!p?'等待探测':ok?(isLedger?pct+'%':isApi?money(p.cents):num(short?.remaining)+'%'):provider[p.state]||'用量未知';
-  node.append(el('strong',value,ok?'':'unknown'));
-  const winLabel=pWin?.until?(pWin.resetSource==='official'?'对齐官方 '+when(pWin.until)+' 重置':'独立窗口至 '+when(pWin.until)):'独立 5h 窗口待启动';
-  node.append(el('small',isLedger?(ok?'独立账本 · 已占 '+num(used)+' / '+num(cap)+' Token'+(dshWallet!=null?' · 钱包 '+money(dshWallet):' · 未接余额查询')+(p.version?' · '+p.version:''):id==='dsh'&&p?.cliReady?'CLI 可用，尚未确认 DSH 自身登录':'本地账本配额 · Coding Agent CLI'):
-   isApi?'独立 Key 钱包 · 旧版 API 单计划上限 '+money(state.limits.apiCents):
-   (ok?'五小时剩余 · 周余 '+num(week?.remaining)+'% · '+when(short?.reset)+' 重置':'五小时 / 每周窗口')));
-  if(pWin)node.append(el('small','独立剩余 '+num(pWin.remaining.calls)+' 次 · '+num(pWin.remaining.tokens)+' Token · '+winLabel));
-  if(usage?.calls)node.append(el('div','本窗 '+usage.calls+' 次 · '+num(usage.tokens)+' Token · 预留中 '+num(held.tokens)+' Token','hint'));
-  const memEntries=Object.entries(state.budget.memory||{}).filter(([k])=>k.startsWith(id+':'));
-  if(memEntries.length)node.append(el('small','记忆校准：'+memEntries.map(([k,v])=>k.split(':')[1]+' 均值 '+num(v.weightedMean)+' ('+v.samples+'次)').join(' · ')));
-  $('resources').append(node);
+ const box=$('resources'),missing=el('details'),cards=new Map();
+ $('scanned').textContent=state.latest?'上次探测 '+when(state.latest.at)+' · 派单前重新读取':'尚未探测';
+ box.replaceChildren();
+ missing.append(el('summary','未检测到的适配器'));
+ const order=Object.values(state.pools).sort((a,b)=>Number(!!a.parentPoolId)-Number(!!b.parentPoolId));
+ for(const item of order){
+  const {id,eligible,loginState,localLedger,version,modelCount,vendorQuota:q}=item;
+  const parent=cards.get(item.parentPoolId);
+  if(!item.detected&&!parent){missing.append(el('small',item.name+' · '+item.message));continue}
+  const node=el('article',undefined,'pool'),win=state.budget.pools?.[id];
+  cards.set(id,node);node.dataset.pool=id;
+  const stale=q.isStale&&q.sampledAt!=null;
+  const kind=eligible?'ready':stale?'stale':loginState==='unverified'?'unverified':'blocked';
+  node.append(row(el('h3',item.name),el('span',eligible?'可派单':stale?'读数已过期':item.enabled?'未就绪':'未开启','pill '+kind)));
+  if(version)node.append(el('small','版本 '+version));
+  if(item.parentPoolId)node.append(el('small',item.enabled?'已开启独立 Partner 窗口':'未开启 · ROUTELAB_AGY_PARTNER'));
+  if(localLedger){
+   node.append(el('strong',modelCount+' 个可用模型 · 本地 Token 预算余 '+(localLedger.pct==null?'未知':localLedger.pct+'%')));
+   node.append(el('small','本地账本已占 '+num(localLedger.used)+' / '+num(localLedger.cap)+' Token'));
+   if(id==='dsh')node.append(el('small',state.latest?.dsh?.walletBinding==='operator_confirmed'?'钱包 '+money(state.latest?.ds?.cents):'未接余额查询'));
+  }else{
+   const percent=k=>{const v=q.windows.find(w=>w.minutes===k)?.remaining;return v==null?'未知':num(v)+'%'};
+   node.append(el('strong',id==='ds'?money(q.cents):'五小时余 '+percent(300)+' · 周余 '+percent(10080),stale?'unknown':''));
+   node.append(el('small',modelCount+' 个可用模型'));
+  }
+  if(item.models.length)node.append(el('small',item.models.join('、')));
+  if(loginState==='operator_confirmed')node.append(el('small','已由操作人声明登录'));
+  if(stale)node.append(el('small','上次采样 '+when(q.sampledAt)),btn('重新探测',async()=>{await api('scan');await refresh()}));
+  if(win){
+   node.append(el('small','独立剩余 '+num(win.remaining.calls)+' 次 · '+num(win.remaining.tokens)+' Token'),
+    el('small',win.until?(win.resetSource==='official'?'官方重置 ':'独立窗口至 ')+when(win.until):'独立窗口待启动'));
+   if(win.spent?.calls)node.append(el('small','本窗 '+win.spent.calls+' 次 · 已用 '+num(win.spent.tokens)+' Token · 预留 '+num(win.held?.tokens)));
+  }
+  const entries=Object.entries(state.budget.memory||{}).filter(([k])=>k.startsWith(id+':'));
+  if(entries.length)node.append(el('small','记忆校准 '+entries.map(([k,v])=>k.split(':')[1]+' 均值 '+num(v.weightedMean)+' ('+v.samples+'次)').join(' · ')));
+  if(!eligible){
+   node.append(el('small',item.message));
+   const detail=el('details');detail.append(el('summary','诊断详情'),el('code',item.blockers.join(' · ')));node.append(detail);
+  }
+  (parent||box).append(node);
  }
+ if(missing.children.length>1)box.append(missing);
 }
 function globalRemaining(){
  const {calls,tokens}=state.budget.global.remaining;
- return (calls==null?'次数未设限':num(calls)+' 次')+' · '+(tokens==null?'Token 未设限':num(tokens)+' Token');
+ const show=(n,unit)=>n===null?unit+'未设限':n===undefined?unit+'读数未知':num(n)+' '+unit;
+ return calls===null&&tokens===null?'全局未设限':show(calls,'次')+' · '+show(tokens,'Token');
 }
 function budget(){
  const {spent,held,limits,remaining,until,pending,global}=state.budget;
@@ -122,7 +136,7 @@ function tasks(){
 function taskExplanation(t){
  const f=t.final;
  if(!f?.reasonCode)return t.reason;
- return resolveReason(f.reasonCode,{...f,localDetected:Boolean(state?.latest?.local?.length)}).message;
+ return resolveReason(f.reasonCode,{...f,localDetected:Boolean(state?.localDetected)}).message;
 }
 function approvalSummary(p){
  const {total,runnableThisRound}=p.summary;

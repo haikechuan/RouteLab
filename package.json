@@ -1,6 +1,6 @@
 {
   "name": "routelab",
-  "version": "1.2.0-alpha",
+  "version": "1.2.0-beta",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
   "description": "Local quota-aware routing for MCP clients",

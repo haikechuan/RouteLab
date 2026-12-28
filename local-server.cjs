@@ -68,11 +68,13 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
  const dir=ensure(path.join(base,'outputs'),true);
  const socketPath=address(base);
  const plans=new Map(),clients=new Set(),runners=new Set();
+ const initializedHosts=new Set();
+ let lastInitializedAt=null,hasReceivedPlan=false;
  const collect=T.collector(async signal=>{
   const t=await scan(signal);
   if(!signal?.aborted&&(!latest||Date.parse(t.at)>=Date.parse(latest.at))){rawLatest=t;latest=safeStatus(t);}
   return t;
- });
+ },clock);
  const operatorApprovalToken=randomBytes(32).toString('hex');
  let hostToken=randomBytes(32).toString('hex');
  while(sameSecret(hostToken,operatorApprovalToken))hostToken=randomBytes(32).toString('hex');
@@ -104,7 +106,7 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
  }
  function createPeer(source){
   let allowed=null;
-  const runner=executor({dir,diagnosticBase:base,limits,profile,ledger,scan:collect.fresh,work,
+  const runner=executor({dir,clock,diagnosticBase:base,limits,profile,ledger,scan:collect.fresh,work,
    authorize:(id,meta)=>{
     if(closed||!allowed||allowed.id!==id)return false;
     if(Boolean(meta?.continue)!==Boolean(allowed.isContinue))return false;
@@ -161,13 +163,15 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
    status:id=>terminal(id)??runner.status(id),
    cancel:id=>terminal(id)??runner.cancel(id)
   };
-  const core=session({runner:scopedRunner,live:true,strict:true,profile,onPlan,workflow:flow?.call});
+  const core=session({runner:scopedRunner,live:true,strict:true,profile,onPlan,clock,
+   workflow:flow?.call,workflowBound:flow?.bound,
+   onInitialized(){if(flow){initializedHosts.add(dispatch);lastInitializedAt=new Date(clock()).toISOString()}},
+   received(){if(flow)hasReceivedPlan=true}
+  });
   function dispatch(message,telemetry){
    if(message?.jsonrpc!=='2.0'||(typeof message.id!=='string'&&!Number.isSafeInteger(message.id)))return core(message,telemetry);
    const tool=message.method==='tools/call'?message.params:null;
-   if(flow&&tool&&((flow.bound()&&['routelab_plan','routelab_replan','routelab_execute'].includes(tool.name))||
-     (tool.name==='routelab_workflow'&&[...plans.values()].some(x=>x.runner===runner))))
-    return {jsonrpc:'2.0',id:message.id,error:{code:-32602,message:'同一连接不能混用快速直派与协同工作流。'}};
+   if(flow?.bound())return core(message,telemetry);
    if(tool&&['routelab_execute','routelab_replan','routelab_progress','routelab_cancel'].includes(tool.name)){
     const id=tool.arguments?.planId,item=plans.get(id);
     if(!item||item.runner!==runner||expired(item))
@@ -187,7 +191,7 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
    }
    return core(message,telemetry);
   }
-  dispatch.disconnect=flow?.disconnect;
+  dispatch.disconnect=()=>{initializedHosts.delete(dispatch);if(!closed)flow?.disconnect()};
   return dispatch;
  }
  function request(name,args){return {jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'routelab_'+name,arguments:args}}}
@@ -219,7 +223,11 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
     return {source:x.source,preview:x.preview,tasks:x.tasks,nonce:x.nonce,created:x.time,job,...lifecycleView(job)};
    });
    const adapters=A.all().filter(a=>!a.legacy).map(({id,name,quotaMode,cli})=>({id,name,quotaMode,cli}));
-   return {runMode:mode,non_human_verified:mode==='replay_benchmark',workflows:workflows.list(),dir,limits,formats:require('./execution.cjs').formats,budget:ledger.view({resets:rawLatest?resetsOf(rawLatest):{}}),latest,list,adapters,names:{...A.names(),stop:'暂停'},roles:R.roleNames(B.resources(profile?{profile}:{demo:true}).s)};
+   const budget=ledger.view({resets:rawLatest?resetsOf(rawLatest):{}});
+   const configured=profile?B.resources({profile}):null;
+   const pools=require('./pool-status.cjs').buildPoolStatusSnapshot({telemetry:rawLatest,ledgerView:budget,profile:configured?.s,limits,profileCents:configured?.s.pools.ds.cash,nowMs:clock()});
+   const hostActivity={activeConnections:initializedHosts.size,lastInitializedAt,hasReceivedPlan};
+   return {schemaVersion:2,pools,hostActivity,localDetected:Boolean(rawLatest?.local?.length),runMode:mode,non_human_verified:mode==='replay_benchmark',workflows:workflows.list(),dir,limits,formats:require('./execution.cjs').formats,budget,latest,list,adapters,names:{...A.names(),stop:'暂停'},roles:R.roleNames(B.resources(profile?{profile}:{demo:true}).s)};
   }
   if(['workflow_inspect','workflow_confirm','workflow_cancel'].includes(action))
    return workflows.operator(body,{token:operatorApprovalToken,role:'operator'});

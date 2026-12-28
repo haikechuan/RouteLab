@@ -8,6 +8,7 @@ const A=require('./adapters.cjs');
 const W=require('./workers.cjs');
 const {openLedger,taskBand,outputPrior}=require('./ledger.cjs');
 const MF=require('./model-filter.cjs'),K=require('./routing-kernel.cjs');
+const {evaluatePoolEligibility}=require('./pool-status.cjs');
 const REDLINE_DEFAULT=5;
 const LOW_BALANCE_DEFAULT=200;
 function environment(env=process.env){
@@ -476,13 +477,13 @@ function assess(s,result,{shared,t,consent={},avoid=new Set(),previousFallback=f
  }
  return {decision,notices,rechargeReminder,hardExhausted};
 }
-function makePreparer(ledger,p,profile){
+function makePreparer(ledger,p,profile,clock=()=>Date.now()){
  // Both the approval preview and each dispatch start from a fresh resource state.
  return function prepare(s,{avoid=new Set(),cost=0,job,profileCents=p.apiCents,parts=s.parts,done=new Map(),grants=[],attempts={},materials,snapshot}={}){
   const scope=grants[0];
   const consent=Object.fromEntries(grants.map(g=>[risks[g.kind],true]));
   const targets=job?.targets??files(parts);
-  const t=s.telemetry;
+  const t=s.telemetry,nowMs=clock();
   const resets=resetsOf(t);
   const shared=ledger.view({resets});
   // A risk grant can narrow a pool hold, never the plan or the cross-plan gate.
@@ -491,53 +492,19 @@ function makePreparer(ledger,p,profile){
   const planRemTokens=Math.min(total.tokens??Infinity,Math.max(0,p.stopAfterTokens-(job?.tokens??0)));
   const poolCalls={},poolTokens={};
   for(const id of R.all(s)){
-   const r=s.pools[id],wasEnabled=r.enabled,adapter=A.get(id);
-   const isPartner=id==='agyPartner',partnerEnabled=isPartner&&process.env.ROUTELAB_AGY_PARTNER==='1';
-   const tel=isPartner?t?.agy:t?.[id];
-   r.models=(r.models||[]).filter(x=>R.slug(x)&&(!tel?.models?.length?false:tel.models.includes(x)));
-   if(!t||!adapter||avoid.has(id)||!r.models.length)r.enabled=false;
-   if(isPartner&&!partnerEnabled)r.enabled=false;
-   const gid=shared.poolGroups?.[id]??(adapter?A.identityOf(id).budgetGroupId:null);
-   const bg=gid?shared.budgetGroups?.[gid]:null;
-   const groupBlocked=!!(bg?.frozen||(gid&&shared.blockedGroups?.includes(gid)));
-   const groupExhausted=!!bg?.exhausted;
-   const blocked=shared.blocked.includes(id)||groupBlocked,busy=id!=='ds'&&shared.inFlight.includes(id);
-   if(blocked||busy||groupExhausted)r.enabled=false;
-   if(id==='codex'&&t?.codex?.windows?.some(w=>w.minutes===300&&w.remaining<=0))r.enabled=false;
-   if(id==='agy'&&(!t?.agy?.capabilities?.model||!t.agy.capabilities.structured||!r.models.every(R.gemini)))r.enabled=false;
-   if(partnerEnabled&&(!t?.agy?.capabilities?.model||!t.agy.capabilities.structured||!r.models.every(m=>/^(claude|gpt)[- .]/i.test(m))||MF.partnerWindowsOf(t).some(w=>w.minutes===300&&w.remaining<=0)))r.enabled=false;
-   const pWin=shared.pools?.[id];
-   poolCalls[id]=Math.min(pWin?.remaining.calls??0,bg?.remaining.calls??Infinity,planRemCalls);
-   poolTokens[id]=Math.min(pWin?.remaining.tokens??0,bg?.remaining.tokens??Infinity,planRemTokens);
-   if(adapter?.quotaMode==='ledger'){
-    if(t?.[id]?.state!=='ok'||t?.[id]?.capabilities?.structured===false)r.enabled=false;
-    const cap=pWin?.limits.tokens??A.quotaCap(id,shared.limits);
-    const used=(pWin?.spent.tokens??0)+(pWin?.held.tokens??0);
-    const leftPct=Math.max(0,Math.ceil((cap-used)/Math.max(1,cap)*100));
-    r.left=leftPct;r.week=leftPct;r.used=pWin?.spent.tokens??0;
-    if(pWin?.until){
-     const mins=Math.max(1,Math.ceil((Date.parse(pWin.until)-Date.now())/60000));
-     r.minutes=Math.min(300,mins);
-    }
-    if(r.walletVerified&&r.walletCents<=0)r.enabled=false;
-    if(leftPct<=0)r.enabled=false;
-    if(r.enabled&&s.resourceNotes){
-     const walletNote=r.walletVerified?' · 钱包余 '+money(r.walletCents):' · 未接余额查询';
-     s.resourceNotes[id]='独立本地窗口 · 余 '+leftPct+'% ('+used+'/'+cap+' Token)'+walletNote;
-    }else if(r.walletVerified&&r.walletCents<=0&&s.resourceNotes){
-     s.resourceNotes[id]='账户余额已耗尽（¥0.00），请先充值';
-    }
+   const result=evaluatePoolEligibility({poolId:id,telemetry:t,ledgerView:shared,profile,pool:s.pools[id],
+    limits:p,cost,profileCents,nowMs,avoid:avoid.has(id)});
+   const r=s.pools[id],wasEnabled=r.enabled;
+   Object.assign(r,result.pool);
+   poolCalls[id]=Math.min(result.remaining.calls,planRemCalls);
+   poolTokens[id]=Math.min(result.remaining.tokens,planRemTokens);
+   if(s.resourceNotes){
+    if(r.enabled&&result.localLedger){
+     const {used,cap,pct}=result.localLedger;
+     s.resourceNotes[id]='独立本地窗口 · 余 '+pct+'% ('+used+'/'+cap+' Token)'+(r.walletVerified?' · 钱包余 '+money(r.walletCents):' · 未接余额查询');
+    }else if(r.walletVerified&&r.walletCents<=0)s.resourceNotes[id]='账户余额已耗尽（¥0.00），请先充值';
+    else if(wasEnabled&&!r.enabled)s.resourceNotes[id]=(s.resourceNotes[id]||'')+' · '+result.message;
    }
-   if(id==='ds'){
-    r.cash=Math.max(0,Math.min(r.cash-shared.held.apiCents,Math.min(p.apiCents,profileCents)-cost,shared.remaining.apiCents));
-    r.models=r.models.filter(R.dsModel);
-    const price=r.pricing;
-    if(!r.models.length||!r.cash||!profile||!process.env.DEEPSEEK_API_KEY?.trim()||t?.ds?.state!=='ok'||
-       !price||![price.hit,price.miss,price.output].every(v=>Number.isFinite(v)&&Math.round(v*10000)/10000===v)||price.hit<0||price.hit>price.miss||
-       price.miss<=0||price.output<=0)r.enabled=false;
-   }
-   if(wasEnabled&&!r.enabled&&s.resourceNotes&&!(r.walletVerified&&r.walletCents<=0))
-    s.resourceNotes[id]=(s.resourceNotes[id]||'')+(groupBlocked?' · 共享预算组已冻结':groupExhausted?' · 共享预算组已耗尽':blocked?' · 上次用量待核对':busy?' · 其他任务正在使用此订阅':' · 本次不可执行');
   }
   // Only the numeric hold enters a preview. Dependency content stays in memory.
   const original=parts.map((_,i)=>i).filter(i=>!done.has(i)&&(!scope||scope.task===i+1)),requests=[];
@@ -585,7 +552,7 @@ function makePreparer(ledger,p,profile){
    ...(scope?{scope:{task:scope.task,pool:scope.pool,maxTokens:scope.maxTokens,...consent}}:{}),
    calls:planRemCalls,tokens:planRemTokens
   };
-  const snap=snapshot??snapshotFor(s,t,shared);
+  const snap=snapshot??snapshotFor(s,t,shared,nowMs);
   const checks=described.map((row,k)=>{
    const part=s.parts[k],previousRoute=attempts[original[k]];
    const options={previousRoute,escalate:previousRoute?.attempt??0,taskMeta:taskMetaOf(part)};
@@ -772,11 +739,11 @@ async function executeBranch({ledger,work,limits,signal,onDiagnostic},candidate,
  rec.state='generated';
  return response.content;
 }
-function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(),authorize}){
+function executor({dir,clock=()=>Date.now(),diagnosticBase,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(),authorize}){
  const root=rootOf(dir),p=policy(limits);
  let current,controller,completion,runtime;
  const previews=new Map();
- const prepare=makePreparer(ledger,p,profile);
+ const prepare=makePreparer(ledger,p,profile,clock);
  function status(id){
   if(!current||id!==current.planId)throw Error('本进程没有这项执行。');
   const view=structuredClone(current);
@@ -868,7 +835,7 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
    if(signal.aborted)return stop('cancelled');
    if(job.receipts.length>=p.maxCalls||job.tokens>=p.stopAfterTokens)return stop('budget_stop');
    job.stage='routing';
-   const {s,profileCents}=B.resources({profile,telemetry:t,strict:true});
+   const {s,profileCents}=B.resources({profile,telemetry:t,strict:true,nowMs:clock()});
    B.checkRoles(s,parts);
    const prep=prepare(s,{avoid,cost:ctx.cost,job,profileCents,parts,done,grants:ctx.grants,attempts});
    const {original,requests,shared,resets}=prep;
@@ -1096,4 +1063,4 @@ function executor({dir,diagnosticBase,limits,profile,scan=T.scan,work=W.work,led
  return {begin,status,cancel,prepare,evaluate,
   budget:t=>budgetOf(t,ledger),limits:{...p},wait:()=>completion,close:()=>{if(current)cancel(current.planId)}};
 }
-module.exports={executor,prepareTelemetryRoutes,waveOptions,solveWorkflowWave,solveWorkflowWaveDetailed,executeBranch,recommendRouteV2,readings,formats,files,manifest,policy,environment,boundaries,evaluateDecision,resetsOf,budgetOf,toRole5D,toDifficulty5D,toEffort5D};
+module.exports={evaluatePoolEligibility,executor,prepareTelemetryRoutes,waveOptions,solveWorkflowWave,solveWorkflowWaveDetailed,executeBranch,recommendRouteV2,readings,formats,files,manifest,policy,environment,boundaries,evaluateDecision,resetsOf,budgetOf,toRole5D,toDifficulty5D,toEffort5D};

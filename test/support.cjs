@@ -15,7 +15,7 @@ function temp(t){
 async function fixture(t,options={}){
  const base=options.base??fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'rl-svc-')),clients=new Set();
  let calls=0,probes=0;
- const service=await start({base,mode:'replay_benchmark',scan:async()=>{probes++;return inventory()},work:async args=>{
+ const service=await start({base,mode:'replay_benchmark',scan:async()=>{probes++;return {...inventory(),at:new Date(options.clock?.()??Date.now()).toISOString()}},work:async args=>{
   assert(consume(args.grant,args));calls++;args.onSubmission(true);
   return {usage:{input:21,output:9,total:30},content:'offline test'};
  },...options});
