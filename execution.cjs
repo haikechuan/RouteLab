@@ -526,12 +526,12 @@ function makePreparer(ledger,p,profile,clock=()=>Date.now()){
    eligibility[id]=result;
    const r=s.pools[id],wasEnabled=r.enabled;
    Object.assign(r,result.pool);
-   poolCalls[id]=Math.min(result.remaining.calls,planRemCalls);
-   poolTokens[id]=Math.min(result.remaining.tokens,planRemTokens);
+   poolCalls[id]=Math.min(result.remaining.calls??Infinity,planRemCalls);
+   poolTokens[id]=Math.min(result.remaining.tokens??Infinity,planRemTokens);
    if(s.resourceNotes){
     if(r.enabled&&result.localLedger){
      const {used,cap,pct}=result.localLedger;
-     s.resourceNotes[id]='独立本地窗口 · 余 '+pct+'% ('+used+'/'+cap+' Token)'+(r.walletVerified?' · 钱包余 '+money(r.walletCents):' · 未接余额查询');
+     s.resourceNotes[id]='Token 预算 · 余 '+pct+'% ('+used+'/'+cap+' Token)'+(r.walletVerified?' · 钱包余 '+money(r.walletCents):' · 未接余额查询');
     }else if(r.walletVerified&&r.walletCents<=0)s.resourceNotes[id]='账户余额已耗尽（¥0.00），请先充值';
     else if(wasEnabled&&!r.enabled)s.resourceNotes[id]=(s.resourceNotes[id]||'')+' · '+result.message;
    }
@@ -583,6 +583,8 @@ function makePreparer(ledger,p,profile,clock=()=>Date.now()){
    ...(scope?{scope:{task:scope.task,pool:scope.pool,maxTokens:scope.maxTokens,...consent}}:{}),
    calls:planRemCalls,tokens:planRemTokens
   };
+  s.quotaBurnMedians=shared.routingQuotaBurnMedians;
+  s.poolQuotaEstimates=shared.poolQuotaEstimates;
   const snap=snapshot??snapshotFor(s,t,shared,nowMs);
   const checks=described.map((row,k)=>{
    const part=s.parts[k],last=attempts[original[k]],previousRoute=last?.counterOnly||alternate?null:last;
@@ -900,7 +902,7 @@ function executor({dir,clock=()=>Date.now(),diagnosticBase,limits,profile,scan=T
   else if(ownQuota)reason=Q.ledgerPool(state.pool)?'quota_pool_exhausted':'quota_subscription_exhausted';
   else if(same)reason='skipped_same_model';
   else if(ctx.blocked.pools.has(pool)||entry?.blockers.some(b=>['wallet_empty','budget_group_frozen','blocked','group_exhausted','quota_exhausted'].includes(b))||
-    poolTelemetry(s.telemetry,pool)?.state==='blocked'||!entry?.remaining.calls&&entry)
+    poolTelemetry(s.telemetry,pool)?.state==='blocked'||entry?.remaining.calls===0||entry?.remaining.tokens===0)
    reason=Q.ledgerPool(pool)||prep.shared.blocked.includes(pool)?'quota_pool_exhausted':'quota_subscription_exhausted';
   else if(row.budgetBlock)reason=prep.shared.global.remaining.calls===0||
    prep.planRemTokens<(s.executionBudget.bands[pool]?.[0]?.expected??1)?'round_budget':'quota_pool_exhausted';

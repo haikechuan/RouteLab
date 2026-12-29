@@ -63,7 +63,8 @@ async function main(){
   const status=await tool('status',{});
   assert(!('alma' in status));
   assert.deepEqual(status.shared.global.remaining,{calls:null,tokens:null});
-  assert.equal(status.shared.pools.codex.remaining.calls,4);
+  assert.equal(status.shared.pools.codex.remaining.calls,null);
+ assert.equal(status.shared.pools.codex.remaining.tokens,null);
   assert(!('pending' in status.shared));
   const first=await tool('plan',{tasks});
   assert.equal(first.execution.mode,'plan_only');assert.equal(first.execution.directAgentCalls,false);

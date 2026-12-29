@@ -32,7 +32,13 @@ function evaluatePoolEligibility({poolId:id,telemetry:t,ledgerView:shared={},pro
  const freshness=quotaFreshness(t?.at,windows,nowMs);
  const vendorQuota={...freshness,windows:windows.map(({minutes,remaining,reset})=>({minutes,remaining,reset,...freshness})),...(id==='ds'?{cents:raw.cents??null}:{})};
  const gid=shared.poolGroups?.[id]??adapter?.budgetGroupId,bg=shared.budgetGroups?.[gid],win=shared.pools?.[id];
- const left=k=>Math.min(win?.remaining?.[k]??(shared.pools?0:Infinity),bg?.remaining?.[k]??Infinity);
+ const left=k=>{
+  const pVal=win?(win.remaining?.[k]===undefined?0:win.remaining[k]):(shared.pools?0:null);
+  const gVal=bg?.remaining?.[k]??null;
+  if(pVal===null)return gVal;
+  if(gVal===null)return pVal;
+  return Math.min(pVal,gVal);
+ };
  const remaining={calls:left('calls'),tokens:left('tokens')};
  const auth=T.probeDetails({...raw,quotaMode:adapter?.quotaMode}),blockers=[];
  r.models=(r.models??[]).filter(x=>R.slug(x)&&raw.models?.includes(x));
@@ -74,10 +80,15 @@ function evaluatePoolEligibility({poolId:id,telemetry:t,ledgerView:shared={},pro
    ![price.hit,price.miss,price.output].every(v=>Number.isFinite(v)&&Math.round(v*10000)/10000===v)||
    price.hit<0||price.hit>price.miss||price.miss<=0||price.output<=0)block('not_configured');
  }
+ let learnedQuota=null;
+ if(adapter?.kind==='subscription'&&adapter?.quotaMode==='live'){
+  const est=shared.poolQuotaEstimates?.[id]??null;
+  learnedQuota=est?{...est}:{est5hTok:null,est7dTok:null,est5hRange:null,est7dRange:null,pct5hPer10k:null,pct7dPer10k:null,samples:0,samples5h:0,samples7d:0,families:{}};
+ }
  r.enabled=Boolean(r.enabled&&!blockers.length);
  if(!blockers.length&&[remaining.calls,remaining.tokens,shared.global?.remaining?.calls,shared.global?.remaining?.tokens].includes(0))block('quota_exhausted');
  return {id,adapterId:adapter?.adapterId??id,budgetGroupId:gid,parentPoolId:partner?'agy':null,name:adapter?.name??id,
-  enabled,detected,eligible:!blockers.length,blockers,message:reason(id,raw,blockers),pool:r,remaining,localLedger,vendorQuota,
+  enabled,detected,eligible:!blockers.length,blockers,message:reason(id,raw,blockers),pool:r,remaining,localLedger,learnedQuota,vendorQuota,
   version:raw.version??null,cliReady:raw.cliReady??null,...auth};
 }
 function buildPoolStatusSnapshot({telemetry,ledgerView,profile,env=process.env,nowMs=Date.now(),state,limits,profileCents}){

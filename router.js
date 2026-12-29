@@ -437,13 +437,51 @@
     const p=s.pools[id];
     return p.kind==='local'?{}:api(s,id)?{cash:p.cash}:{left:Math.max(0,p.left-c.shortReserve),week:Math.max(0,p.week-c.weekReserve),...(p.monthly?{month:Math.max(0,p.month-c.monthReserve)}:{})};
   }
-  function need(s,id,n){
+  const DEFAULT_BURN_5H_TOKENS_PER_PCT=2000;
+  const DEFAULT_BURN_7D_TOKENS_PER_PCT=7500;
+  const DEFAULT_BURN_MONTH_TOKENS_PER_PCT=30000;
+  const MIN_QUOTA_BURN_SAMPLES=3;
+  function learnedBurnRates(s,id,familyId){
+    const map=s.quotaBurnMedians??s.executionBudget?.quotaBurnMedians??null;
+    const poolEst=s.poolQuotaEstimates?.[id]??s.executionBudget?.poolQuotaEstimates?.[id]??null;
+    let row=null;
+    if(familyId&&map&&Object.hasOwn(map,id+'|'+familyId)){
+      const cand=map[id+'|'+familyId];
+      if(cand&&Number.isFinite(cand.samples)&&cand.samples>=MIN_QUOTA_BURN_SAMPLES)row=cand;
+    }else if(!familyId&&poolEst){
+      row={
+        pct5hPer10k:poolEst.samples5h>=MIN_QUOTA_BURN_SAMPLES?poolEst.pct5hPer10k:null,
+        pct7dPer10k:poolEst.samples7d>=MIN_QUOTA_BURN_SAMPLES?poolEst.pct7dPer10k:null
+      };
+    }else if(!familyId&&map&&Object.hasOwn(map,id)){
+      const cand=map[id];
+      if(cand&&Number.isFinite(cand.samples)&&cand.samples>=MIN_QUOTA_BURN_SAMPLES)row=cand;
+    }
+    const pct5h=row&&typeof row.pct5hPer10k==='number'&&Number.isFinite(row.pct5hPer10k)&&row.pct5hPer10k>0?row.pct5hPer10k:null;
+    const pct7d=row&&typeof row.pct7dPer10k==='number'&&Number.isFinite(row.pct7dPer10k)&&row.pct7dPer10k>0?row.pct7dPer10k:null;
+    return {pct5h,pct7d};
+  }
+  function tokensToWindowPct(n,pctPer10k,fallbackTokensPerPct){
+    if(n<=0)return 0;
+    if(pctPer10k!==null){
+      // estWindowTok = (100 / pctPer10k) * 10000 => 1% = 10000 / pctPer10k
+      const exact=(n*pctPer10k)/10000;
+      return Math.ceil(Math.round(exact*1e6)/1e6);
+    }
+    return Math.ceil(n/fallbackTokensPerPct);
+  }
+  function need(s,id,n,familyId){
     const p=s.pools[id];
     if(p.kind==='local')return {};
     // For ledger agents the solver debits exact Token holds, never synthetic subscription percentages.
     if(s.executionBudget&&p.quotaMode==='ledger')return {left:0,week:0};
     if(api(s,id))return {cash:p.pricing?apiCost(p,{input:Math.floor(n*.75),output:n-Math.floor(n*.75)}):Math.ceil(n*Math.round(p.rate*100)/1000000)};
-    return {left:Math.ceil(n/2000),week:Math.ceil(n/7500),...(p.monthly?{month:Math.ceil(n/30000)}:{})};
+    const {pct5h,pct7d}=learnedBurnRates(s,id,familyId);
+    return {
+      left:tokensToWindowPct(n,pct5h,DEFAULT_BURN_5H_TOKENS_PER_PCT),
+      week:tokensToWindowPct(n,pct7d,DEFAULT_BURN_7D_TOKENS_PER_PCT),
+      ...(p.monthly?{month:Math.ceil(n/DEFAULT_BURN_MONTH_TOKENS_PER_PCT)}:{})
+    };
   }
   function opportunity(p,req,free,n,c){
     function ratio(d,u,r){
@@ -491,9 +529,9 @@
   function quote(s,t,id,info,c=settings(s)) {
     const local=s.pools[id].kind==='local';
     const p=s.pools[id],isApi=api(s,id),[st,label]=info.state;
-    const req=need(s,id,t.n),free=info.free,pref=t.preferred===id;
     const dispatch=s.parts[t.index].dispatch;
     const route=dispatch?.routes[id];
+    const req=need(s,id,t.n,route?.v2?.familyId),free=info.free,pref=t.preferred===id;
     const q=dispatch?route?.ability??0:s.abilities[id][t.role];
     const easy=t.level==='easy', hard=t.level==='hard';
     const meets=q>=t.target;

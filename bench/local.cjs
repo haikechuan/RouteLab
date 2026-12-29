@@ -112,8 +112,9 @@ async function test(){
   const during=(await second('status',{})).shared;
   assert.equal(during.poolIsolated,true);
   assert.deepEqual(during.global.remaining,{calls:2,tokens:40000});
-  assert.equal(during.pools.codex.remaining.tokens,60000);
-  assert.equal(during.pools.agy.remaining.calls,4);
+  assert.equal(during.pools.codex.remaining.tokens,null);
+  assert.equal(during.pools.codex.held.tokens,20000);
+  assert.equal(during.pools.agy.remaining.calls,null);
   assert.deepEqual((await ui('state')).budget.global,during.global);
   assert.equal(concurrent.items[0].routing.pool,'agy');
   assert.equal((await first('execute',ref)).state,'running');
@@ -146,7 +147,8 @@ async function test(){
   assert.equal(final.paused,1);
   assert.equal(final.admission.shared.remaining.calls,0);
   assert.deepEqual(final.admission.shared.global.remaining,{calls:0,tokens:59910});
-  assert.equal(final.admission.shared.pools.agy.remaining.calls,2);
+  assert.equal(final.admission.shared.pools.agy.remaining.calls,null);
+  assert.equal(final.admission.shared.pools.agy.spent.calls,2);
   assert.equal(final.decision,undefined);
   await confirm(final.planId,(await pending(final.planId)).nonce,400);
   assert.equal(ledger.view().spent.tokens,90);

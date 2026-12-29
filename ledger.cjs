@@ -172,6 +172,10 @@ function addQuotaBurnSample(bucket,sp){
  if(usable(sp.pct5hPer10k))bucket.s5.push(sp.pct5hPer10k);
  if(usable(sp.pct7dPer10k))bucket.s7.push(sp.pct7dPer10k);
 }
+const isLiveSubPool=id=>{const a=A.get(id);return Boolean(a&&a.kind==='subscription'&&a.quotaMode==='live')};
+const isLedgerPool=id=>A.get(id)?.quotaMode==='ledger';
+const estimateWindowTokens=pctPer10k=>typeof pctPer10k==='number'&&Number.isFinite(pctPer10k)&&pctPer10k>0
+ ?Math.round((100/pctPer10k)*10000):null;
 function buildQuotaBurnMedians(quotaSamples){
  const buckets=new Map();
  for(const sp of quotaSamples){
@@ -195,6 +199,49 @@ function buildQuotaBurnMedians(quotaSamples){
   });
  }
  return {quotaBurnMedians:Object.fromEntries(observed),routingQuotaBurnMedians:Object.fromEntries(routing)};
+}
+function buildPoolQuotaEstimates(quotaSamples){
+ const buckets=new Map();
+ for(const sp of quotaSamples){
+  if(A.isForbiddenKey(sp.pool)||A.isForbiddenKey(sp.familyId))continue;
+  const b=getOrSet(buckets,sp.pool+'|'+sp.familyId,()=>({pool:sp.pool,familyId:sp.familyId,s5:[],s7:[]}));
+  addQuotaBurnSample(b,sp);
+ }
+ const byPool=new Map();
+ for(const b of buckets.values()){
+  const samples5h=b.s5.length,samples7d=b.s7.length,samples=Math.max(samples5h,samples7d);
+  if(!samples)continue;
+  const pct5hPer10k=samples5h>=3?trimmedMedian7(b.s5):null;
+  const pct7dPer10k=samples7d>=3?trimmedMedian7(b.s7):null;
+  const est5hTok=estimateWindowTokens(pct5hPer10k);
+  const est7dTok=estimateWindowTokens(pct7dPer10k);
+  const list=getOrSet(byPool,b.pool,()=>[]);
+  list.push({familyId:b.familyId,samples,samples5h,samples7d,pct5hPer10k,pct7dPer10k,est5hTok,est7dTok});
+ }
+ const out=new Map();
+ for(const [pool,list] of byPool){
+  const samples5h=Math.max(0,...list.map(f=>f.samples5h));
+  const samples7d=Math.max(0,...list.map(f=>f.samples7d));
+  const samples=Math.max(samples5h,samples7d);
+  const f5=list.filter(f=>f.est5hTok!==null).sort((a,b)=>b.samples5h-a.samples5h||a.familyId.localeCompare(b.familyId));
+  const f7=list.filter(f=>f.est7dTok!==null).sort((a,b)=>b.samples7d-a.samples7d||a.familyId.localeCompare(b.familyId));
+  const v5=f5.map(f=>f.est5hTok),v7=f7.map(f=>f.est7dTok);
+  const families=Object.fromEntries(list.map(f=>[f.familyId,{
+   samples:f.samples,samples5h:f.samples5h,samples7d:f.samples7d,
+   pct5hPer10k:f.pct5hPer10k,pct7dPer10k:f.pct7dPer10k,
+   est5hTok:f.est5hTok,est7dTok:f.est7dTok
+  }]));
+  out.set(pool,{
+   est5hTok:f5.length?f5[0].est5hTok:null,
+   est7dTok:f7.length?f7[0].est7dTok:null,
+   est5hRange:v5.length?[Math.min(...v5),Math.max(...v5)]:null,
+   est7dRange:v7.length?[Math.min(...v7),Math.max(...v7)]:null,
+   pct5hPer10k:f5.length?f5[0].pct5hPer10k:null,
+   pct7dPer10k:f7.length?f7[0].pct7dPer10k:null,
+   samples,samples5h,samples7d,families
+  });
+ }
+ return Object.fromEntries(out);
 }
 const GROUP_KEYS=['maxCalls','maxTokens'];
 function validateGroupLimits(cfg){
@@ -267,19 +314,29 @@ const tighterLimit=(x,y)=>x==null?y:y==null?x:Math.min(x,y);
 function totalCaps(a,b){
  return {calls:tighterLimit(a?.calls,b.calls),tokens:tighterLimit(a?.tokens,b.tokens)};
 }
+function parsePoolEnvCap(raw,max){
+ if(raw===undefined)return undefined;
+ if(raw==='null')return null;
+ const n=Number(raw);
+ return Number.isSafeInteger(n)&&n>=0&&n<=max?n:undefined;
+}
 function poolCap(id,baseLimits,env=process.env){
  if(typeof id!=='string'||A.isForbiddenKey(id))throw codedError('无效逻辑池编号。','FORBIDDEN_KEY');
  const slug=envSlug(id);
- const rawCalls=env['ROUTELAB_'+slug+'_CALLS']??env.ROUTELAB_POOL_CALLS;
- const parsedCalls=rawCalls!==undefined?Number(rawCalls):baseLimits.calls;
- const calls=Number.isSafeInteger(parsedCalls)&&parsedCalls>=0&&parsedCalls<=10000?parsedCalls:baseLimits.calls;
- const rawTok=env['ROUTELAB_'+slug+'_TOKENS']??env.ROUTELAB_POOL_TOKENS??env.ROUTELAB_AGENT_WINDOW_TOKENS;
- const parsedTok=rawTok!==undefined?Number(rawTok):baseLimits.tokens;
- const tokens=Number.isSafeInteger(parsedTok)&&parsedTok>=0&&parsedTok<=1e9?parsedTok:baseLimits.tokens;
+ const liveSub=isLiveSubPool(id),ledger=isLedgerPool(id);
+ const defaultCalls=liveSub||ledger?null:baseLimits.calls;
+ const defaultTokens=liveSub?null:baseLimits.tokens;
+ const parsedCalls=parsePoolEnvCap(env['ROUTELAB_'+slug+'_CALLS']??env.ROUTELAB_POOL_CALLS,10000);
+ const calls=parsedCalls!==undefined?parsedCalls:defaultCalls;
+ const parsedTok=parsePoolEnvCap(env['ROUTELAB_'+slug+'_TOKENS']??env.ROUTELAB_POOL_TOKENS??env.ROUTELAB_AGENT_WINDOW_TOKENS,1e9);
+ const tokens=parsedTok!==undefined?parsedTok:defaultTokens;
  return {calls,tokens,apiCents:id==='ds'?baseLimits.apiCents:0};
 }
 function validCaps(x){
  return keys(x,units)&&integer(x.calls,10000)&&integer(x.tokens,1e9)&&integer(x.apiCents,1e7);
+}
+function validPoolCaps(x){
+ return keys(x,units)&&(x.calls===null||integer(x.calls,10000))&&(x.tokens===null||integer(x.tokens,1e9))&&integer(x.apiCents,1e7);
 }
 function live(pid){
  try{process.kill(pid,0);return true}catch(e){return e.code!=='ESRCH'}
@@ -403,7 +460,8 @@ function estimateBand(memory,pool,level,staticPrior,floor=0){
  const high=Math.max(expected,Math.round(Math.max(stat.p85,expected+margin)));
  return {low,expected,high,samples:stat.samples,source:'memory'};
 }
-const tighter=(a,b)=>Object.fromEntries(units.map(k=>[k,Math.min(a[k],b[k])]));
+const tighter=(a,b)=>Object.fromEntries(units.map(k=>[k,tighterLimit(a[k],b[k])]));
+const loosened=(a,b)=>units.some(k=>a[k]!=null&&(b[k]==null||b[k]>a[k]));
 function officialReset(pool,value,now){
  const ts=parseReset(value);
  return ['codex','agy','agyPartner'].includes(pool)&&integer(ts,1e15)&&ts>now&&ts<=now+PERIOD?ts:null;
@@ -525,7 +583,7 @@ function apply(s,e){
   if(d.budgetGroupLimits!==undefined){
    try{groupLim=validateGroupLimits(d.budgetGroupLimits)}catch{corrupt()}
   }
-  if(d.poolLimits!==undefined&&(d.override==='exhaustion'||!validCaps(d.poolLimits)||d.pool!=='ds'&&d.poolLimits.apiCents||
+  if(d.poolLimits!==undefined&&(d.override==='exhaustion'||!validPoolCaps(d.poolLimits)||d.pool!=='ds'&&d.poolLimits.apiCents||
     d.windowUntil!==undefined&&!officialReset(d.pool,d.windowUntil,at)))corrupt();
   // Old isolated journals stored nominal 4 / 80k limits even with no total.
   const totals=Object.hasOwn(d,'totalLimits')?d.totalLimits:Object.fromEntries(totalUnits.map(k=>[k,
@@ -538,18 +596,20 @@ function apply(s,e){
    s.totals=totalCaps(s.totals,totals);
    s.limits=tighter(s.limits,d.limits);
   }
-  let pw=s.poolWindows.get(d.pool);
-  // Older entries did not persist overrides. Use their recorded base as a conservative ceiling.
-  const effective=d.poolLimits??d.limits;
-  if(!pw||at>=pw.until){
-   const reset=officialReset(d.pool,d.windowUntil,at);
-   pw={limits:effective,from:reset?reset-PERIOD:at,until:reset??at+PERIOD,official:!!reset};
-   s.poolWindows.set(d.pool,pw);
-  }else{
-   if(d.poolLimits&&units.some(k=>effective[k]>pw.limits[k]))corrupt();
-   pw.limits=tighter(pw.limits,effective);
-   const reset=officialReset(d.pool,d.windowUntil,at);
-   if(!pw.official&&reset){pw.from=reset-PERIOD;pw.until=reset;pw.official=true}
+  if(!isLedgerPool(d.pool)){
+   let pw=s.poolWindows.get(d.pool);
+   // Older entries did not persist overrides. Use their recorded base as a conservative ceiling.
+   const effective=d.poolLimits??d.limits;
+   if(!pw||at>=pw.until){
+    const reset=officialReset(d.pool,d.windowUntil,at);
+    pw={limits:effective,from:reset?reset-PERIOD:at,until:reset??at+PERIOD,official:!!reset};
+    s.poolWindows.set(d.pool,pw);
+   }else{
+    if(d.poolLimits&&loosened(pw.limits,effective))corrupt();
+    pw.limits=tighter(pw.limits,effective);
+    const reset=officialReset(d.pool,d.windowUntil,at);
+    if(!pw.official&&reset){pw.from=reset-PERIOD;pw.until=reset;pw.official=true}
+   }
   }
   if(d.budgetGroupId!==undefined){
    const nextLim=groupLim??{maxCalls:null,maxTokens:null};
@@ -608,7 +668,7 @@ function apply(s,e){
   if(type==='confirmed'&&at>=s.until){s.from=at;s.until=at+PERIOD}
   if(type==='confirmed'){
    const pw=s.poolWindows.get(r.pool);
-   if(pw&&at>=pw.until){pw.from=at;pw.until=at+PERIOD;pw.official=false}
+   if(pw&&!isLedgerPool(r.pool)&&at>=pw.until){pw.from=at;pw.until=at+PERIOD;pw.official=false}
    if(r.budgetGroupId!==undefined){
     const gw=s.groupWindows.get(r.budgetGroupId);
     if(gw&&at>=gw.until){gw.from=at;gw.until=at+PERIOD}
@@ -705,6 +765,7 @@ function summary(s,limits,now,{resets={},poolIsolated,totals,env,poolGroupMap=ne
  const {degradedFamilies,driftBreaker}=buildDriftBreaker(s.qualityEvents,now);
  const canaryStats=buildCanaryStats(s.records,s.qualityEvents);
  const {quotaBurnMedians,routingQuotaBurnMedians}=buildQuotaBurnMedians(s.quotaSamples);
+ const poolQuotaEstimates=buildPoolQuotaEstimates(s.quotaSamples);
  // Per-pool independent windows aligned to official 5h resets when provided.
  const poolStateMap=new Map();
  const poolGroupResolved=new Map();
@@ -715,21 +776,25 @@ function summary(s,limits,now,{resets={},poolIsolated,totals,env,poolGroupMap=ne
  };
  for(const pool of known){
   let pBase=poolCap(pool,{...defaults,apiCents:limits.apiCents},env);
-  if(A.get(pool)?.quotaMode==='ledger'&&customTokenCaps?.has(pool)){
-   pBase={...pBase,tokens:customTokenCaps.get(pool)};
+  if(isLedgerPool(pool)){
+   if(customTokenCaps?.has(pool)){
+    pBase={...pBase,tokens:customTokenCaps.get(pool)};
+   }
+   poolStateMap.set(pool,{limits:pBase,spent:zero(),held:zero(),remaining:zero(),from:0,until:null,resetSource:'budget',active:true,overrun:[]});
+  }else{
+   const pw=s.poolWindows.get(pool),liveWindow=pw&&now<pw.until;
+   // A published reset stays pinned across stale/missing probes and process restarts.
+   const officialUntil=liveWindow&&pw.official?pw.until:officialReset(pool,resets?.[pool],now);
+   let from=0,until=null,resetSource='idle',pActive=false;
+   if(officialUntil){
+    until=officialUntil;from=until-PERIOD;resetSource='official';pActive=true;
+   }else if(liveWindow){
+    from=pw.from;until=pw.until;resetSource='local';pActive=true;
+   }
+   const pCap=liveWindow?tighter(pBase,pw.limits):pBase;
+   if(pool==='ds')pCap.apiCents=Math.min(pCap.apiCents,cap.apiCents);
+   poolStateMap.set(pool,{limits:pCap,spent:zero(),held:zero(),remaining:zero(),from,until:until?new Date(until).toISOString():null,resetSource,active:pActive,overrun:[]});
   }
-  const pw=s.poolWindows.get(pool),liveWindow=pw&&now<pw.until;
-  // A published reset stays pinned across stale/missing probes and process restarts.
-  const officialUntil=liveWindow&&pw.official?pw.until:officialReset(pool,resets?.[pool],now);
-  let from=0,until=null,resetSource='idle',pActive=false;
-  if(officialUntil){
-   until=officialUntil;from=until-PERIOD;resetSource='official';pActive=true;
-  }else if(liveWindow){
-   from=pw.from;until=pw.until;resetSource='local';pActive=true;
-  }
-  const pCap=liveWindow?tighter(pBase,pw.limits):pBase;
-  if(pool==='ds')pCap.apiCents=Math.min(pCap.apiCents,cap.apiCents);
-  poolStateMap.set(pool,{limits:pCap,spent:zero(),held:zero(),remaining:zero(),from,until:until?new Date(until).toISOString():null,resetSource,active:pActive,overrun:[]});
   const gid=recordGroup(pool);
   poolGroupResolved.set(pool,gid);
   getOrSet(groupMembers,gid,()=>new Set()).add(pool);
@@ -804,8 +869,8 @@ function summary(s,limits,now,{resets={},poolIsolated,totals,env,poolGroupMap=ne
  for(const k of units)remaining[k]=Math.max(0,cap[k]-held[k]-spent[k]);
  const poolsMap=new Map();
  for(const [pool,ps] of poolStateMap){
-  for(const k of units)ps.remaining[k]=Math.max(0,ps.limits[k]-ps.held[k]-ps.spent[k]);
-  ps.overrun=units.filter(k=>ps.held[k]+ps.spent[k]>ps.limits[k]);
+  for(const k of units)ps.remaining[k]=ps.limits[k]==null?null:Math.max(0,ps.limits[k]-ps.held[k]-ps.spent[k]);
+  ps.overrun=units.filter(k=>ps.limits[k]!=null&&ps.held[k]+ps.spent[k]>ps.limits[k]);
   poolsMap.set(pool,{limits:ps.limits,spent:ps.spent,held:ps.held,remaining:ps.remaining,
    until:ps.until,resetSource:ps.resetSource,overrun:ps.overrun});
  }
@@ -836,7 +901,7 @@ function summary(s,limits,now,{resets={},poolIsolated,totals,env,poolGroupMap=ne
   remaining:Object.fromEntries(totalUnits.map(k=>[k,totalLimits[k]==null?null:remaining[k]]))};
  return {revision:s.seq,limits:cap,spent,held,remaining,byPool,heldByPool,pools,poolIsolated,global,
   budgetGroups,poolGroups,blockedGroups:[...blockedGroups],memory,memory5d,
-  abilityResiduals,abilityResidualDetails,degradedFamilies,driftBreaker,canaryStats,quotaBurnMedians,routingQuotaBurnMedians,
+  abilityResiduals,abilityResidualDetails,degradedFamilies,driftBreaker,canaryStats,quotaBurnMedians,routingQuotaBurnMedians,poolQuotaEstimates,
   floors,until,
   pending,blocked:[...blocked],inFlight:[...inFlight],overrun:units.filter(k=>(k==='apiCents'||totalLimits[k]!=null)&&held[k]+spent[k]>cap[k])};
 }
@@ -925,7 +990,7 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   for(const [k,val] of next)customTokenCaps.set(k,val);
   const v=view();
   const effectiveTokens=v.pools[poolId]?.limits?.tokens??null;
-  const activeWindowLocked=Boolean(tokens!==null&&effectiveTokens!==null&&effectiveTokens<tokens);
+  const activeWindowLocked=false;
   return {ok:true,pool:poolId,tokens,effectiveTokens,activeWindowLocked};
  }
  let highest=0;
@@ -1010,8 +1075,8 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
     if(bg.limits.maxCalls!==null&&bg.remaining.calls<=0)return {result:'denied'};
     if(bg.limits.maxTokens!==null&&tokens>bg.remaining.tokens)return {result:'denied'};
    }
-   if(!rem.calls||tokens>rem.tokens||apiCents>rem.apiCents)return {result:'denied'};
-   const effectiveRem=Math.min(rem.tokens,bg?.remaining.tokens??Infinity);
+   if(rem.calls===0||tokens>(rem.tokens??Infinity)||apiCents>(rem.apiCents??Infinity))return {result:'denied'};
+   const effectiveRem=Math.min(rem.tokens??Infinity,bg?.remaining.tokens??Infinity);
    const floor=v.floors[pool]?.[estimate]??0;
    if(dependencyTokens!==undefined&&!integer(dependencyTokens))return {result:'denied'};
    const safeModel=model!==undefined&&SAFE_META_VAL(model)?model:undefined;
@@ -1274,4 +1339,4 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
  return {dir,planCalls,reserve,reserveCall,reserveWave,closeInterrupted,submit,settle,settleCall,recordQualityFeedback,recordAdapterFault,recordQuotaSample,recordReworkCompression,view,recover,getPoolTokenCaps,setPoolTokenCap,poolIsolated:isolated};
 }
 module.exports={openLedger,readJournalReadOnly,checkWorkflow,consume,home,ensure,PERIOD,estimateBand,taskBand,outputPrior,poolCap,validateGroupLimits,USAGE_SOURCES,LEARNABLE_SOURCES,
- ROLE_GROUPS,QUALITY_SIGNAL_SOURCES,FAULT_KINDS,REWORK_ESTIMATORS,CANARY_GRADUATION_CALLS,CANARY_TRIP_FAULTS,DRIFT_WINDOW_SIZE,DRIFT_RESIDUAL_THRESHOLD,DRIFT_COOLDOWN_MS,trimmedMedian7,addQuotaBurnSample,roleToGroup,normalizeFamilyId};
+ ROLE_GROUPS,QUALITY_SIGNAL_SOURCES,FAULT_KINDS,REWORK_ESTIMATORS,CANARY_GRADUATION_CALLS,CANARY_TRIP_FAULTS,DRIFT_WINDOW_SIZE,DRIFT_RESIDUAL_THRESHOLD,DRIFT_COOLDOWN_MS,trimmedMedian7,addQuotaBurnSample,estimateWindowTokens,buildPoolQuotaEstimates,roleToGroup,normalizeFamilyId};

@@ -49,17 +49,22 @@ function windows(root){
  assert.equal(b.reserve({id:id(),pool:'codex',tokens:500,override:'exhaustion'}),'denied');
  assert.equal(b.reserve({id:id(),pool:'codex',tokens:500}),'denied');
  spend(b,'dsh',1000,2400,{resets:{dsh:now+1}});
- assert.equal(b.view().pools.dsh.resetSource,'local');
+ assert.equal(b.view().pools.dsh.resetSource,'budget');
+ assert.equal(b.view().pools.dsh.until,null);
+ assert.equal(b.view().pools.dsh.limits.calls,null);
+ assert.equal(b.view().pools.dsh.remaining.calls,null);
  now=reset;
  let v=b.view({resets:{codex:now+PERIOD}});
  assert.deepEqual(v.floors.codex,{});assert.equal(v.floors.dsh[1000],2400);
- assert.equal(v.pools.codex.remaining.tokens,80000);
+ assert.equal(v.pools.codex.remaining.tokens,null);
+ assert.equal(v.pools.codex.remaining.calls,null);
  assert.equal(v.pools.codex.spent.tokens,0);assert.equal(v.byPool.codex.tokens,2000);
  assert.equal(v.memory['codex:easy'].samples,2);
  spend(b,'codex',1000,1700,{resets:{codex:now+PERIOD}});
  now=epoch+PERIOD+3;v=b.view();
  assert.equal(v.spent.tokens,0);assert.equal(v.floors.codex[1000],1700);
- assert.deepEqual(v.floors.dsh,{});
+ assert.equal(v.floors.dsh[1000],2400);
+ assert.equal(v.pools.dsh.spent.tokens,2400);
  assert.equal(b.reserve({id:id(),pool:'codex',tokens:1000}),'denied');
  assert.equal(b.view({resets:{agy:now+PERIOD+1}}).pools.agy.resetSource,'idle');
  assert.equal(b.view({resets:{agy:now-1}}).pools.agy.resetSource,'idle');
@@ -75,16 +80,16 @@ function calibration(root){
  let now=epoch;
  const b=openLedger({dir:path.join(root,'history'),clock:()=>now,env:{}});
  for(let n=0;n<=21;n++){
-  const v=b.view(),memory=v.memory['dsh:normal'],band=estimateBand(v.memory,'dsh','normal',15000);
+  const v=b.view(),memory=v.memory['codex:normal'],band=estimateBand(v.memory,'codex','normal',15000);
   assert.equal(band.samples,Math.min(n,20));
   assert(band.low<=band.expected&&band.expected<=band.high);
   if(n<3)assert.equal(band.expected,15000);
   else{
    assert.equal(band.source,'memory');assert(band.expected>15000);
-   assert.equal(b.reserve({id:id(),pool:'dsh',tokens:band.low-1,level:'normal',estimate:15000}),'denied');
+   assert.equal(b.reserve({id:id(),pool:'codex',tokens:band.low-1,level:'normal',estimate:15000}),'denied');
   }
   if(n===21){assert.equal(memory.min,26000);assert.equal(memory.last,45000);break}
-  spend(b,'dsh',band.expected,25000+n*1000,{level:'normal',estimate:15000});
+  spend(b,'codex',band.expected,25000+n*1000,{level:'normal',estimate:15000});
   now+=PERIOD;
  }
 }

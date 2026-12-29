@@ -40,13 +40,17 @@ async function testPerPoolWindowsAndResetAlignment(){
 
  // Fresh newly joined dsh is completely unblocked even though codex + agy spent 73,500!
  const v1=book.view({resets});
- assert.equal(v1.pools.codex.remaining.tokens,66500);
+ assert.equal(v1.pools.codex.spent.tokens,13500);
+ assert.equal(v1.pools.codex.remaining.tokens,null);
+ assert.equal(v1.pools.codex.remaining.calls,null);
  assert.equal(v1.pools.codex.resetSource,'official');
- assert.equal(v1.pools.agy.remaining.tokens,20000);
+ assert.equal(v1.pools.agy.spent.tokens,60000);
+ assert.equal(v1.pools.agy.remaining.tokens,null);
+ assert.equal(v1.pools.agy.remaining.calls,null);
  assert.equal(v1.pools.agy.resetSource,'official');
  assert.equal(v1.pools.dsh.remaining.tokens,80000);
- assert.equal(v1.pools.dsh.remaining.calls,4);
- assert.equal(v1.pools.dsh.resetSource,'idle');
+ assert.equal(v1.pools.dsh.remaining.calls,null);
+ assert.equal(v1.pools.dsh.resetSource,'budget');
 
  // dsh can reserve 15,000 immediately even though global sum (73,500 + 15,000) > 80,000!
  const dId=randomUUID()+':1:1';
@@ -59,10 +63,11 @@ async function testPerPoolWindowsAndResetAlignment(){
  const nextCodexReset=new Date(now+295*60000).toISOString();
  const v2=book.view({resets:{codex:nextCodexReset,agy:agyReset}});
  assert.equal(v2.pools.codex.spent.tokens,0);
- assert.equal(v2.pools.codex.remaining.tokens,80000);
+ assert.equal(v2.pools.codex.remaining.tokens,null);
  assert.equal(v2.pools.agy.spent.tokens,60000);
- assert.equal(v2.pools.agy.remaining.tokens,20000);
+ assert.equal(v2.pools.agy.remaining.tokens,null);
  assert.equal(v2.pools.dsh.spent.tokens,2500);
+ assert.equal(v2.pools.dsh.remaining.tokens,77500);
 }
 
 async function testCrossWindowMemoryCalibration(){
@@ -84,10 +89,11 @@ async function testCrossWindowMemoryCalibration(){
   assert.equal(book.reserve({id,pool:'agy',tokens:hold,estimate:15000,level:'normal'}),'reserved');
   book.submit(id,{id:'agy'});book.settle(id,'confirmed',actual);
  }
- // Cross 5h window boundary -> spent resets, but memory persists!
+ // Cross 5h window boundary -> agy resets, dsh budget persists, and memory persists!
  now+=PERIOD+60000;
  const v=book.view();
- assert.equal(v.pools.dsh.spent.tokens,0);
+ assert.equal(v.pools.dsh.spent.tokens,11200);
+ assert.equal(v.pools.agy.spent.tokens,0);
  assert.equal(v.memory['dsh:normal'].samples,4);
  const dshBand=estimateBand(v.memory,'dsh','normal',15000);
  assert.equal(dshBand.source,'memory');
@@ -99,8 +105,8 @@ async function testCrossWindowMemoryCalibration(){
  assert.equal(agyBand.source,'memory');
  assert(agyBand.expected>20000&&agyBand.expected<42000,'agy should decay smoothly, got '+agyBand.expected);
 
- // With only 6,000 tokens remaining on dsh, calibrated dsh (~2.8k) STILL schedules without blocking on 15k!
- const tightLedger=openLedger({dir,clock:()=>now,env:{ROUTELAB_DSH_TOKENS:'6000'}});
+ // With only 6,000 tokens remaining on dsh (11,200 spent + 6,000 remaining = 17,200 budget), calibrated dsh (~2.8k) STILL schedules without blocking on 15k!
+ const tightLedger=openLedger({dir,clock:()=>now,env:{ROUTELAB_DSH_TOKENS:'17200'}});
  const scan=async()=>({at:new Date().toISOString(),codex:{state:'missing',models:[],windows:[]},
   agy:{state:'missing',models:[],windows:[]},dsh:dshOk(),ds:{state:'noKey',models:[]}});
  const memOut=path.join(root,'out-mem');

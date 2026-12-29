@@ -327,6 +327,40 @@ function formatCostBadge(est){
  const c=same?cny(est.minCny):cny(est.minCny)+'–'+cny(est.maxCny);
  return '≈ '+u+' / '+c+' (预估)';
 }
+function formatCostRangeShort(est){
+ if(!est)return '';
+ const same=Math.abs(est.maxUsd-est.minUsd)<0.0001;
+ const u=same?usd(est.minUsd):usd(est.minUsd)+'–'+usd(est.maxUsd);
+ const c=same?cny(est.minCny):cny(est.minCny)+'–'+cny(est.maxCny);
+ return u+' / '+c;
+}
+function formatEstTokRange(tok,range){
+ if(Array.isArray(range)&&range.length===2&&range[0]!==range[1])
+  return compactNum(range[0])+'–'+compactNum(range[1])+' tok';
+ return compactNum(tok)+' tok';
+}
+function learnedQuotaDisplay(lq){
+ const samples=lq?.samples??0;
+ const s5=lq?.samples5h??0,s7=lq?.samples7d??0;
+ const has5=lq?.est5hTok!=null,has7=lq?.est7dTok!=null;
+ let text;
+ if(has5&&has7){
+  text='5h ≈ '+formatEstTokRange(lq.est5hTok,lq.est5hRange)+' · 周 ≈ '+formatEstTokRange(lq.est7dTok,lq.est7dRange)+'（'+samples+' 个样本）';
+ }else if(has5){
+  text='5h ≈ '+formatEstTokRange(lq.est5hTok,lq.est5hRange)+' · 周估算中（'+s7+' 个样本）';
+ }else if(has7){
+  text='5h 估算中（'+s5+' 个样本）· 周 ≈ '+formatEstTokRange(lq.est7dTok,lq.est7dRange);
+ }else{
+  text='池量估算中（'+samples+' 个样本）';
+ }
+ const famLines=Object.entries(lq?.families||{}).map(([fid,f])=>{
+  const p5=f.est5hTok!=null?'5h≈'+compactNum(f.est5hTok)+' tok':'5h估算中('+f.samples5h+')';
+  const p7=f.est7dTok!=null?'周≈'+compactNum(f.est7dTok)+' tok':'周估算中('+f.samples7d+')';
+  return fid+': '+p5+' / '+p7;
+ });
+ const title='根据确认调用的额度变化样本反推（样本 ≥3 启用，不足 3 个沿用默认 1% ≈ 2,000 / 7,500 tok）'+(famLines.length?'\n'+famLines.join('\n'):'');
+ return {text,title};
+}
 
 let state,selected,last='',requestId=0,openPopoverPool=null,popoverLeaveTimer=null;
 function clearPopoverLeaveTimer(){
@@ -389,7 +423,11 @@ function buildPopover(item,win,stale){
  if(item.id==='agyPartner')meta.append(el('span','Claude Code 独立窗口'));
  if(stale)meta.append(el('span','↻ '+when(item.vendorQuota.sampledAt)));
  if(win){
-  meta.append(el('span','◎ '+num(win.remaining.calls)+' · '+num(win.remaining.tokens)+' tok'));
+  const parts=[];
+  if(win.remaining.calls!=null)parts.push(num(win.remaining.calls)+' 次');
+  if(win.remaining.tokens!=null)parts.push('余 '+num(win.remaining.tokens)+' tok');
+  if(parts.length)meta.append(el('span','◎ '+parts.join(' · ')));
+  else if(item.learnedQuota)meta.append(el('span',learnedQuotaDisplay(item.learnedQuota).text));
   if(win.until)meta.append(el('span','↻ '+when(win.until)));
  }
  pop.append(meta);
@@ -503,6 +541,15 @@ function pools(){
     const lines=est.models.map(m=>m.familyId+': $'+m.input+'/$'+m.output+'/1M → ≈ '+usd(m.estUsd)+' / '+cny(m.estCny));
     tag.title=num(localLedger.cap)+' tok 按官方 API 定价换算（80% 输入 / 20% 输出，预估值，不代表真实金额）\n'+lines.join('\n');
     flyout.append(tag);
+    if(localLedger.used>0){
+     const usedEst=estimateCostRange(id,localLedger.used);
+     const usedTag=el('span','已用 '+compactNum(localLedger.used)+' tok ≈ '+formatCostRangeShort(usedEst),'est-used');
+     const usedLines=usedEst.models.map(m=>m.familyId+': ≈ '+usd(m.estUsd)+' / '+cny(m.estCny));
+     usedTag.title=num(localLedger.used)+' tok 已用量换算（80% 输入 / 20% 输出，预估值）\n'+usedLines.join('\n');
+     flyout.append(usedTag);
+    }else{
+     flyout.append(el('span','已用 0 tok ≈ ¥0.00','est-used'));
+    }
    }
    const sub=el('div',undefined,'pool-subline');
    sub.append(el('span','◫ '+modelCount+' 模型'),el('span','点击图标查看模型','flyout-hint'));
@@ -524,6 +571,11 @@ function pools(){
    m5.append(h5,svgMeter(stale?null:w5,stale?'tone-muted':toneFor(w5)));
    bars.append(m7,m5);
    flyout.append(bars);
+   const lq=item.learnedQuota??state.budget?.poolQuotaEstimates?.[id]??null;
+   const info=learnedQuotaDisplay(lq);
+   const lqTag=el('span',info.text,'est-tag learned-cap');
+   lqTag.title=info.title;
+   flyout.append(lqTag);
    const sub=el('div',undefined,'pool-subline');
    sub.append(el('span','◫ '+modelCount+' 模型'));
    if(win?.until)sub.append(el('span','↻ '+when(win.until)));
@@ -635,6 +687,13 @@ function renderPoolCapEstimate(tokensVal){
   el('small',num(tokensVal)+' tok ('+compactNum(tokensVal)+') · 按官方 API 定价换算 · 预估值，不代表真实金额'),
   el('div',formatCostBadge(est),'estimate-big')
  );
+ const used=state?.pools?.[capDialogPool]?.localLedger?.used??0;
+ const usedEst=used>0?estimateCostRange(capDialogPool,used):null;
+ const rem=Math.max(0,tokensVal-used);
+ const remEst=rem>0?estimateCostRange(capDialogPool,rem):null;
+ const usedText='已用 '+num(used)+' tok ≈ '+(usedEst?formatCostRangeShort(usedEst):'¥0.00')+
+  ' · 剩余 '+num(rem)+' tok ≈ '+(remEst?formatCostRangeShort(remEst):'¥0.00');
+ estBox.append(el('small',usedText,'estimate-used'));
  const header=el('div',undefined,'pricing-row');
  header.append(el('span','模型'),el('span','官方 $/1M'),el('span','池量换算'));
  modelsBox.append(header);
@@ -691,7 +750,7 @@ handle($('pool-cap-save'),async()=>{
  syncPresetActive(res.tokens);
  renderPoolCapEstimate(res.tokens);
  $('pool-cap-status').className='good';
- $('pool-cap-status').textContent='✓ '+num(res.tokens)+' tok ('+compactNum(res.tokens)+')'+(res.activeWindowLocked?' (下窗生效)':'');
+ $('pool-cap-status').textContent='✓ '+num(res.tokens)+' tok ('+compactNum(res.tokens)+') · 即时生效';
 });
 handle($('pool-cap-reset'),async()=>{
  if(!capDialogPool)return;

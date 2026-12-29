@@ -42,7 +42,9 @@ async function main(root){
  b.submit(id,{id:'codex'});b.settle(id,'unknown');
  time+=100;
  const reset=b.view({resets:{codex:time+PERIOD}});
- assert.equal(reset.pools.codex.remaining.tokens,78700); // Unknown holds survive a reset.
+ assert.equal(reset.pools.codex.remaining.tokens,null); // Live subscription has no hardcoded local token cap.
+ assert.equal(reset.pools.codex.held.tokens,1300); // Unknown holds survive a reset.
+ assert.equal(reset.pools.codex.remaining.calls,0);
  assert.equal(reset.pools.dsh.remaining.tokens,80000);
  assert.equal(reset.pools.codex.resetSource,'official');
  assert.equal(reset.global.until,new Date(epoch+PERIOD).toISOString());
@@ -86,7 +88,7 @@ async function main(root){
  assert.equal(replay.reserve({id:charged,pool:'dsh',tokens:2800}),'reserved');
  replay.submit(charged,{id:'dsh'});replay.settle(charged,'confirmed',3300);
  assert.deepEqual(replay.view().overrun,['tokens']);
- assert.equal(replay.view().pools.codex.remaining.tokens,80000);
+ assert.equal(replay.view().pools.codex.remaining.tokens,null);
  assert.equal(replay.reserve({id:key(),pool:'codex',tokens:500}),'denied');
  const raw=taskBand({},'codex','easy',1000,0,283);
  assert.deepEqual([raw.startupTokens,raw.dependencyTokens,raw.outputTokens,raw.expected],[13200,283,250,13733]);
