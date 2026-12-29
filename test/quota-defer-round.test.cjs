@@ -422,3 +422,52 @@ test('only confirmed files are recoverable after a crash between a ledger reserv
  const done=await next(f,await f.find(id));
  assert.deepEqual(done.job.receipts.map(r=>r.callId),[id+':2:2']);
 });
+
+test('a tiny call coinciding with a quota cliff cannot strand the next round',async t=>{
+ let restored=false,count=0;
+ const f=await rig(t,()=>{count++;return ok},{
+  scan:async()=>({...inventory(),codex:frame([codex.modelId],count>=2&&!restored?0:80)})
+ });
+ const paused=await run(f,[1,2,3,4].map(n=>item(n)));
+ const id=paused.preview.planId;
+ assert.deepEqual(paused.job.completed,[1,2]);
+ assert.equal(paused.canStartNextRound,false);
+ assert.equal(count,2);
+ const reopen=()=>openLedger({dir:path.join(f.base,'ledger'),env:{}});
+ assert.deepEqual(reopen().view().quotaBurnMedians,{});
+ assert.equal(reopen().planCalls(id).length,2);
+ restored=true;
+ await f.ui('scan');
+ const ready=await f.find(id);
+ assert.equal(ready.canStartNextRound,true);
+ assert.equal(count,2);
+ const final=await next(f,ready);
+ assert.equal(final.job.state,'completed');
+ assert.deepEqual(saved(f,id).rounds.map(r=>r.done),[[1,2],[3,4]]);
+ assert.deepEqual(f.seen.map(c=>c[0]),['task1.md','task2.md','task3.md','task4.md']);
+});
+
+test('quota learning rejects tiny and clipped observations before taking the last seven per window',t=>{
+ const dir=temp(t),ledger=openLedger({dir,env:{}});
+ const key='codex|'+codex.modelId;
+ const sample=(tokens,delta5h,delta7d)=>{
+  const r=ledger.recordQuotaSample({id:require('node:crypto').randomUUID()+':1:1',
+   pool:'codex',familyId:codex.modelId,tokens,delta5h,delta7d});
+  assert.equal(r.recorded,true); // the audit trail still contains the original observation
+ };
+ const rates=()=>require('../routing-kernel.cjs').dispatchSnapshot({
+  telemetry:inventory(),ledgerView:openLedger({dir,env:{}}).view(),enabledPools:new Set(['codex'])
+ }).quotaBurnMedians;
+ sample(1000,80,null);
+ assert.deepEqual(rates(),{});
+ sample(10000,2,null);
+ assert.deepEqual(rates(),{});
+ sample(10000,4,null);
+ for(let i=0;i<8;i++)sample(499,1,1);
+ assert.deepEqual(rates()[key],{pct5hPer10k:4,pct7dPer10k:null,samples:3});
+ for(const delta of [0.1,0.3,0.2])sample(500,80,delta);
+ assert.deepEqual(rates()[key],{pct5hPer10k:4,pct7dPer10k:4,samples:3});
+ const {report}=require('../feedback-export.cjs').exportFeedbackToDir({ledgerDir:dir,localDetails:true});
+ const row=report.quotaBurn.rows[0];
+ assert.deepEqual([row.samples5h,row.samples7d,row.pct5hPer10k,row.pct7dPer10k],[3,3,4,4]);
+});

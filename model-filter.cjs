@@ -1006,7 +1006,7 @@ function buildRoutingSnapshot({
     }
   }
   const resolvedResiduals = abilityResiduals ?? ledgerView?.abilityResiduals ?? {};
-  const resolvedBurnMedians = quotaBurnMedians ?? ledgerView?.quotaBurnMedians ?? {};
+  const resolvedBurnMedians = quotaBurnMedians ?? ledgerView?.routingQuotaBurnMedians ?? ledgerView?.quotaBurnMedians ?? {};
   const resolvedCanaryStats = canaryStats ?? ledgerView?.canaryStats ?? {};
   let resolvedFingerprints = adapterFingerprints;
   if (resolvedFingerprints === undefined) {

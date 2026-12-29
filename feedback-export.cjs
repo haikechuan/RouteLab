@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
-const { readJournalReadOnly, home, trimmedMedian7, QUALITY_SIGNAL_SOURCES } = require('./ledger.cjs');
+const { readJournalReadOnly, home, trimmedMedian7, addQuotaBurnSample, QUALITY_SIGNAL_SOURCES } = require('./ledger.cjs');
 const { version: ROUTELAB_VERSION } = require('./package.json');
 
 const SCHEMA_VERSION = 'feedback-report-v1';
@@ -840,8 +840,7 @@ function buildFeedbackReport({
       b = { pool, familyId, s5: [], s7: [] };
       quotaBuckets.set(key, b);
     }
-    if (typeof sp.pct5hPer10k === 'number' && Number.isFinite(sp.pct5hPer10k) && sp.pct5hPer10k >= 0) b.s5.push(sp.pct5hPer10k);
-    if (typeof sp.pct7dPer10k === 'number' && Number.isFinite(sp.pct7dPer10k) && sp.pct7dPer10k >= 0) b.s7.push(sp.pct7dPer10k);
+    addQuotaBurnSample(b, sp);
   }
   const quotaRows = [];
   let quotaSuppressed = 0;

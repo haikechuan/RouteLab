@@ -163,27 +163,38 @@ function buildCanaryStats(records,qualityEvents){
  }
  return Object.fromEntries(stats);
 }
+// Keep the raw event for audit. A small denominator amplifies unrelated
+// window changes, and a clipped value is not a measured rate.
+const QUOTA_RATE_CAP=1000;
+function addQuotaBurnSample(bucket,sp){
+ if(sp.isolatedCalls!==1||sp.crossedReset!==false||!integer(sp.tokens)||sp.tokens<500)return;
+ const usable=n=>Number.isFinite(n)&&n>=0&&n<QUOTA_RATE_CAP;
+ if(usable(sp.pct5hPer10k))bucket.s5.push(sp.pct5hPer10k);
+ if(usable(sp.pct7dPer10k))bucket.s7.push(sp.pct7dPer10k);
+}
 function buildQuotaBurnMedians(quotaSamples){
  const buckets=new Map();
  for(const sp of quotaSamples){
-  if(sp.isolatedCalls!==1||sp.crossedReset!==false)continue;
   if(A.isForbiddenKey(sp.pool)||A.isForbiddenKey(sp.familyId))continue;
   const b=getOrSet(buckets,sp.pool+'|'+sp.familyId,()=>({s5:[],s7:[]}));
-  if(typeof sp.pct5hPer10k==='number'&&Number.isFinite(sp.pct5hPer10k)&&sp.pct5hPer10k>=0)b.s5.push(sp.pct5hPer10k);
-  if(typeof sp.pct7dPer10k==='number'&&Number.isFinite(sp.pct7dPer10k)&&sp.pct7dPer10k>=0)b.s7.push(sp.pct7dPer10k);
+  addQuotaBurnSample(b,sp);
  }
- const outMap=new Map();
+ const observed=new Map(),routing=new Map();
  for(const [key,b] of buckets){
   const pct5hPer10k=trimmedMedian7(b.s5);
   const pct7dPer10k=trimmedMedian7(b.s7);
   if(pct5hPer10k===null&&pct7dPer10k===null)continue;
-  outMap.set(key,{
-   pct5hPer10k,
-   pct7dPer10k,
-   samples:Math.max(b.s5.slice(-7).length,b.s7.slice(-7).length)
+  const samples=Math.min(7,Math.max(b.s5.length,b.s7.length));
+  observed.set(key,{pct5hPer10k,pct7dPer10k,samples});
+  // Three observations are needed to trim one outlier on either side.
+  // A sparse window keeps its own model prior, independently of the other.
+  if(samples>=3)routing.set(key,{
+   pct5hPer10k:b.s5.length>=3?pct5hPer10k:null,
+   pct7dPer10k:b.s7.length>=3?pct7dPer10k:null,
+   samples
   });
  }
- return Object.fromEntries(outMap);
+ return {quotaBurnMedians:Object.fromEntries(observed),routingQuotaBurnMedians:Object.fromEntries(routing)};
 }
 const GROUP_KEYS=['maxCalls','maxTokens'];
 function validateGroupLimits(cfg){
@@ -693,7 +704,7 @@ function summary(s,limits,now,{resets={},poolIsolated,totals,env,poolGroupMap=ne
  const {abilityResiduals,abilityResidualDetails}=buildAbilityResiduals(s.qualityEvents);
  const {degradedFamilies,driftBreaker}=buildDriftBreaker(s.qualityEvents,now);
  const canaryStats=buildCanaryStats(s.records,s.qualityEvents);
- const quotaBurnMedians=buildQuotaBurnMedians(s.quotaSamples);
+ const {quotaBurnMedians,routingQuotaBurnMedians}=buildQuotaBurnMedians(s.quotaSamples);
  // Per-pool independent windows aligned to official 5h resets when provided.
  const poolStateMap=new Map();
  const poolGroupResolved=new Map();
@@ -825,7 +836,7 @@ function summary(s,limits,now,{resets={},poolIsolated,totals,env,poolGroupMap=ne
   remaining:Object.fromEntries(totalUnits.map(k=>[k,totalLimits[k]==null?null:remaining[k]]))};
  return {revision:s.seq,limits:cap,spent,held,remaining,byPool,heldByPool,pools,poolIsolated,global,
   budgetGroups,poolGroups,blockedGroups:[...blockedGroups],memory,memory5d,
-  abilityResiduals,abilityResidualDetails,degradedFamilies,driftBreaker,canaryStats,quotaBurnMedians,
+  abilityResiduals,abilityResidualDetails,degradedFamilies,driftBreaker,canaryStats,quotaBurnMedians,routingQuotaBurnMedians,
   floors,until,
   pending,blocked:[...blocked],inFlight:[...inFlight],overrun:units.filter(k=>(k==='apiCents'||totalLimits[k]!=null)&&held[k]+spent[k]>cap[k])};
 }
@@ -1218,8 +1229,8 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
   if(contaminated!==false||isolatedCalls!==1)return {ok:false,recorded:false,reason:'not_isolated'};
   if(crossedReset===true||(delta5h!==null&&(!Number.isFinite(delta5h)||delta5h<0))||(delta7d!==null&&(!Number.isFinite(delta7d)||delta7d<0)))
    return {ok:false,recorded:false,reason:'crossed_reset'};
-  const pct5hPer10k=delta5h!==null?Math.min(1000,round4((delta5h/tokens)*10000)):null;
-  const pct7dPer10k=delta7d!==null?Math.min(1000,round4((delta7d/tokens)*10000)):null;
+  const pct5hPer10k=delta5h!==null?Math.min(QUOTA_RATE_CAP,round4((delta5h/tokens)*10000)):null;
+  const pct7dPer10k=delta7d!==null?Math.min(QUOTA_RATE_CAP,round4((delta7d/tokens)*10000)):null;
   if(pct5hPer10k===null&&pct7dPer10k===null)return {ok:false,recorded:false,reason:'no_window_delta'};
   const data={pool,familyId:normFamily,tokens,isolatedCalls:1,crossedReset:false,
    ...(pct5hPer10k!==null?{pct5hPer10k}:{}),
@@ -1263,4 +1274,4 @@ function openLedger({dir=path.join(home(),'ledger'),limits,clock=Date.now,poolIs
  return {dir,planCalls,reserve,reserveCall,reserveWave,closeInterrupted,submit,settle,settleCall,recordQualityFeedback,recordAdapterFault,recordQuotaSample,recordReworkCompression,view,recover,getPoolTokenCaps,setPoolTokenCap,poolIsolated:isolated};
 }
 module.exports={openLedger,readJournalReadOnly,checkWorkflow,consume,home,ensure,PERIOD,estimateBand,taskBand,outputPrior,poolCap,validateGroupLimits,USAGE_SOURCES,LEARNABLE_SOURCES,
- ROLE_GROUPS,QUALITY_SIGNAL_SOURCES,FAULT_KINDS,REWORK_ESTIMATORS,CANARY_GRADUATION_CALLS,CANARY_TRIP_FAULTS,DRIFT_WINDOW_SIZE,DRIFT_RESIDUAL_THRESHOLD,DRIFT_COOLDOWN_MS,trimmedMedian7,roleToGroup,normalizeFamilyId};
+ ROLE_GROUPS,QUALITY_SIGNAL_SOURCES,FAULT_KINDS,REWORK_ESTIMATORS,CANARY_GRADUATION_CALLS,CANARY_TRIP_FAULTS,DRIFT_WINDOW_SIZE,DRIFT_RESIDUAL_THRESHOLD,DRIFT_COOLDOWN_MS,trimmedMedian7,addQuotaBurnSample,roleToGroup,normalizeFamilyId};
