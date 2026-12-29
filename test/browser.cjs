@@ -21,17 +21,18 @@ function channel(chrome,root){
    if(msg.id&&active.has(msg.id)){active.get(msg.id)(msg);active.delete(msg.id)}
   }
  });
- function send(method,params={},sessionId=target){
+ function send(method,params={},sessionId=target,timeoutMs=12000){
   const id=++serial;
   return new Promise((resolve,reject)=>{
-   const timer=setTimeout(()=>{active.delete(id);reject(Error('Browser timeout '+method))},12000);
+   const timer=setTimeout(()=>{active.delete(id);reject(Error('Browser timeout '+method))},timeoutMs);
    active.set(id,v=>{clearTimeout(timer);if(v.error)reject(Error(method+' '+v.error.message));else resolve(v.result)});
    child.stdio[3].write(JSON.stringify({id,method,params,sessionId})+'\0');
   });
  }
  return {send,async open(url){
   assert(url.startsWith('http://127.0.0.1:'));
-  const ver=(await send('Browser.getVersion')).product;
+  // A fresh profile on a hosted runner can take longer than a page command.
+  const ver=(await send('Browser.getVersion',{},undefined,45000)).product;
   const {targetId}=await send('Target.createTarget',{url:'about:blank'});
   target=(await send('Target.attachToTarget',{targetId,flatten:true})).sessionId;
   await send('Page.enable'); await send('Page.navigate',{url});return ver
