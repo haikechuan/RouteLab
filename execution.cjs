@@ -880,7 +880,16 @@ function executor({dir,clock=()=>Date.now(),diagnosticBase,limits,profile,scan=T
  }
  function pendingReason(step,job,ctx,i){
   const {prep,s,result}=step,row=result.rows[0],part=ctx.parts[i],state=job.taskStates[i+1];
-  const pool=part.userOverride?.poolId??ctx.recommended[i+1]?.poolId??state.pool??row.preferred;
+  let pool=part.userOverride?.poolId??ctx.recommended[i+1]?.poolId??state.pool;
+  // A stopped preview can have no assignment. The solver's preferred pool
+  // may be unconfigured, so attribute a clear outage using this round's receipts.
+  if(!pool&&!Object.values(prep.eligibility).some(e=>e.eligible)){
+   const used=new Set(job.receipts.map(r=>r.pool));
+   const exhausted=[...used].filter(id=>!Q.ledgerPool(id)&&
+    prep.eligibility[id]?.vendorQuota.windows.some(w=>w.remaining<=0));
+   if(exhausted.length===1)pool=exhausted[0];
+  }
+  pool??=row.preferred;
   const model=part.userOverride?.modelId??ctx.recommended[i+1]?.modelId??state.model;
   const entry=prep.eligibility[pool];
   const same=ctx.blocked.models.has(Q.familyKey(pool,normalizeFamilyId(model,pool)))||

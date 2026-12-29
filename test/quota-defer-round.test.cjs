@@ -423,6 +423,20 @@ test('only confirmed files are recoverable after a crash between a ledger reserv
  assert.deepEqual(done.job.receipts.map(r=>r.callId),[id+':2:2']);
 });
 
+test('unassigned tail tasks name the exhausted subscription when the preview ran out of headroom',async t=>{
+ let count=0;
+ const f=await rig(t,()=>{count++;return {...ok,usage:{input:14000,output:2000,total:16000}}},{
+  limits:{maxCalls:4,stopAfterTokens:80000,maxRounds:3},
+  scan:async()=>({...inventory(),codex:frame([codex.modelId],[24,16,0][Math.min(count,2)])})
+ });
+ const paused=await run(f,[1,2,3,4].map(n=>item(n)));
+ assert.deepEqual(paused.job.completed,[1,2]);
+ assert.equal(paused.recommended[3].poolId,null);
+ assert.deepEqual(paused.job.pendingNextRound.map(p=>[p.task,p.pool,p.reasonCode]),
+  [3,4].map(n=>[n,'codex','quota_subscription_exhausted']));
+ assert.equal(count,2);
+});
+
 test('a tiny call coinciding with a quota cliff cannot strand the next round',async t=>{
  let restored=false,count=0;
  const f=await rig(t,()=>{count++;return ok},{
