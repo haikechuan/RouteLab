@@ -1,5 +1,12 @@
 # RouteLab 版本与路线图
 
+## v1.3.2 · 主脑闭环、自动续轮与实测体验修复
+
+- [x] 补全 MCP 契约、`调度规则说明.md` 与 `HARNESS.md` 中的主脑闭环职责（拆解→确认→运行→审查→收尾），`lifecycleView` 输出 `nextStep`（8 态）、`nextStepText`、`failStreak`、`taskFailStreak` 与跨轮 `artifacts`，实验台展示产物路径列表。
+- [x] 实验台确认/追加授权弹窗新增默认关闭的受控「自动续轮」（`autoContinue`）顶层布尔开关，由内存表 `operatorAutoContinue` 授权，遇未知用量、风险决策、额度耗尽、轮次上限、预算归零、无候选或冷重启恢复一律硬停。
+- [x] 首次使用体验与实测可靠性修复（D1–D6 / C1–C10 / F1）：优先展示宿主计划与草稿隔离、修复 `user_consent` 渲染空白、`format_error` 同轮重试保留 `userOverride` 与词法级字面 `\n` 修复、探活 ABI 检查、未核对计划防撤下与 `dismissed` 持久化、`effort` 覆盖、显式上限调整、15 分钟续期、固定端口与 Node/ABI 启动日志。
+- [x] 新增 `test/first-use-ux.e2e.cjs`、`test/host-workbench.e2e.cjs`、`test/live-issues-regression.test.cjs` 与 `test/host-closed-loop.test.cjs` 并通过全量离线回归。
+
 ## v1.3.1 · 订阅学习池量与 API 纯预算池
 
 - [x] 订阅池移除本地写死的默认 `80,000 Token / 4 次` 限制与固定换算率；接入 `poolQuotaEstimates` 与 `router.need()` 学习换算（单窗口 ≥3 条有效样本生效，侧栏展示估算池量或估算中状态）。

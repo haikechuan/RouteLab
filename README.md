@@ -4,13 +4,13 @@ RouteLab 把同一批子任务分配给本机可用的 Coding Agent。当前会�
 
 本版内置[七种角色与旧配置迁移](调度规则说明.md)，每轮最多六项任务。支持[单池单次放行](EXECUTION.md)和[分池账本](LEDGER.md)。DeepSeek Harness 的登录与独立余额查询需分别核对，详见[适配器说明](ADAPTERS.md)。首次试用请指定独立的 `ROUTELAB_HOME`，避免新旧服务共写同一账本。
 
-**[v1.3.1 · 订阅学习池量与 API 纯预算池](https://github.com/haikechuan/RouteLab/releases/tag/v1.3.1)** · [运行版本](package.json) · [版本变化与回档](CHANGELOG.md) · [下阶段清单](NEXT.md) · [测试数据和下一步](验证报告.md) · [离线基准原始数据](bench/results.json)
+**[v1.3.2 · 主脑闭环、自动续轮与实测体验修复](https://github.com/haikechuan/RouteLab/releases/tag/v1.3.2)** · [运行版本](package.json) · [版本变化与回档](CHANGELOG.md) · [下阶段清单](NEXT.md) · [测试数据和下一步](验证报告.md) · [离线基准原始数据](bench/results.json)
 
 额度耗尽时，快速计划会先处理其他可执行的独立任务。恢复额度后刷新实验台，核对待处理项，再点击“开始第二轮”。重启可从原数据目录恢复计划。遇到用量未知的回执，先对账再继续。
 
-**[Windows x64 完整包](https://github.com/haikechuan/RouteLab/releases/download/v1.3.1/RouteLab-v1.3.1-windows-x64.zip)** 内含 Node.js。解压后运行 `安装RouteLab.cmd` 选择安装位置，或直接打开 `RouteLab` 目录双击 `启动RouteLab.cmd`。在程序目录用 `runtime\node.exe cli.cjs --config --gateway` 打印 MCP 配置。外部 Agent CLI 及其账号需单独配置。
+**[Windows x64 完整包](https://github.com/haikechuan/RouteLab/releases/download/v1.3.2/RouteLab-v1.3.2-windows-x64.zip)** 内含 Node.js。解压后运行 `安装RouteLab.cmd` 选择安装位置，或直接打开 `RouteLab` 目录双击 `启动RouteLab.cmd`。在程序目录用 `runtime\node.exe cli.cjs --config --gateway` 打印 MCP 配置。外部 Agent CLI 及其账号需单独配置。
 
-**[跨平台包](https://github.com/haikechuan/RouteLab/releases/download/v1.3.1/RouteLab-v1.3.1-universal.zip)** 需要 Node.js 24 或更新版本。解压后运行 `node cli.cjs --help`。升级前先停止旧服务，保留原数据目录并更新宿主中的程序路径。
+**[跨平台包](https://github.com/haikechuan/RouteLab/releases/download/v1.3.2/RouteLab-v1.3.2-universal.zip)** 需要 Node.js 24 或更新版本。解压后运行 `node cli.cjs --help`。升级前先停止旧服务，保留原数据目录并更新宿主中的程序路径。
 
 本仓库采用 [MITNC-1.0 (MIT + NO CLAUDE)](LICENSE) 源码可用协议。使用和再分发前请阅读完整条款，尤其是第 2 条的排除范围。协议原文来自 [the-shop/mitnc](https://github.com/the-shop/mitnc)。
 

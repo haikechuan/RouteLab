@@ -1,5 +1,13 @@
 # 版本记录与回档
 
+## v1.3.2 · 主脑闭环、自动续轮与实测体验修复（2026-12-31）
+
+- **主脑闭环契约与状态指引**：补全 MCP `initialize.instructions`、`routelab_plan`/`routelab_progress` 工具描述、`调度规则说明.md`《主脑职责》与 `HARNESS.md`《主脑闭环》；`job-lifecycle.cjs` 输出机器可读 `nextStep`（8 态）、`nextStepText`、`failStreak`、`taskFailStreak` 与跨轮 `artifacts`（优先读取持久化的 `taskStates`），`status()` 注入 `outputDir`，未确认计划查询 `routelab_progress` 返回 `await_user_confirm`；实验台任务卡新增产物路径列表展示。
+- **实验台受控自动续轮（`autoContinue`）**：确认与追加授权弹窗新增默认关闭的独立复选框（经 `/operator` 顶层可选布尔字段提交，不混入 `consentOptions` / `strictGrant`，严禁 MCP 与 `/host` 传入）；同进程多轮由内存表 `operatorAutoContinue` 授权，遇 `reconciliation_required`、`decision.grant`、`exhausted`、`maxRounds`、共享预算归零、无合规候选或冷重启恢复（`adopt`）一律硬停。
+- **首次使用体验与实测可靠性修复（D1–D6 / C1–C10 / F1）**：优先展示宿主计划并将草稿编辑器隔离到离线回放模式；修复含 `user_consent` 决策时工作台渲染空白；`format_error` 同轮重试保留用户 `userOverride` 并加入词法级字面 `\n` 修复与防双重转义提示；探活阶段提前识别原生模块 ABI 不匹配；阻止含未结清 `unknown` 用量的计划被撤下、支持预算条独立核对与脱敏诊断参考、持久化 `dismissed` 防止重启复活；支持思维深度（`effort`）覆盖、显式上限调整、15 分钟计划续期、固定端口与启动 Node/ABI 日志。
+- **回归测试**：新增 `test/first-use-ux.e2e.cjs`、`test/host-workbench.e2e.cjs`、`test/live-issues-regression.test.cjs` 与 `test/host-closed-loop.test.cjs`。
+- 升级时先停止旧服务，保留数据目录并更新宿主程序路径；可直接从 v1.3.1 平滑升级。
+
 ## v1.3.1 · 订阅学习池量与 API 纯预算池（2026-12-29）
 
 - 订阅池（Codex / Antigravity / Claude Code）去掉本地写死的默认 `80,000 Token / 4 次` 上限，主闸门仍以 5 小时与周剩余百分比及保护红线为准。
