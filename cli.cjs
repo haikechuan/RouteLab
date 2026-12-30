@@ -82,7 +82,8 @@ function options(args){
   }
  }
  if(v.demo&&(v.profile||v.scan||v.desktop||v.alma||v['fact-requests']||v['apply-fact-proposal']||v['verify-model']||v['rollback-registry']||v['export-feedback']))throw Error('模拟模式与本机采集、配置文件互斥。');
- if(v.gateway&&(!(v.config||v.codex||v.dsh)||names.length!==2))throw Error('--gateway 仅与一种宿主配置输出选项搭配。');
+ if(v.gateway&&v.board)throw Error('--board 与 --gateway 不能同时使用。网页审批用 node cli.cjs --config --gateway，分工快照用 node cli.cjs --config --board --live。');
+ if(v.gateway&&(!(v.config||v.codex||v.dsh)||names.length!==2))throw Error('--gateway 仅与 --config、--codex、--dsh 中的一项搭配。输出配置用 node cli.cjs --config --gateway，提交任务用 node gateway.cjs --submit。');
  if(v.execute!==undefined){
   if(!(v.config||v.codex||v.dsh)||v.demo||!v.execute.trim())throw Error('--execute 仅用于打印本机执行配置。');
   v.execute=require('./approve.cjs').rootOf(path.resolve(v.execute));

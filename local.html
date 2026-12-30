@@ -47,8 +47,12 @@
      <div id="counters"></div>
     </section>
 
+    <details id="resource-info">
+     <summary id="resource-summary">正在检查本机资源…</summary>
+     <div id="resource-details"></div>
+    </details>
     <details id="new-plan-drawer" class="plan-drawer">
-     <summary class="sr-only">草稿</summary>
+     <summary>手动规划</summary>
      <div class="drawer-inner">
       <div class="bar drawer-head">
        <strong>新建计划</strong>
@@ -63,7 +67,8 @@
        <div class="bar"><button id="keep" type="button">保留当前手调任务</button><button id="resplit" type="button">按新需求重新拆分</button></div>
       </div>
       <div id="draft"></div>
-      <div class="bar actions"><button id="demo" type="button">模拟预览</button><button class="primary" id="plan" type="button">用本机额度规划</button></div>
+      <p id="draft-status" role="status" class="hint"></p>
+      <div class="bar actions"><button id="demo" type="button">模拟预览</button><button class="primary" id="plan" type="button">加入待核对队列</button></div>
       <div id="trial"></div>
       <p class="hint">规划不发送模型请求。勾选“仅限本地”的任务不会交给云端模型。产物仅做基本格式检查，构建与功能测试需另行开展。</p>
      </div>
@@ -74,7 +79,7 @@
    </div>
 
    <div class="meta-bar">
-    <details class="help"><summary title="宿主接入说明">?</summary>
+    <details class="help"><summary title="宿主接入说明">接入帮助</summary>
      <p>只看分工建议用 <code>node cli.cjs --config --live</code>网页审批用 <code>node cli.cjs --config --gateway</code>受控写文件用 <code>node cli.cjs --config --execute 已有独立目录</code>离线分工快照用 <code>node cli.cjs --config --board --live</code></p>
      <p>先运行 <code>node cli.cjs --doctor</code>核对数据目录。登录确认变量应在启动实验台前设置，单独配置 gateway.cjs 不会影响已经运行的实验台。</p>
      <p>保持实验台运行，在相同用户和数据目录下使用以下任一命令生成宿主配置。只有任务和状态进入宿主通道，真实执行需要你在本页核对并批准。</p>
@@ -128,7 +133,7 @@
  <div id="pool-cap-status" role="status"></div>
  <div class="bar actions">
   <button id="pool-cap-reset" type="button">↺ 默认</button>
-  <button id="pool-cap-close" type="button">✕</button>
+  <button id="pool-cap-close" aria-label="关闭预算设置" type="button">✕</button>
   <button id="pool-cap-save" type="button" class="primary">✓ 保存</button>
  </div>
 </dialog>
@@ -158,9 +163,10 @@
  </div>
  <div class="bar actions"><button id="fb-close" type="button">✕</button><button id="fb-save" type="button" class="primary" disabled>保存</button></div>
 </dialog>
-<dialog id="review">
+<dialog id="review" aria-labelledby="review-title">
  <p class="replay-warning" hidden>离线回放 · 合成数据</p>
  <h2 id="review-title">确认一次真实执行</h2>
+ <p id="review-status" role="alert"></p>
  <div id="scope"></div>
  <p id="review-caution">任务内容和所需的前置文件可能发送给云端执行器，消耗订阅或 API 额度。执行中可能改派或重试。取消无法撤回已提交的调用。</p>
  <div class="bar"><button id="back" type="button">返回</button><button id="send" type="button" class="primary">确认并开始</button></div>
