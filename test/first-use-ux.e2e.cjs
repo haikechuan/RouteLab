@@ -25,12 +25,14 @@ test('first visit without login: keyboard, example, dependencies and offline pre
  assert.equal(await run("document.querySelectorAll('.pool').length"),0);
  for(const [width,scale] of [[360,1],[180,2],[768,1],[1280,1]]){
   await page.send('Emulation.setDeviceMetricsOverride',{width,height:770,deviceScaleFactor:scale,mobile:false});
-  assert(await run("document.documentElement.scrollWidth<=innerWidth && document.querySelector('.welcome button').offsetWidth>0"));
-  if(width===360)assert(await run("document.querySelector('.welcome button').getBoundingClientRect().bottom<=innerHeight"));
+  assert(await run("document.documentElement.scrollWidth<=innerWidth && document.querySelector('#open-demo').offsetWidth>0"));
+  if(width===360)assert(await run("document.querySelector('#open-demo').getBoundingClientRect().bottom<=innerHeight"));
  }
- for(let i=0;i<12&&!await run("document.activeElement.matches('.welcome button')");i++)await key(page,'Tab',9);
- assert.equal(await run('document.activeElement.innerText'),'载入示例');
+ for(let i=0;i<12&&!await run("document.activeElement.matches('#open-demo')");i++)await key(page,'Tab',9);
+ assert.equal(await run('document.activeElement.innerText'),'离线演示');
  await key(page,'Enter',13);
+ await wait("document.activeElement===$('brief')");
+ await run("$('sample').click()");
  await wait("$('new-plan-drawer').open && $('draft').children.length===2");
  const dep=n=>run("(()=>{const f=document.querySelector('#draft .fields input');f.value='"+n+"';f.dispatchEvent(new Event('input',{bubbles:true}))})()");
  for(const n of ['1','7','2,2','2']){
@@ -88,7 +90,7 @@ test('review expires on replan, disconnect and TTL, multi-plan never chooses sil
 test('manual draft to replay, rollback a failed choice, dismiss and retry without double scheduling',t=>withBrowser(t,{
  scan:async()=>inventory(['gpt-6.2-sol','gpt-6-luna'])
 },async({run,wait,service})=>{
- await run("document.querySelector('.welcome button:last-child').click()");
+ await run("$('open-demo').click()");
  assert(await run("document.activeElement===$('brief')"));
  await run("$('brief').value='编写一段使用说明';$('brief').dispatchEvent(new Event('input'));$('split').click()");
  await wait("!$('plan').disabled");
@@ -101,7 +103,7 @@ test('manual draft to replay, rollback a failed choice, dismiss and retry withou
  await run("window.confirm=()=>true;document.querySelector('.dismiss-plan').click()");
  await wait("state.list.length===0");
  assert.equal(service.calls,0);
- await run("document.querySelector('.plan-drawer summary').click();$('plan').click()");
+ await run("$('open-demo').click();$('plan').click()");
  await wait("!!document.querySelector('.review-plan')");
  await run("document.querySelector('.review-plan').click();$('back').click()");
  assert.equal(service.calls,0);

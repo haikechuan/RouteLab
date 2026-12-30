@@ -475,7 +475,7 @@ function resourceInfo(){
  $('resource-summary').textContent=status+(detected.length?' · '+detected.length+' 个待检查':'')+' · '+(globalRemaining()==='∞'?'全局调用与 Token 未设限':'全局剩余 '+globalRemaining());
  const details=$('resource-details');
  details.replaceChildren();
- if(!ready.length)details.append(el('p','可以先模拟预览。接入后点右上角刷新，重新计算待核对计划。'));
+ if(!ready.length)details.append(el('p','接入可用资源后，点右上角刷新，重新计算待核对计划。'));
  for(const p of [...detected,...ready]){
   const line=el('p');
   const login=p.blockers?.some(v=>['login_required','unverified'].includes(v));
@@ -919,6 +919,11 @@ function approvalSummary(p){
  }
  return ['按当前预算预计可完成 '+runnableThisRound+'/'+total,...[...groups].map(([why,ids])=>'第 '+ids.join('、')+' 项因「'+why+'」暂停')].join('，');
 }
+function planSource(x){
+ if(x.source==='harness')return '主脑计划';
+ if(x.source==='recovered')return '恢复计划';
+ return state.runMode==='replay_benchmark'?'演示计划':'本机计划';
+}
 function approval(x){
  const action=reviewAction(x);
  if(!connected||!action)return note('请等待连接恢复并刷新计划。');
@@ -928,7 +933,7 @@ function approval(x){
  $('send').disabled=false;
  $('review-status').textContent='';
  const {preview:p,tasks}=x;
- $('scope').replaceChildren(el('b',(x.source==='local'?'本机计划':'外部宿主提交')+' · '+p.planId));
+ $('scope').replaceChildren(el('b',planSource(x)+' · '+p.planId));
  if(action==='decide'){
   $('scope').append(el('p','本次申请 · 任务 '+grant.task+' · '+nameOf(grant.pool)+' · 仅第 '+grant.attempt+' 次尝试。实际模型以执行回执为准。','message'));
  }else $('scope').append(el('p',approvalSummary(p),'message'));
@@ -1158,9 +1163,22 @@ function sumSubtreeTokens(node,itemByTask){
  if(Array.isArray(node.children)&&node.children.length){
   return node.children.reduce((sum,ch)=>sum+sumSubtreeTokens(ch,itemByTask),0);
  }
- return itemByTask.get(node.leafIndex)?.reservedTokens||0;
+ const t=itemByTask.get(node.leafIndex);
+ return t?.estimateBand?.expected??t?.tokens??0;
 }
 
+function estimateLabel(t,limits){
+ const expected=t.estimateBand?.expected??t.tokens;
+ if(!Number.isFinite(expected))return el('span','用量待估','token-pill');
+ const cap=limits?.stopAfterTokens;
+ const ratio=cap>0?expected*100/cap:null;
+ const share=ratio===null?'':(ratio>0&&ratio<0.1?'<0.1':String(Number(ratio.toFixed(1))))+'%';
+ const label=el('span','预计 '+num(expected)+' Token'+(share?' · 占本轮上限 '+share:''),'token-pill');
+ const band=t.estimateBand;
+ label.title=[band?.startupTokens!=null?'启动 '+num(band.startupTokens)+' · 依赖 '+num(band.dependencyTokens)+' · 输出 '+num(band.outputTokens):'',
+  cap>0?'本轮上限 '+num(cap):'',t.reservedTokens!=null?'计划预留 '+num(t.reservedTokens):'','实耗以回执为准'].filter(Boolean).join(' · ');
+ return label;
+}
 function renderLeafTaskCard(x,t,nodeId,canSplit,expandable){
  const {preview:p,job:j,nonce}=x;
  const info=x.tasks[t.task-1],d=el('div',undefined,'task');
@@ -1184,6 +1202,7 @@ function renderLeafTaskCard(x,t,nodeId,canSplit,expandable){
    pendingFocus={planId:p.planId,nodeId:res.splitNodeId,isUnsplit:false};
    await refresh();
   },'task-split-btn');
+  splitBtn.append(el('span',expandable+' 个分支'));
   head.append(splitBtn);
  }
  d.append(head);
@@ -1206,13 +1225,7 @@ function renderLeafTaskCard(x,t,nodeId,canSplit,expandable){
  if(curOverride){
   routeInfo.append(el('span','用户自选','pill user-picked'));
  }
- if(t.reservedTokens){
-  const tok=el('span','⚡ '+num(t.reservedTokens),'token-pill');
-  tok.title=t.estimateBand?.startupTokens!=null
-   ?('启动 '+num(t.estimateBand.startupTokens)+' · 依赖 '+num(t.estimateBand.dependencyTokens)+' · 输出 '+num(t.estimateBand.outputTokens)+' tok')
-   :'预留 Token';
-  routeInfo.append(tok);
- }
+ routeInfo.append(estimateLabel(t,p.limits));
  routeBar.append(routeInfo);
  if(info.privacy!=='local_only'&&(!j||ts?.status==='deferred'||ts?.status==='pending'&&j.roundState==='round_done')){
   routeBar.append(buildModelOverrideControl(x,t));
@@ -1241,7 +1254,7 @@ function renderCollapsedSubbranch(x,node,itemByTask,rootId){
  const subtreeTok=sumSubtreeTokens(node,itemByTask);
  const foot=el('div',undefined,'branch-parent-foot');
  foot.append(el('span','已拆分 '+leafCount+' 项','pill branch-split-pill'));
- if(subtreeTok>0)foot.append(el('span','∑ '+num(subtreeTok),'token-pill'));
+ if(subtreeTok>0)foot.append(el('span','预计 '+num(subtreeTok)+' Token','token-pill'));
  const enterBtn=btn('进入此层 →',()=>focusAndEnterDetail(p.planId,rootId,node.id),'xs quiet');
  const unBtn=iconBtn('minus','收回此分支拆分',()=>doUnsplitNode(x,node.id),'ancestor-unsplit-btn');
  unBtn.disabled=Boolean(j);
@@ -1272,7 +1285,7 @@ function renderTreeNode(x,node,itemByTask,canSplit,opts={}){
  const subtreeTok=sumSubtreeTokens(node,itemByTask);
  const pFoot=el('div',undefined,'branch-parent-foot');
  pFoot.append(el('span','已拆分 '+leafCount+' 项','pill branch-split-pill'));
- if(subtreeTok>0)pFoot.append(el('span','∑ '+num(subtreeTok),'token-pill'));
+ if(subtreeTok>0)pFoot.append(el('span','预计 '+num(subtreeTok)+' Token','token-pill'));
  parentBox.append(pMain,pFoot);
 
  const junctionBox=el('div',undefined,'branch-junction');
@@ -1364,7 +1377,7 @@ function renderOverviewNode(x,node,itemByTask,depth,rootId,parentSplitId){
   }else if(rec){
    foot.append(el('span','★ '+rec.poolName+(rec.modelId?' / '+rec.modelId:''),'model-rec-badge'));
   }
-  if(t.reservedTokens)foot.append(el('span','⚡ '+num(t.reservedTokens),'token-pill'));
+  foot.append(estimateLabel(t,p.limits));
   if(t.after.length)foot.append(el('span','↳'+t.after.join(',')));
   if(info.privacy==='local_only')foot.append(el('span','🔒'));
   card.append(foot);
@@ -1385,7 +1398,7 @@ function renderOverviewNode(x,node,itemByTask,depth,rootId,parentSplitId){
  const subtreeTok=sumSubtreeTokens(node,itemByTask);
  const pFoot=el('div',undefined,'ov-foot');
  pFoot.append(el('span','已拆分 '+leafCount+' 项','pill branch-split-pill'));
- if(subtreeTok>0)pFoot.append(el('span','∑ '+num(subtreeTok),'token-pill'));
+ if(subtreeTok>0)pFoot.append(el('span','预计 '+num(subtreeTok)+' Token','token-pill'));
  parentBox.append(pHead,el('div',node.parent?.text||'','ov-title'),pFoot);
  parentBox.onclick=()=>focusAndEnterDetail(p.planId,rootId,node.id);
 
@@ -1459,15 +1472,16 @@ function queue(){
  if($('count'))$('count').textContent=list.length+(state.workflows?.length?' · ⇄'+state.workflows.length:'');
  if(!list.length&&!state.workflows?.length){
   const welcome=el('section',undefined,'welcome');
-  const sample=btn('载入示例',()=>{
-   $('sample').click();
-   if($('new-plan-drawer').open)$('demo').focus();
-  },'primary');
-  const write=btn('输入需求',()=>{
-   $('new-plan-drawer').open=true;
-   $('brief').focus();
-  });
-  welcome.append(el('h2','先试一次任务分工'),el('p','从分账网页示例开始，查看每个任务适合的模型。模拟预览无需登录，不消耗额度。'),row(sample,write),el('small','已有 MCP 宿主？打开下方「接入帮助」，连接后在这里核对计划。'));
+  const host=state.hostActivity;
+  const message=host.activeConnections?'请在主脑中描述需求。任务到达后，这里会显示分支、模型建议和预计用量。':
+   host.lastInitializedAt?'主脑连接已结束。重新连接或通过网关提交计划后，任务会自动显示。':
+   '请在主脑中描述需求。收到计划后，你可以在这里核对分支、模型和预算。';
+  const help=btn('查看接入方法',()=>{
+   const details=document.querySelector('.help');
+   details.open=true;
+   details.querySelector('summary').focus();
+  },'quiet');
+  welcome.append(el('h2','等待主脑下发任务'),el('p',message),help);
   $('queue').append(welcome);
  }
  for(const x of list){
@@ -1505,7 +1519,9 @@ function queue(){
   const metaLine=el('div',undefined,'plan-meta-line');
   metaLine.append(
    el('small',p.planId.slice(0,8)),
-   el('small','≈ '+num(p.items.reduce((a,t)=>a+t.tokens,0))+' tok'),
+   el('small',p.items.length+' 项任务'),
+   el('small','预计 '+num(p.items.reduce((a,t)=>a+(t.estimateBand?.expected??t.tokens),0))+' Token'),
+   el('small','本轮上限 '+num(p.limits.stopAfterTokens)+' Token'),
    ...(p.admission.reservedApiCents?[el('small',money(p.admission.reservedApiCents))]:[])
   );
   if(hasSplit){
@@ -1521,7 +1537,7 @@ function queue(){
    await api('dismiss',params);await refresh();note('已撤下未启动的计划。',true);
   },'xs dismiss-plan'));
   if(x.canCancel===true)headRight.append(btn('停止后续派单',async()=>{await api('cancel',params);await refresh()},'xs'));
-  n.append(row(el('b',(x.source==='local'?'● ':'⇄ ')+when(x.created)),headRight),metaLine);
+  n.append(row(el('b',planSource(x)+' · '+when(x.created)),headRight),metaLine);
   roundPanel(x,n);
   if(p.question)n.append(el('p',p.question,'message'));
   const activeDecision=j?.decision||(!j?p.decision:null);
@@ -1637,15 +1653,19 @@ function stateClass(value){
 }
 function showRuntime(){
  const replay=state.runtimeMode?.kind==='replay_benchmark'||state.non_human_verified;
- $('connection').textContent='';$('connection').className='lamp '+(replay?'replay':'ready');
- $('connection').title=replay?'仅本机 · 回放':'仅本机 · 已连接';
+ const host=state.hostActivity;
+ const status=host.activeConnections?'主脑已连接 · '+host.activeConnections:
+  host.lastInitializedAt?'主脑连接已结束':'主脑未连接';
+ if($('connection').textContent!==status)$('connection').textContent=status;
+ $('connection').className='lamp '+(host.activeConnections?'ready':'idle');
+ $('connection').title='本机工作台已连接 · '+status;
+ $('open-demo').hidden=state.runMode!=='replay_benchmark';
  $('runtime').className='pill '+(replay?'replay':'ready');
- $('runtime').textContent=replay?'离线回放 · 合成数据':'● LOCAL';
+ $('runtime').textContent=replay?'离线回放 · 合成数据':'本机工作台';
  for(const warning of document.querySelectorAll('.replay-warning'))warning.hidden=!replay;
  $('review-title').textContent=replay?'确认本次离线回放':'确认一次真实执行';
  $('review-caution').hidden=!!replay;
  $('send').textContent=replay?'确认并回放':'确认并开始';
- const host=state.hostActivity;
  $('host-state').textContent='⇄ '+host.activeConnections;
  $('host-state').title='宿主连接 '+host.activeConnections+' · 已收计划 '+(host.hasReceivedPlan?'是':'否')+' · 最近初始化 '+(host.lastInitializedAt?new Date(host.lastInitializedAt).toLocaleString('zh-CN'):'尚无');
  $('data-root').textContent=state.dataDir;
@@ -1670,7 +1690,7 @@ async function requestSplit(){
  editor(rows);note('已拆分',true);
 }
 async function runPlan(mock){
- if(submitting||!validateDraft())return;
+ if(state?.runMode!=='replay_benchmark'||submitting||!validateDraft())return;
  if(!$('draft').children.length)return requestSplit();
  const requestRevision=draftRevision,seq=++previewRequest;
  if(!mock)submitting=true;
@@ -1689,15 +1709,33 @@ async function runPlan(mock){
   if(!mock||requestRevision===draftRevision&&seq===previewRequest)throw e;
  }finally{if(!mock)submitting=false;validateDraft()}
 }
-const validateAfter=()=>!validateDraft();
-handle($('split'),requestSplit,()=>!$('brief').value.trim()||$('brief').value.length>INPUT_LIMITS.maxBriefChars);
-handle($('resplit'),requestSplit,()=>$('split').disabled);
-$('keep').onclick=()=>{briefDirty=false;editDraft()};
-$('brief').oninput=()=>{briefDirty=!!$('draft').children.length;editDraft()};
-$('draft').addEventListener('input',editDraft);
-$('draft').addEventListener('change',editDraft);
-handle($('plan'),()=>runPlan(false),validateAfter);handle($('demo'),()=>runPlan(true),validateAfter);
-validateDraft();
+function openReplayEditor(){
+ if(state?.runMode!=='replay_benchmark')return;
+ if(!$('new-plan-drawer')){
+  $('replay-editor').after($('replay-editor').content.cloneNode(true));
+  const validateAfter=()=>!validateDraft();
+  handle($('split'),requestSplit,()=>!$('brief').value.trim()||$('brief').value.length>INPUT_LIMITS.maxBriefChars);
+  handle($('resplit'),requestSplit,()=>$('split').disabled);
+  $('keep').onclick=()=>{briefDirty=false;editDraft()};
+  $('brief').oninput=()=>{briefDirty=!!$('draft').children.length;editDraft()};
+  $('draft').addEventListener('input',editDraft);
+  $('draft').addEventListener('change',editDraft);
+  handle($('plan'),()=>runPlan(false),validateAfter);handle($('demo'),()=>runPlan(true),validateAfter);
+  validateDraft();
+  handle($('sample'),()=>{
+   if(($('draft').children.length||$('brief').value)&&!confirm('载入示例会替换当前草稿，是否继续？'))return;
+   $('brief').value='制作一个可离线打开的 AA 分账网页，金额以整数分计算。';
+   editor([{text:'用浏览器脚本实现 splitCents(total,n)，返回 n 个整数分，余数从第一人起分配。',role:state.roles[2],level:'简单',format:'js',after:[]},
+   {text:'生成中文 AA 分账网页，加载 task1.js 并调用 splitCents。校验金额和人数，列出每人金额。',role:state.roles[0],level:'常规',format:'html',after:[1]}]);
+  });
+  $('new-plan-drawer').ontoggle=()=>{
+   if(!$('new-plan-drawer').open)$('open-demo').focus({preventScroll:true});
+  };
+ }
+ $('new-plan-drawer').open=true;
+ $('brief').focus();
+}
+$('open-demo').onclick=openReplayEditor;
 handle($('scan'),async()=>{
  $('scan').classList.add('spinning');
  try{
@@ -1720,12 +1758,6 @@ if($('run-queue')){
  },()=>!activeRunAction);
 }
 handle($('recover'),async()=>{const r=await api('recover');note('↻ '+r.recovered,true);await refresh()});
-handle($('sample'),()=>{
- if(($('draft').children.length||$('brief').value)&&!confirm('载入示例会替换当前草稿，是否继续？'))return;
- $('brief').value='制作一个可离线打开的 AA 分账网页，金额以整数分计算。';
- editor([{text:'用浏览器脚本实现 splitCents(total,n)，返回 n 个整数分，余数从第一人起分配。',role:state.roles[2],level:'简单',format:'js',after:[]},
- {text:'生成中文 AA 分账网页，加载 task1.js 并调用 splitCents。校验金额和人数，列出每人金额。',role:state.roles[0],level:'常规',format:'html',after:[1]}]);
-});
 $('back').onclick=()=>$('review').close();
 $('review').addEventListener('close',()=>{if(!$('review').open)selected=null});
 handle($('send'),async()=>{
@@ -1844,8 +1876,10 @@ function lost(e){
  connected=false;last='';
  invalidateReview('连接中断，旧确认已失效。请返回队列，连接恢复后重新核对。');
  syncRunAction();
- $('connection').textContent='';$('connection').className='lamp offline';
+ $('connection').textContent='工作台连接中断';$('connection').className='lamp offline';
  $('connection').title='未连接';
+ $('host-state').textContent='—';
+ $('host-state').title='主脑连接状态未知';
  $('runtime').className='pill error';note(e.message);
 }
 (async()=>{

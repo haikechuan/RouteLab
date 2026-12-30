@@ -28,7 +28,7 @@
     <div class="queue-topbar-left">
      <span class="brand-name">RouteLab</span>
      <span id="runtime" class="pill">…</span>
-     <span class="lamp" id="connection" title="连接状态">●</span>
+     <span class="lamp" id="connection" role="status">正在连接工作台</span>
     </div>
     <div class="head-actions">
      <button class="icon-btn" id="export-feedback" type="button" aria-label="导出反馈" title="导出反馈"></button>
@@ -51,41 +51,44 @@
      <summary id="resource-summary">正在检查本机资源…</summary>
      <div id="resource-details"></div>
     </details>
-    <details id="new-plan-drawer" class="plan-drawer">
-     <summary>手动规划</summary>
-     <div class="drawer-inner">
-      <div class="bar drawer-head">
-       <strong>新建计划</strong>
-       <button class="quiet xs" id="sample" type="button">载入 AA 示例</button>
+    <template id="replay-editor">
+     <details id="new-plan-drawer" class="plan-drawer">
+      <summary>收起离线演示</summary>
+      <div class="drawer-inner">
+       <div class="bar drawer-head">
+        <strong>离线演示 · 合成数据</strong>
+        <button class="quiet xs" id="sample" type="button">载入 AA 示例</button>
+       </div>
+       <label for="brief">演示需求</label>
+       <textarea id="brief" rows="2" placeholder="输入需求或按行列出任务，最多六项。"></textarea>
+       <div class="bar"><small>本地规则拆分，可逐项修改。</small><button id="split" type="button">拆分任务</button></div>
+       <small id="brief-count"></small>
+       <div id="draft-warning" class="message" hidden>
+        <strong>需求已变更，原拆分待更新</strong>
+        <div class="bar"><button id="keep" type="button">保留当前手调任务</button><button id="resplit" type="button">按新需求重新拆分</button></div>
+       </div>
+       <div id="draft"></div>
+       <p id="draft-status" role="status" class="hint"></p>
+       <div class="bar actions"><button id="demo" type="button">模拟预览</button><button class="primary" id="plan" type="button">加入待核对队列</button></div>
+       <div id="trial"></div>
+       <p class="hint">规划不发送模型请求。勾选“仅限本地”的任务不会交给云端模型。产物仅做基本格式检查，构建与功能测试需另行开展。</p>
       </div>
-      <label for="brief">项目需求</label>
-      <textarea id="brief" rows="2" placeholder="输入需求或按行列出任务，最多六项。"></textarea>
-      <div class="bar"><small>本地规则拆分，可逐项修改。</small><button id="split" type="button">拆分任务</button></div>
-      <small id="brief-count"></small>
-      <div id="draft-warning" class="message" hidden>
-       <strong>需求已变更，原拆分待更新</strong>
-       <div class="bar"><button id="keep" type="button">保留当前手调任务</button><button id="resplit" type="button">按新需求重新拆分</button></div>
-      </div>
-      <div id="draft"></div>
-      <p id="draft-status" role="status" class="hint"></p>
-      <div class="bar actions"><button id="demo" type="button">模拟预览</button><button class="primary" id="plan" type="button">加入待核对队列</button></div>
-      <div id="trial"></div>
-      <p class="hint">规划不发送模型请求。勾选“仅限本地”的任务不会交给云端模型。产物仅做基本格式检查，构建与功能测试需另行开展。</p>
-     </div>
-    </details>
-
+     </details>
+    </template>
     <div id="flows"></div>
     <div id="queue"></div>
    </div>
 
    <div class="meta-bar">
-    <details class="help"><summary title="宿主接入说明">接入帮助</summary>
+    <details class="help"><summary title="主脑接入说明">接入帮助</summary>
+     <p>在 RouteLab 目录运行 <code>node cli.cjs --config --gateway</code>，将输出添加到主脑的 MCP 配置。在主脑里描述需求，由它通过 <code>routelab_plan</code> 提交任务、依赖和可选分支。在这里核对模型与预算后再决定是否执行。</p>
      <p>只看分工建议用 <code>node cli.cjs --config --live</code>网页审批用 <code>node cli.cjs --config --gateway</code>受控写文件用 <code>node cli.cjs --config --execute 已有独立目录</code>离线分工快照用 <code>node cli.cjs --config --board --live</code></p>
      <p>先运行 <code>node cli.cjs --doctor</code>核对数据目录。登录确认变量应在启动实验台前设置，单独配置 gateway.cjs 不会影响已经运行的实验台。</p>
      <p>保持实验台运行，在相同用户和数据目录下使用以下任一命令生成宿主配置。只有任务和状态进入宿主通道，真实执行需要你在本页核对并批准。</p>
      <code>node cli.cjs --config --gateway</code><code>node cli.cjs --codex --gateway</code><code>node cli.cjs --dsh --gateway</code>
      <p>未提供 MCP 的宿主可向 node gateway.cjs --submit --wait 的标准输入发送任务 JSON。协同审校可使用同一连接的 routelab_workflow 或 node gateway.cjs --workflow。请在宿主侧关闭独立终端、其他 Agent 和外部 API 直调权限。独立于 RouteLab 的外部消费无法自动归属。</p>
     </details>
+    <button type="button" class="quiet xs" id="open-demo" hidden>离线演示</button>
     <footer id="folder"></footer>
     <span id="queue-summary" class="meta-summary"></span>
    </div>

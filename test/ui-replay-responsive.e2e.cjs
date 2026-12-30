@@ -21,7 +21,9 @@ for(const mode of ['replay_benchmark','live_human_gated']){
    await service.ui('dismiss',{id:a.preview.planId,nonce:a.nonce});
   }
   await h('plan',{tasks:[task(),task(),task(),task(),task('等待',{after:[6]}),task('隐私',{privacy:'local_only'})]});
-  await run("refresh().then(()=>{editor(state.list[0].preview.items.map((x,i)=>({...state.list[0].tasks[i],level:x.level,role:x.role,format:i?'md':'android',after:x.after})));approval(state.list[0])})");
+  await run("refresh()");
+  if(replay)await run("$('open-demo').click();editor(state.list[0].preview.items.map((x,i)=>({...state.list[0].tasks[i],level:x.level,role:x.role,format:i?'md':'android',after:x.after})))");
+  await run("approval(state.list[0])");
   assert.match(await run("$('scope').innerText"),/预计可完成.*6/);
   assert(!await run("document.querySelector('#scope button')!==null"));
   for(const dialog of ['review','flow-review','feedback-dialog']){

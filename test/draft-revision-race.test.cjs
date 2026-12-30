@@ -20,7 +20,7 @@ test('local draft preserves text and server enforces the planning boundary',asyn
  assert.deepEqual(targetNames(formats,E.formatBundles),E.manifest(formats.map(format=>({format}))));
 });
 test('editing invalidates previews, keeps hand changes and rejects a 500 ms late response',t=>withBrowser(t,{},async({run})=>{
- await run("document.getElementById('brief').value='编写 Python 脚本'; requestSplit()");
+ await run("$('open-demo').click();document.getElementById('brief').value='编写 Python 脚本'; requestSplit()");
  assert.equal(await run("tasks()[0].format"),'md');
  assert.equal(await run("document.querySelector('.suggestions button').textContent"),'建议 py');
  await run("document.querySelector('.suggestions button').click()");
