@@ -9,15 +9,90 @@ const ledgerPool=id=>id==='ds'||A.get(id)?.quotaMode==='ledger';
 const familyKey=(pool,family)=>pool+'::'+family;
 const pending=s=>['pending','deferred','reconcile_pending'].includes(s.status);
 const time=clock=>new Date(clock()).toISOString();
+const EFFORT_OVERRIDE_VALUES=new Set(['off','low','medium','high','xhigh','max','ultra']);
 const reasons={
  quota_pool_exhausted:'可在实验台调整池量、切换模型或等待额度恢复。',
  quota_subscription_exhausted:'请切换订阅池或等待窗口重置。',
- reconcile_pending:'请先核对本次用量。',dependency_blocked:'等待前序任务完成。'
+ reconcile_pending:'请先核对本次用量。',
+ dependency_blocked:'等待前序任务完成。',
+ no_alternative_model:'上次尝试后无合规替代模型；请刷新额度或为该任务切换模型后开始下一轮。',
+ timeout_retryable:'本轮执行超时，可调整超时上限或换用更快模型后重试。',
+ skipped_same_model:'同一模型本轮已耗尽，请切换模型或等待额度恢复。',
+ round_budget:'本轮调用或 Token 预算已用完，可在确认后开始下一轮或调整上限。',
+ cancelled:'本轮已取消，可在需要时重新开始下一轮。',
+ interrupted:'执行意外中断，请检查状态后重试。',
+ artifact_changed:'原产物已变更，待重做（旧文件会保留为 .previous- 前缀）。'
 };
+const rejectLabels={
+ below_min_pass:'预计通过率未达要求',
+ pending_evaluation:'新模型待评估',
+ insufficient_budget:'预算不足',
+ insufficient_window_quota:'窗口额度不足',
+ budget_group_frozen:'共享预算组已冻结',
+ quota_exhausted:'额度已耗尽',
+ no_eligible_v2_candidate:'没有符合要求的模型',
+ no_monotonic_jump_candidate:'无满足跃迁门槛的升级候选',
+ non_quality_failure_format:'格式错误（非质量失败）',
+ non_quality_failure_truncated:'输出截断（非质量失败）',
+ non_quality_failure_protocol:'协议错误（非质量失败）',
+ missing_json_strict:'缺少严格 JSON 输出能力',
+ missing_vision:'缺少视觉能力',
+ context_window_exceeded:'上下文超限',
+ output_window_exceeded:'输出超限',
+ canary_low_risk_only:'试运行模型仅接受低风险任务',
+ below_min_ability:'能力未达要求',
+ privacy_stop:'仅限本地处理',
+ blocked:'上次用量待核对',
+ wallet_empty:'账户余额已耗尽',
+ group_exhausted:'共享预算组已耗尽',
+ unverified:'登录状态未确认',
+ login_required:'需先登录',
+ native_module_mismatch:'原生模块 ABI 不兼容',
+ stale:'读数已过期'
+};
+const errorLabels={
+ format_error:'格式/语法异常',
+ invalid_output:'输出无效',
+ truncation:'输出截断',
+ quality_failure:'质量未达标',
+ protocol_error:'协议异常',
+ timeout:'执行超时',
+ worker_failed:'执行失败',
+ empty_output:'空输出',
+ missing_usage:'缺少用量回执',
+ quota_exhausted:'额度耗尽',
+ provider_limit:'限流'
+};
+function buildPendingHint(s){
+ if(s.frozenByTask){
+  return '同预算组因任务 '+s.frozenByTask+' 用量待核对暂时冻结，先核对并结清即可恢复。';
+ }
+ const parts=[];
+ if(s.reasonCode==='no_alternative_model'&&s.lastError){
+  const errText=errorLabels[s.lastError.errorCategory||s.lastError.state]||s.lastError.state||'执行异常';
+  const modelText=s.lastError.model||'当前模型';
+  parts.push('上次尝试（'+modelText+'）因'+errText+'失败，重试时无合规替代模型；请刷新额度或重新选择模型后开始下一轮。');
+ }else if(reasons[s.reasonCode]){
+  parts.push(reasons[s.reasonCode]);
+ }
+ if(Array.isArray(s.rejections)&&s.rejections.length){
+  const first=s.rejections[0];
+  const label=rejectLabels[first.reason]||first.reason;
+  parts.push('首要拒因：'+(first.modelId||first.poolId)+' · '+label);
+ }else if(s.dispatchReason&&rejectLabels[s.dispatchReason]){
+  parts.push('选路原因：'+rejectLabels[s.dispatchReason]);
+ }
+ return parts.length?parts.join(' '):null;
+}
 function updatePending(job){
  job.pendingNextRound=Object.entries(job.taskStates).filter(([,s])=>pending(s)).map(([n,s])=>({
   task:Number(n),reasonCode:s.reasonCode||'round_budget',pool:s.pool??null,model:s.model??null,
-  hint:reasons[s.reasonCode]??null
+  hint:buildPendingHint(s),
+  ...(s.lastError?{lastError:s.lastError}:{}),
+  ...(s.dispatchReason?{dispatchReason:s.dispatchReason}:{}),
+  ...(Array.isArray(s.rejections)&&s.rejections.length?{rejections:s.rejections.slice(0,8)}:{}),
+  ...(s.frozenByTask?{frozenByTask:s.frozenByTask}:{}),
+  ...(s.frozenByCallId?{frozenByCallId:s.frozenByCallId}:{})
  }));
 }
 function init(job,parts,p,clock){
@@ -108,7 +183,18 @@ function checkDir(root,id){
  if(rootOf(root)!==root||rootOf(dir)!==dir)throw Error('计划目录已改变。');
  return dir;
 }
-function save(ctx,job){
+function sanitizeDecisions(list){
+ if(!Array.isArray(list))return [];
+ return list.slice(-40).map(e=>{
+  if(!e||typeof e!=='object')return null;
+  if(e.action==='user_consent')return {at:e.at,action:'user_consent',accepted:e.accepted??null};
+  if(e.action==='operator_limits_updated')return {at:e.at,action:'operator_limits_updated',before:e.before??null,after:e.after??null};
+  if(e.action==='auto_continue')return {at:e.at,action:'auto_continue',round:Number.isSafeInteger(e.round)?e.round:null};
+  const changes=Array.isArray(e.changes)?e.changes.slice(0,12).map(c=>({task:c.task,from:c.from,to:c.to,reason:c.reason})):[];
+  return {at:e.at,assigned:e.assigned??null,changes};
+ }).filter(Boolean);
+}
+function save(ctx,job,extra={}){
  if(!job.round)return;
  const {root,parts,clock,mode}=ctx,out=checkDir(root,job.planId);
  const tmp=path.join(out,'.job-state-'+randomUUID()+'.tmp');
@@ -117,12 +203,18 @@ function save(ctx,job){
   ({task,attempt,callId,pool,model,effort,state,usageStatus,reservedTokens,artifacts}));
  const data={schemaVersion:1,mode,planId:job.planId,round:job.round,maxRounds:job.maxRounds,apiCentsSpent:ctx.cost,
   startedAt:job.startedAt,roundState:job.roundState,state:job.state,limits:job.limits,
+  ...(extra.dismissed===true?{dismissed:true}:{}),
+  ...(job.autoContinue?{autoContinue:true}:{}),
   tasks:parts.map(({preset,...task})=>task),recommended:ctx.recommended,substitutes:ctx.substitutes,
   taskStates:job.taskStates,rounds:job.rounds,reconcile:job.reconcile,receipts,
+  decisions:sanitizeDecisions(job.decisions),
   pendingNextRound:job.pendingNextRound,updatedAt:time(clock)};
  fs.writeFileSync(tmp,JSON.stringify(data),{mode:0o600,flag:'wx',flush:true});
  try{fs.renameSync(tmp,path.join(out,'job-state.json'))}
  catch(e){fs.unlinkSync(tmp);throw e}
+}
+function dismiss(ctx,job){
+ save(ctx,job,{dismissed:true});
 }
 function regular(file,max){
  const st=fs.lstatSync(file,{throwIfNoEntry:false});
@@ -157,8 +249,14 @@ function keepPrevious(out,target,names){
  fs.renameSync(file,path.join(out,'.previous-'+randomUUID()+'-'+target));
 }
 function checkChoice(o){
- if(!o||typeof o!=='object'||Object.keys(o).length!==2||typeof o.poolId!=='string'||
+ if(!o||typeof o!=='object'||Array.isArray(o))throw Error('无效替代模型。');
+ const keys=Object.keys(o);
+ if(keys.some(k=>k!=='poolId'&&k!=='modelId'&&k!=='effort')||typeof o.poolId!=='string'||
   !A.has(o.poolId)||!R.slug(o.modelId))throw Error('无效替代模型。');
+ if(o.effort!==undefined&&o.effort!==null){
+  if(typeof o.effort!=='string'||!EFFORT_OVERRIDE_VALUES.has(o.effort))throw Error('无效思维深度。');
+  return {poolId:o.poolId,modelId:o.modelId,effort:o.effort};
+ }
  return {poolId:o.poolId,modelId:o.modelId};
 }
 function choices(list=[]){
@@ -169,7 +267,7 @@ function readState(root,id,mode){
  const out=checkDir(root,id),file=path.join(out,'job-state.json');
  if(!regular(file,2**20))return null;
  const data=JSON.parse(fs.readFileSync(file,'utf8'));
- if(data.mode!==mode||data.roundState==='completed'||data.roundState==='stopped')return null;
+ if(data.mode!==mode||data.dismissed===true||data.roundState==='completed'||data.roundState==='stopped')return null;
  if(data.schemaVersion!==1||id!==data.planId||!Array.isArray(data.tasks)||!data.tasks.length||
     data.tasks.length>99||!Number.isInteger(data.maxRounds)||data.maxRounds<1||data.maxRounds>30||
     !Number.isInteger(data.round)||data.round<1||data.round>data.maxRounds||!Array.isArray(data.rounds)||
@@ -196,7 +294,7 @@ function restore(data,ctx,ledger,manifest,limits){
  const records=new Map(calls.map(r=>[r.id,r]));
  const job={planId:data.planId,state:data.state,limits,targets:ctx.targets,round:data.round,rounds:data.rounds,
   maxRounds:Math.min(limits.maxRounds,data.maxRounds),startedAt:data.startedAt,roundState:data.roundState,
-  receipts:[],tokens:0,estimatedCents:0,executed:false,completed:[],decisions:[],notices:[],reconcile:[],taskStates:{}};
+  receipts:[],tokens:0,estimatedCents:0,executed:false,completed:[],decisions:sanitizeDecisions(data.decisions),notices:[],reconcile:[],taskStates:{}};
  const receipts=new Map((data.receipts??[]).map(r=>[r.callId,r]));
  for(const r of calls){
   const [,n,a]=r.id.split(':').map(Number);
@@ -269,4 +367,4 @@ function reconcile(ctx,job,ledger,{callId,state,tokens,apiCents}){
  job.notices=job.reconciliationRequired?['尚有用量待核对。']:['用量已核对，未完成任务可在下一轮重试。'];
  save(ctx,job);
 }
-module.exports={ledgerPool,familyKey,init,reset,record,defer,fail,finish,save,readState,restore,keepPrevious,reconcile,choices,checkChoice};
+module.exports={ledgerPool,familyKey,init,reset,record,defer,fail,finish,save,dismiss,readState,restore,keepPrevious,reconcile,choices,checkChoice,rejectLabels,errorLabels};

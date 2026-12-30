@@ -213,9 +213,16 @@ function codexResult(reply,usage,models){
   modelCatalog:normalizeCodexCatalog(models?.data),windows,
   lifetimeTokens:count(usage?.summary?.lifetimeTokens),source:'Codex app-server'};
 }
+function abiMismatch(file,abi=process.versions.modules){
+ try{
+  const target=resolveCli(file);
+  return Boolean(target&&require('./doctor.cjs').checkAbi(target,abi)==='native_module_mismatch');
+ }catch{return false}
+}
 function readCodex(file,signal){
  signal?.throwIfAborted();
  if(!file||process.env.ROUTELAB_IN_PROBE)return Promise.resolve({...codexResult(),state:file?'unknown':'missing'});
+ if(abiMismatch(file))return Promise.resolve({...codexResult(),state:'native_module_mismatch',...probeDetails({state:'native_module_mismatch'})});
  return new Promise(resolve=>{
   const entry=resolveCli(file);
   if(!entry)return resolve({...codexResult(),state:'launch',runtimeError:'launch_failed'});
@@ -391,6 +398,7 @@ async function readAgy(file,runCli=run){
 async function queryAgy(file,runCli){
  const info={state:'missing',models:[],groups:[],windows:[],source:'agy CLI'};
  if(!file)return info;
+ if(abiMismatch(file))return {...info,state:'native_module_mismatch',...probeDetails({state:'native_module_mismatch'})};
  const [ver,help]=await Promise.all([runCli(file,['--version']),runCli(file,['--help'])]);
  info.version=ver.out.match(/\d+\.\d+\.\d+/)?.[0]||'未知';
  const caps=info.capabilities=agyCapabilities(help.help,info.version);
@@ -562,6 +570,7 @@ async function readDsh(file,runCli=run,env=process.env){
  const info={state:'missing',models:[],quotaMode:'ledger',capabilities:{},source:'dsh CLI',
   cliReady:false,loginState:'unverified',walletBinding:'unbound'};
  if(!file||env.ROUTELAB_IN_PROBE)return {...info,state:file?'unknown':'missing'};
+ if(abiMismatch(file))return {...info,state:'native_module_mismatch',...probeDetails({state:'native_module_mismatch'})};
  const [ver,rootHelp,headlessHelp]=await Promise.all([
   runCli(file,['--version'],4000),
   runCli(file,['--help'],4000),
@@ -595,6 +604,7 @@ async function readMcode(file,runCli=run,env=process.env){
  const info={state:'missing',models:[],quotaMode:'ledger',capabilities:{},source:'mcode CLI',
   cliReady:false,loginState:'unverified'};
  if(!file||env.ROUTELAB_IN_PROBE)return {...info,state:file?'unknown':'missing'};
+ if(abiMismatch(file))return {...info,state:'native_module_mismatch',...probeDetails({state:'native_module_mismatch'})};
  const [ver,rootHelp,execHelp]=await Promise.all([
   runCli(file,['--version'],4000),
   runCli(file,['--help'],4000),
@@ -632,6 +642,7 @@ async function readLedgerCli(adapter,file,runCli=run){
  if(!file)return {...info,detected:false,integrationPolicy:adapter.admissionMode};
  if(adapter.admissionMode==='probe_only')return {...info,detected:true,integrationPolicy:'probe_only',state:'probe_only',admissionMode:'probe_only',cliReady:false};
  if(!file||process.env.ROUTELAB_IN_PROBE)return {...info,state:file?'unknown':'missing'};
+ if(abiMismatch(file))return {...info,state:'native_module_mismatch',...probeDetails({state:'native_module_mismatch'})};
  if(typeof adapter.probe==='function')return adapter.probe(file,runCli);
  const [ver,help]=await Promise.all([runCli(file,['--version'],4000),runCli(file,['--help'],4000)]);
  info.version=ver.out.match(/\d+\.\d+\.\d+(?:-[\w.]+)?/)?.[0]||'未知';

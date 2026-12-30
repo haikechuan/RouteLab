@@ -14,7 +14,7 @@ const slots=['frontier','specialist','balanced','workhorse','economy'];
 const REDLINE_DEFAULT=5;
 const LOW_BALANCE_DEFAULT=200;
 function environment(env=process.env){
- return policy({maxRounds:Number(env.ROUTELAB_MAX_ROUNDS??3),maxCalls:Number(env.ROUTELAB_MAX_CALLS??4),timeoutSeconds:Number(env.ROUTELAB_TIMEOUT_SECONDS??90),
+ return policy({maxRounds:Number(env.ROUTELAB_MAX_ROUNDS??3),maxCalls:Number(env.ROUTELAB_MAX_CALLS??4),timeoutSeconds:Number(env.ROUTELAB_TIMEOUT_SECONDS??300),
   stopAfterTokens:Number(env.ROUTELAB_STOP_TOKENS??80000),switchAfterTokens:Number(env.ROUTELAB_SWITCH_TOKENS??24000),
   apiCents:Number(env.ROUTELAB_API_CENTS??0)});
 }
@@ -106,14 +106,139 @@ const bundle=fmt=>Object.hasOwn(sets,fmt)?sets[fmt]:null;
 function manifest(parts){
  return files(parts).map((file,i)=>bundle(parts[i].format)?.map(n=>file+'/'+n)??[file]);
 }
-function outputs(task,content){
+// Lexer-aware repair: only unescape literal \r\n, \n, \t outside strings,
+// templates (including nested ${...}), comments, and regex literals.
+const REGEX_PREV_KEYWORDS=new Set(['return','throw','case','delete','void','typeof','yield','await','in','of','instanceof','new','else','do']);
+function canStartRegex(prevTok){
+ if(!prevTok)return true;
+ if(/^[([,{;:?!&|^~%+\-*/=<>]$/.test(prevTok))return true;
+ if(prevTok==='...'||prevTok==='=>' ||prevTok==='=='||prevTok==='==='||prevTok==='!='||prevTok==='!=='||
+    prevTok==='<='||prevTok==='>='||prevTok==='&&'||prevTok==='||'||prevTok==='??'||
+    prevTok==='+='||prevTok==='-='||prevTok==='*='||prevTok==='/='||prevTok==='%='||
+    prevTok==='&='||prevTok==='|='||prevTok==='^='||prevTok==='<<'||prevTok==='>>'||prevTok==='>>>')return true;
+ return REGEX_PREV_KEYWORDS.has(prevTok);
+}
+function repairEscapedJs(src){
+ if(typeof src!=='string'||!src.includes('\\'))return src;
+ let out='',i=0,n=src.length,prevTok='';
+ const braceStack=[]; // 'code' or 'template'
+ let mode='code',inRegexClass=false;
+ while(i<n){
+  const ch=src[i],next=src[i+1];
+  if(mode==='line_comment'){
+   out+=ch;i++;if(ch==='\n'||ch==='\r')mode='code';
+   continue;
+  }
+  if(mode==='block_comment'){
+   out+=ch;i++;if(ch==='*'&&next==='/'){out+='/';i++;mode='code'}
+   continue;
+  }
+  if(mode==='single'||mode==='double'){
+   const q=mode==='single'?"'":'"';
+   out+=ch;i++;
+   if(ch==='\\'&&i<n){out+=src[i];i++}
+   else if(ch===q){mode='code';prevTok='str'}
+   continue;
+  }
+  if(mode==='regex'){
+   out+=ch;i++;
+   if(ch==='\\'&&i<n){out+=src[i];i++}
+   else if(ch==='[')inRegexClass=true;
+   else if(ch===']')inRegexClass=false;
+   else if(ch==='/'&&!inRegexClass){
+    while(i<n&&/[a-z]/i.test(src[i])){out+=src[i];i++}
+    mode='code';prevTok='regex';
+   }else if(ch==='\n'||ch==='\r'){mode='code';prevTok=''}
+   continue;
+  }
+  if(mode==='template'){
+   if(ch==='\\'&&i+1<n){out+=ch+next;i+=2;continue}
+   if(ch==='`'){out+=ch;i++;mode='code';prevTok='str';continue}
+   if(ch==='$'&&next==='{'){out+='${';i+=2;braceStack.push('template');mode='code';prevTok='{';continue}
+   out+=ch;i++;continue;
+  }
+  // mode === 'code'
+  if(ch==='/'&&next==='/'){out+='//';i+=2;mode='line_comment';continue}
+  if(ch==='/'&&next==='*'){out+='/*';i+=2;mode='block_comment';continue}
+  if(ch==="'"){out+=ch;i++;mode='single';continue}
+  if(ch==='"'){out+=ch;i++;mode='double';continue}
+  if(ch==='`'){out+=ch;i++;mode='template';continue}
+  if(ch==='/'&&canStartRegex(prevTok)){out+=ch;i++;mode='regex';inRegexClass=false;continue}
+  if(ch==='\\'){
+   if(next==='r'&&src[i+2]==='\\'&&src[i+3]==='n'){out+='\n';i+=4;continue}
+   if(next==='n'){out+='\n';i+=2;continue}
+   if(next==='t'){out+='\t';i+=2;continue}
+  }
+  if(ch==='{'){braceStack.push('code');out+=ch;i++;prevTok='{';continue}
+  if(ch==='}'){
+   out+=ch;i++;
+   const top=braceStack.pop();
+   if(top==='template'){mode='template';continue}
+   prevTok='}';continue;
+  }
+  if(/\s/.test(ch)){out+=ch;i++;continue}
+  if(/[a-zA-Z_$]/.test(ch)){
+   let j=i+1;while(j<n&&/[a-zA-Z0-9_$]/.test(src[j]))j++;
+   prevTok=src.slice(i,j);out+=prevTok;i=j;continue;
+  }
+  if(/[0-9]/.test(ch)){
+   let j=i+1;while(j<n&&/[0-9a-fA-FxXoObBn._]/.test(src[j]))j++;
+   prevTok='num';out+=src.slice(i,j);i=j;continue;
+  }
+  // Multi-char operators relevant to regex detection
+  const tri=src.slice(i,i+3),bi=src.slice(i,i+2);
+  if(['...','===','!==','>>>'].includes(tri)){prevTok=tri;out+=tri;i+=3;continue}
+  if(['=>','==','!=','<=','>=','&&','||','??','+=','-=','*=','/=','%=','&=','|=','^=','<<','>>','++','--'].includes(bi)){
+   prevTok=bi;out+=bi;i+=2;continue;
+  }
+  prevTok=ch;out+=ch;i++;
+ }
+ return out;
+}
+function tryRepairDoubleEscaped(name,content){
+ if(typeof content!=='string'||!content.includes('\\')||content.includes('\0'))return null;
+ if(name.endsWith('.js')){
+  const repaired=repairEscapedJs(content);
+  if(repaired!==content&&valid(name,repaired))return repaired;
+ }
+ if((name.endsWith('.js')||name.endsWith('.json')||name.endsWith('.html'))&&!content.includes('\n')&&/\\[ntr"]/.test(content)){
+  try{
+   const decoded=JSON.parse('"'+content+'"');
+   if(typeof decoded==='string'&&decoded!==content&&valid(name,decoded))return decoded;
+  }catch{}
+ }
+ return null;
+}
+function validateOutputs(task,content){
+ if(typeof content!=='string')return null;
+ if(!task.files){
+  if(valid(task.target,content))return {entries:[[task.target,content]],content,repaired:false};
+  const fixed=tryRepairDoubleEscaped(task.target,content);
+  if(fixed!==null)return {entries:[[task.target,fixed]],content:fixed,repaired:true};
+  return null;
+ }
  if(!valid(task.target,content))return null;
- if(!task.files)return [[task.target,content]];
  let entries;
  try{entries=JSON.parse(content)}catch{return null}
  if(!entries||Array.isArray(entries)||typeof entries!=='object'||Object.keys(entries).length!==task.files.length)return null;
- if(task.files.some(name=>!Object.hasOwn(entries,name)||!valid(name,entries[name])))return null;
- return task.files.map(name=>[name,entries[name]]);
+ let repaired=false;
+ const outEntries=[];
+ const fixedMap={};
+ for(const name of task.files){
+  if(!Object.hasOwn(entries,name))return null;
+  let body=entries[name];
+  if(!valid(name,body)){
+   const fixed=tryRepairDoubleEscaped(name,body);
+   if(fixed===null)return null;
+   body=fixed;repaired=true;
+  }
+  outEntries.push([name,body]);
+  fixedMap[name]=body;
+ }
+ return {entries:outEntries,content:repaired?JSON.stringify(fixedMap):content,repaired};
+}
+function outputs(task,content){
+ return validateOutputs(task,content)?.entries??null;
 }
 function writeOutputs(out,task,entries){
  const many=!!task.files,final=path.join(out,task.target);
@@ -134,7 +259,7 @@ function writeOutputs(out,task,entries){
  }
  return written;
 }
-const defaultPolicy={maxRounds:3,maxCalls:4,timeoutSeconds:90,stopAfterTokens:80000,switchAfterTokens:24000,apiCents:0};
+const defaultPolicy={maxRounds:3,maxCalls:4,timeoutSeconds:300,stopAfterTokens:80000,switchAfterTokens:24000,apiCents:0};
 function policy(values={}){
  if(!values||typeof values!=='object'||Array.isArray(values)||Object.keys(values).some(k=>!Object.hasOwn(defaultPolicy,k)))throw Error('未知执行上限。');
  const p={...defaultPolicy,...values};
@@ -176,7 +301,15 @@ function resolveRoutes(s,row,telemetry,snapshot,{previousRoute,escalate=0,taskMe
  const roleIndex=typeof row.role==='number'?row.role:R.defaultRoles.indexOf(taskMeta.role);
  const task={...taskMeta,level:row.level,role:taskMeta.role??row.role,
   text:taskMeta.riskText??taskMeta.text??row.text??''};
- const userOverride=taskMeta.userOverride&&!previousRoute&&!alternate?taskMeta.userOverride:null;
+ const previous=previousRoute;
+ const failure=failureSummary??(previous&&{failureType:previous.state,failedModel:previous.model,failedEffort:previous.effort});
+ const isTruncation=previous?.errorCategory==='truncation'||previous?.state==='truncation';
+ const isProtocol=previous?.errorCategory==='protocol_error';
+ const isFormatRetry=previous?.errorCategory==='format_error'&&previous?.state!=='invalid_output';
+ const upgrade=previous&&!isTruncation&&!isProtocol&&(!previous.state||['invalid_output','format_error','quality_failure'].includes(previous.state));
+ const keepOverride=(isFormatRetry||isTruncation)&&!alternate&&
+  Boolean(taskMeta.userOverride&&taskMeta.userOverride.poolId===previous.pool&&taskMeta.userOverride.modelId===previous.model);
+ const userOverride=!alternate&&(!previousRoute||keepOverride)?taskMeta.userOverride:null;
  if(userOverride)snapshot=promoteOverrideFamily(snapshot,userOverride);
  const policy={mode,...(userOverride?{allowUserOverrideBelowMinPass:true}:{}),constrain({poolSnap,family,modelId,effort}){
   const id=poolSnap.poolId,pool=s.pools[id],tel=poolTelemetry(telemetry,id);
@@ -187,6 +320,7 @@ function resolveRoutes(s,row,telemetry,snapshot,{previousRoute,escalate=0,taskMe
    if(alternate.slot&&(slots.indexOf(alternate.slot)<0||slots.indexOf(family.slot)<slots.indexOf(alternate.slot)))return null;
   }
   if(userOverride&&(id!==userOverride.poolId||modelId!==userOverride.modelId))return null;
+  if(userOverride?.effort&&effort!==userOverride.effort)return null;
   if(!pool?.enabled||!pool.models?.includes(modelId)||!tel?.models?.includes(modelId))return null;
   const manual=pool.tiers?.[tier];
   if(!userOverride&&!alternate&&manual&&manual!==modelId)return null;
@@ -204,12 +338,6 @@ function resolveRoutes(s,row,telemetry,snapshot,{previousRoute,escalate=0,taskMe
   const tokens=band?Math.min(band.expected,s.executionBudget.poolTokens[id]):undefined;
   return {priorAbility:s.abilities[id]?.[roleIndex],tokens};
  }};
- const previous=previousRoute;
- const failure=failureSummary??(previous&&{failureType:previous.state,failedModel:previous.model,failedEffort:previous.effort});
- const isTruncation=previous?.errorCategory==='truncation'||previous?.state==='truncation';
- const isProtocol=previous?.errorCategory==='protocol_error';
- const isFormatRetry=previous?.errorCategory==='format_error'&&previous?.state!=='invalid_output';
- const upgrade=previous&&!isTruncation&&!isProtocol&&(!previous.state||['invalid_output','format_error','quality_failure'].includes(previous.state));
  let result;
  if(isTruncation){
   const targetEffort=previous.cappedEffort??previous.effort;
@@ -225,7 +353,7 @@ function resolveRoutes(s,row,telemetry,snapshot,{previousRoute,escalate=0,taskMe
     const rank=R.rankCandidatesV2({...task,preferredPool:previous.pool},snapshot,policy);
     const same=rank.ranked.filter(p=>p.poolId===previous.pool&&p.modelId===previous.model);
     if(!same.length)return hold(result.reason);
-    result={decision:'ALLOW',ranked:same,rejections:rank.rejections,retryHint:'retry_with_schema_hint'};
+    result={decision:'ALLOW',ranked:same,rejections:rank.rejections,retryHint:'retry_with_schema_hint: single \\n for newlines, valid syntax'};
    }else return hold(result.reason);
   }
  }else{
@@ -772,15 +900,17 @@ async function executeBranch({ledger,work,limits,signal,onDiagnostic},candidate,
    return null;
   }
  }
- if(!outputs(task,response.content)){
+ const validated=validateOutputs(task,response.content);
+ if(!validated){
   const cls=W.classifyDispatchOutputError({content:response.content,usage:rec.usage,maxOutputTokens,finishReason:response.finishReason??null,outputsValid:false});
   rec.state=cls?.category==='truncation'?'truncation':'invalid_output';
   rec.errorCategory=cls?.category??'format_error';
   rec.retryStrategy=cls?.retryStrategy??'retry_with_schema_hint';
   return null;
  }
+ if(validated.repaired)rec.repaired='unescaped_literals';
  rec.state='generated';
- return response.content;
+ return validated.content;
 }
 function executor({dir,clock=()=>Date.now(),diagnosticBase,limits,profile,scan=T.scan,work=W.work,ledger=openLedger(),authorize,mode='live_human_gated'}){
  const root=rootOf(dir),p=policy(limits);
@@ -790,6 +920,10 @@ function executor({dir,clock=()=>Date.now(),diagnosticBase,limits,profile,scan=T
  // An operator may return to plan A after the same peer has run plan B.
  // Keep per-plan runtime separate from the single active worker and its abort signal.
  const queues=new Map();
+ // Only explicit /operator updates inside this process may raise limits above saved/env caps.
+ const operatorLimits=new Map();
+ // Only explicit /operator consent inside this process may keep autoContinue active.
+ const operatorAutoContinue=new Map();
  function context(id,parts,meta={}){
   const recommended=meta.recommended??{};
   return {parts,root,out:path.join(root,id),targets:files(parts),clock,mode,recommended,substitutes:Q.choices(meta.substitutes),
@@ -803,15 +937,23 @@ function executor({dir,clock=()=>Date.now(),diagnosticBase,limits,profile,scan=T
   const ctx=context(id,data.tasks,data);
   B.checkRoles(B.resources(profile?{profile}:{demo:true}).s,ctx.parts);
   const savedLimits=policy(data.limits);
-  const limits=Object.fromEntries(Object.keys(p).map(k=>[k,Math.min(p[k],savedLimits[k])]));
+  const limits=operatorLimits.has(id)
+   ?policy(operatorLimits.get(id))
+   :Object.fromEntries(Object.keys(p).map(k=>[k,Math.min(p[k],savedLimits[k])]));
   const job=Q.restore(data,ctx,ledger,manifest,limits);
+  job.autoContinue=operatorAutoContinue.get(id)===true;
   job.shared=safeSummary(ledger.view());
-  return {job,ctx};
+  return {job,ctx,hadSavedAutoContinue:data.autoContinue===true};
  }
  function adopt(id){
+  operatorAutoContinue.delete(id);
   const entry=loadQueue(id);
   if(!entry)return null;
-  const {ctx,job}=entry;
+  const {ctx,job,hadSavedAutoContinue}=entry;
+  if(hadSavedAutoContinue){
+   const notice='服务重启后已关闭自动续轮，请人工核对后再开始下一轮。';
+   if(!job.notices.includes(notice))job.notices.push(notice);
+  }
   queues.set(id,entry);
   Q.save(ctx,job);
   return {job:status(id),parts:structuredClone(ctx.parts),recommended:ctx.recommended};
@@ -911,6 +1053,40 @@ function executor({dir,clock=()=>Date.now(),diagnosticBase,limits,profile,scan=T
     !Object.keys(s.parts[0].dispatch.routes).length)reason='ineligible';
   return {pool:ownQuota?state.pool:pool,model:ownQuota?state.model:model,reason};
  }
+function summarizeDeferDiagnostics(step,job,ctx,i,reason,pool,model){
+ const {prep,s}=step;
+ const dispatch=s.parts?.[0]?.dispatch;
+ const seen=new Set(),rejections=[];
+ for(const r of dispatch?.rejections||[]){
+  const k=`${r.poolId}|${r.modelId}|${r.effort}|${r.reason}`;
+  if(seen.has(k))continue;
+  seen.add(k);
+  rejections.push({poolId:r.poolId??null,modelId:r.modelId??null,effort:r.effort??null,reason:r.reason??'unknown'});
+  if(rejections.length>=8)break;
+ }
+ if(!rejections.length&&pool&&prep.eligibility?.[pool]?.blockers?.length){
+  for(const b of prep.eligibility[pool].blockers){
+   rejections.push({poolId:pool,modelId:model??null,effort:null,reason:b});
+   if(rejections.length>=8)break;
+  }
+ }
+ const extra={};
+ if(dispatch?.reason)extra.dispatchReason=dispatch.reason;
+ if(rejections.length)extra.rejections=rejections;
+ const last=ctx.attempts?.[i];
+ if(last&&!last.counterOnly){
+  extra.lastError={state:last.state??null,errorCategory:last.errorCategory??null,pool:last.pool??null,model:last.model??null,effort:last.effort??null,attempt:last.attempt??null};
+ }
+ if(reason==='quota_pool_exhausted'&&pool){
+  const gid=A.has(pool)?A.identityOf(pool,prep.shared?.poolGroups).budgetGroupId:null;
+  const frozen=job.reconcile?.find(r=>{
+   const rg=A.has(r.pool)?A.identityOf(r.pool,prep.shared?.poolGroups).budgetGroupId:null;
+   return r.pool===pool||(gid&&rg===gid);
+  });
+  if(frozen){extra.frozenByTask=frozen.task;extra.frozenByCallId=frozen.callId}
+ }
+ return extra;
+}
  function prepareNext(job,ctx,t){
   Q.reset(job,clock);
   for(const [n,s] of Object.entries(job.taskStates))if(s.attempt)ctx.attempts[n-1]={attempt:s.attempt,counterOnly:true};
@@ -927,7 +1103,7 @@ function executor({dir,clock=()=>Date.now(),diagnosticBase,limits,profile,scan=T
   probe.done=ctx.done;probe.cost=ctx.cost;
   return prepareNext(structuredClone(job),probe,t)?null:'暂无可用候选，请刷新额度、调整池量或切换模型。';
  }
- function beginNext(id,t){
+ function beginNext(id,t,opts={}){
   const before=queued(id);
   if(current?.state==='running'||current?.decision?.grant)throw Error('已有执行进行中或等待确认。');
   if(before.job.roundState!=='round_done'||before.job.reconcile.length||!before.job.pendingNextRound.length)
@@ -941,15 +1117,18 @@ function executor({dir,clock=()=>Date.now(),diagnosticBase,limits,profile,scan=T
   const total=ledger.view({resets:resetsOf(t)}).global.remaining;
   if(total.calls===0||total.tokens===0)throw Error('共享预算不足，请等待窗口重置或人工调整预算。');
   if(!prepareNext(job,ctx,t))throw Error('暂无合规候选，请等待额度重置、调整池量或为待办任务换模型。');
+  if(opts?.autoContinue===true){
+   job.decisions.push({at:new Date(clock()).toISOString(),action:'auto_continue',round:job.round});
+  }
   Q.save(ctx,job);
   current=job;runtime=ctx;queues.set(id,entry);controller=new AbortController();
   return launch(id,t);
  }
- async function startRound(id,telemetry){
+ async function startRound(id,telemetry,opts={}){
   const prior=queued(id).job;
   const t=telemetry??await scan();
   if(queued(id).job!==prior)throw Error('本轮已启动。');
-  return beginNext(id,t);
+  return beginNext(id,t,opts);
  }
  function reconcile(id,body){
   const {job,ctx}=queued(id);
@@ -966,6 +1145,40 @@ function executor({dir,clock=()=>Date.now(),diagnosticBase,limits,profile,scan=T
   Q.save(ctx,job);
   return status(id);
  }
+ function updateLimits(id,patch){
+  const {job,ctx}=queued(id);
+  if(job.state==='running'||current?.planId===id&&(current.state==='running'||current.decision?.grant))
+   throw Error('执行进行中或等待授权，暂不能调整上限。');
+  if(!patch||typeof patch!=='object'||Array.isArray(patch))throw Error('无效执行上限。');
+  const before={...job.limits};
+  const next=policy({...before,...patch});
+  if(next.maxRounds<(job.round||1))throw Error('最大轮数不能小于当前轮次。');
+  job.limits=next;
+  job.maxRounds=next.maxRounds;
+  operatorLimits.set(id,next);
+  const changed=Object.keys(next).filter(k=>next[k]!==before[k]).map(k=>k+': '+before[k]+'→'+next[k]);
+  if(changed.length){
+   job.decisions.push({at:new Date(clock()).toISOString(),action:'operator_limits_updated',before,after:next});
+   job.notices.push('已按操作人设置调整本计划上限（'+changed.join('、')+'）。');
+  }
+  Q.save(ctx,job);
+  return status(id);
+ }
+ function dismiss(id){
+  const entry=queues.get(id);
+  if(!entry)return false;
+  const {ctx,job}=entry;
+  if(job.reconcile?.length||job.roundState==='reconciliation_required')
+   throw Error('该计划仍有待核对用量，请先核对并结清后再移出队列。');
+  Q.dismiss(ctx,job);
+  queues.delete(id);
+  operatorLimits.delete(id);
+  operatorAutoContinue.delete(id);
+  return true;
+ }
+ function hasJob(id){
+  return Boolean(queues.get(id)?.job||current?.planId===id);
+ }
  function status(id){
   const job=queues.get(id)?.job??(current?.planId===id?current:null);
   if(!job)throw Error('本进程没有这项执行。');
@@ -975,7 +1188,9 @@ function executor({dir,clock=()=>Date.now(),diagnosticBase,limits,profile,scan=T
   view.confirmedTokens=view.tokens;
   if(unknown.length)view.tokens=null;
   if(unknown.some(r=>r.pool==='ds'))view.estimatedCents=null;
-  return Object.assign(view,lifecycleView(view));
+  const outputDir=path.join(root,view.planId);
+  view.outputDir=outputDir;
+  return Object.assign(view,lifecycleView(view,{outputDir}));
  }
  function cancel(id){
   if(current?.planId!==id)return status(id);
@@ -995,7 +1210,7 @@ function executor({dir,clock=()=>Date.now(),diagnosticBase,limits,profile,scan=T
     const expected=current.decision.grant;
     const auth=authorize?authorize(planId,{continue:true,decision:structuredClone(current.decision)}):null;
     const grant=authorize?(auth?.ok===true?strictGrant(auth.consent,expected):null):claim(root,planId,expected);
-    if(grant)return resumeJob(planId,grant);
+    if(grant)return resumeJob(planId,grant,auth);
    }
    return status(planId);
   }
@@ -1006,7 +1221,7 @@ function executor({dir,clock=()=>Date.now(),diagnosticBase,limits,profile,scan=T
   B.checkRoles(B.resources(profile?{profile}:{demo:true}).s,parts);
   // A broker never accepts filesystem tickets. Its operator channel is separate.
   const auth=authorize?authorize(planId):claim(root,planId);
-  if(auth!==true&&auth?.ok!==true)return {planId,state:'awaiting_confirmation',executed:false,limits:p,targets};
+  if(auth!==true&&auth?.ok!==true)return {planId,state:'awaiting_confirmation',executed:false,limits:p,targets,...lifecycleView(null)};
   const grants=[];
   if(auth?.consent!=null){
    const expected=previews.get(planId);
@@ -1017,16 +1232,18 @@ function executor({dir,clock=()=>Date.now(),diagnosticBase,limits,profile,scan=T
   ledger.recover();
   fs.mkdirSync(out,{mode:0o700});
   controller=new AbortController();
-  current={planId,state:'running',executed:false,limits:p,targets,initialScanMs:null,receipts:[],decisions:[],tokens:0,estimatedCents:0,completed:[],notices:[],rechargeReminder:false};
+  const jobLimits=auth?.limits?policy({...p,...auth.limits}):p;
+  current={planId,state:'running',executed:false,limits:jobLimits,targets,initialScanMs:null,receipts:[],decisions:[],tokens:0,estimatedCents:0,completed:[],notices:[],rechargeReminder:false};
   runtime={...context(planId,parts,auth),grants};
   // The standalone filesystem-ticket protocol grants one run and owns no durable task store.
   if(authorize){
-   Q.init(current,parts,p,clock);queues.set(planId,{job:current,ctx:runtime});
+   if(auth?.autoContinue===true){operatorAutoContinue.set(planId,true);current.autoContinue=true}
+   Q.init(current,parts,jobLimits,clock);queues.set(planId,{job:current,ctx:runtime});
    Q.save(runtime,current);
   }
   return launch(planId);
  }
- function resumeJob(planId,extraConsent){
+ function resumeJob(planId,extraConsent,auth){
   if(!current||current.planId!==planId||!runtime||classifyJobLifecycle(current)!=='awaiting_grant')
    throw Error('当前计划不在等待确认状态。');
   const grant=strictGrant(extraConsent,current.decision.grant);
@@ -1034,6 +1251,12 @@ function executor({dir,clock=()=>Date.now(),diagnosticBase,limits,profile,scan=T
   runtime.grants.push(grant);
   delete current.decision;
   current.state='running';
+  if(authorize&&typeof auth?.autoContinue==='boolean'){
+   if(auth.autoContinue)operatorAutoContinue.set(planId,true);
+   else operatorAutoContinue.delete(planId);
+   current.autoContinue=auth.autoContinue;
+   if(current.round)Q.save(runtime,current);
+  }
   current.decisions.push({at:new Date().toISOString(),action:'user_consent',accepted:grant.kind,grant});
   controller=new AbortController();
   return launch(planId);
@@ -1138,7 +1361,8 @@ function executor({dir,clock=()=>Date.now(),diagnosticBase,limits,profile,scan=T
      if(nextReady(job,ctx).length)continue;
      return reason==='privacy_stop'?stop('privacy_stop'):stop('paused',pending[0].dispatch.reason);
     }
-    defer(focus+1,reason,{pool,model});continue;
+    const diag=summarizeDeferDiagnostics(step,job,ctx,focus,reason,pool,model);
+    defer(focus+1,reason,{pool,model,...diag});continue;
    }
    if(k<0)return stop(result.rows.some(r=>r.budgetBlock)?'budget_stop':
     shared.blocked.length?'reconciliation_required':shared.inFlight.length?'pool_busy':'paused',
@@ -1303,7 +1527,8 @@ function executor({dir,clock=()=>Date.now(),diagnosticBase,limits,profile,scan=T
      return stop('paused',W.PAYLOAD_BUDGET_EXCEEDED);
     }
    }
-   const entries=response.error?null:outputs(task,response.content);
+   const validated=response.error?null:validateOutputs(task,response.content);
+   const entries=validated?.entries??null;
    if(!entries){
     const cls=W.classifyDispatchOutputError({
      error:response.error??null,
@@ -1367,10 +1592,11 @@ function executor({dir,clock=()=>Date.now(),diagnosticBase,limits,profile,scan=T
     Q.record(job,rec);Q.save(ctx,job);
     if(replaceInvalid)Q.keepPrevious(out,target,manifest(parts)[i]);
    }
+   if(validated.repaired)rec.repaired='unescaped_literals';
    rec.artifacts=writeOutputs(out,task,entries);
    if(!task.files)rec.sha256=rec.artifacts[0].sha256;
    rec.verification={files:'written',checks:'basic_format',build:'not_run',functional:'not_run'};
-   rec.state='written';job.executed=true;done.set(i,response.content);job.completed.push(i+1);
+   rec.state='written';job.executed=true;done.set(i,validated.content);job.completed.push(i+1);
    if(job.round){Q.record(job,rec);Q.save(ctx,job)}
   }
   stop('completed');
@@ -1384,7 +1610,7 @@ function executor({dir,clock=()=>Date.now(),diagnosticBase,limits,profile,scan=T
   }
   return out;
  }
- return {begin,status,cancel,prepare,evaluate,startRound,nextRoundBlock,adopt,reconcile,overrideDeferred,forget:id=>queues.delete(id),
+ return {begin,status,hasJob,cancel,prepare,evaluate,startRound,nextRoundBlock,adopt,reconcile,overrideDeferred,updateLimits,dismiss,forget:id=>{queues.delete(id);operatorAutoContinue.delete(id)},
   budget:t=>budgetOf(t,ledger),limits:{...p},wait:()=>completion,close:()=>{if(current)cancel(current.planId)}};
 }
 module.exports={evaluatePoolEligibility,executor,prepareTelemetryRoutes,waveOptions,solveWorkflowWave,solveWorkflowWaveDetailed,executeBranch,recommendRouteV2,readings,formats,files,manifest,policy,environment,boundaries,evaluateDecision,resetsOf,budgetOf,formatBundles:sets,toRole5D,toDifficulty5D,toEffort5D};

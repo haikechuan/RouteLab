@@ -16,6 +16,7 @@ const task=object({
  why:string(INPUT_LIMITS.maxWhyChars,0),after:{type:'array',items:{type:'integer',minimum:1,maximum:R.cap},maxItems:5,uniqueItems:true,description:'填写无环依赖编号，从 1 开始'}
 },['text','role','level','after']);
 const E=require('./execution.cjs');
+const {lifecycleView}=require('./job-lifecycle.cjs');
 // 主脑预置分支：plan 的调用方（主脑）预先写好每个任务可展开的具体细分支。
 // 实验台只展示顶层，用户点开时才按预置展开；没有预置就不能再拆，也不再套模板自动拆。
 const PRESET_LIMITS=Object.freeze({minChildren:2,maxChildren:3,maxDepth:3,maxNodes:36});
@@ -41,7 +42,7 @@ const typed=value=>({structuredContent:value,content:[{type:'text',text:JSON.str
 const actions=['execute','progress','cancel'].map((action,i)=>({
  name:'routelab_'+action,description:[
  '仅在用户要求实际执行且已在宿主之外对指定 planId 授权后调用。未授权时请展示计划与 planId 等待人工确认。每次只启动一个项目。结果须再查进度。',
- '查看任务产物和实际 Token、额度前后读数、未完成任务的改派，以及待使用者决定的边界/耗尽提示（decision/exhausted/rechargeReminder）。可等待最多 15 秒。',
+ '查看任务产物、实际 Token、额度前后读数、未完成任务的改派，以及待使用者决定的边界/耗尽提示（decision/exhausted/rechargeReminder）与下一步指引（nextStep/nextStepText/failStreak/taskFailStreak/outputDir/artifacts）。可等待最多 15 秒。当 nextStep 为 review_outputs（lifecycleState=completed）时，主脑必须读取 outputs 产物并逐项审查后向用户给出最终结论。',
  '取消当前执行并停止后续派单，已发出的调用可能已计费。'][i],
  inputSchema:object({planId:string(36,36),...(i===1?{waitSeconds:{type:'integer',minimum:0,maximum:15}}:{})},['planId']),
  annotations:{readOnlyHint:i===1,destructiveHint:false,openWorldHint:i===0},_meta:{'alma/outputSafetyMode':'exact'}
@@ -115,7 +116,7 @@ function session(opts={}){
  const last=opts.preview?.restore?.();
  if(last)saved.set(last.planId,{...last.data,restored:true});
  const advertised=opts.live?[...tools,{
-   name:'routelab_status',description:'查看检测到的 Agent、模型清单、额度和用量来源。shared.global.remaining 为跨计划总剩余（null 表示该维度未设限），shared.pools 各池的 remaining 为独立剩余。只有用户询问用量时才需要调用，规划工具自己会取数。refresh 为 true 时刷新。',
+   name:'routelab_status',description:'查看检测到的 Agent、模型清单、额度和用量来源。shared.global.remaining 为跨计划总剩余执行闸门（null 表示该维度未设限），shared.pools 各池的 remaining 为分池执行闸门，shared.remaining 仅为 5 小时窗口的展示性汇总（不是执行闸门）。只有用户询问用量时才需要调用，规划工具自己会取数。refresh 为 true 时刷新。',
    annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:true},_meta:{'alma/outputSafetyMode':'exact'},
    inputSchema:object({refresh:{type:'boolean'}})
  }]:[...tools];
@@ -131,6 +132,7 @@ function session(opts={}){
   });
  }
  let initialized=false,fastBound=false,workflowBound=false;
+ const EFFORT_VALUES=new Set(['off','low','medium','high','xhigh','max','ultra']);
  function setTaskOverride(planId,taskNum,override){
   const data=saved.get(planId);
   if(!data?.parts?.length)return false;
@@ -139,7 +141,8 @@ function session(opts={}){
   if(override==null){delete part.userOverride}
   else{
    if(!override||typeof override!=='object'||typeof override.poolId!=='string'||typeof override.modelId!=='string')return false;
-   part.userOverride={poolId:override.poolId,modelId:override.modelId};
+   if(override.effort!==undefined&&override.effort!==null&&(typeof override.effort!=='string'||!EFFORT_VALUES.has(override.effort)))return false;
+   part.userOverride=override.effort?{poolId:override.poolId,modelId:override.modelId,effort:override.effort}:{poolId:override.poolId,modelId:override.modelId};
   }
   return true;
  }
@@ -225,7 +228,7 @@ function session(opts={}){
    format:parent.format??'md',
    privacy:parent.privacy??'any',
    ...(preset?{preset:structuredClone(preset)}:{}),
-   ...(parent.userOverride?{userOverride:{poolId:parent.userOverride.poolId,modelId:parent.userOverride.modelId}}:{})
+   ...(parent.userOverride?{userOverride:{poolId:parent.userOverride.poolId,modelId:parent.userOverride.modelId,...(parent.userOverride.effort?{effort:parent.userOverride.effort}:{})}}:{})
   };
   if(!Array.isArray(rawSubs)||rawSubs.length<2)throw Error('请至少拆分为 2 个子任务。');
   if(branchLeaves!==null){
@@ -320,7 +323,7 @@ function session(opts={}){
    privacy:snap.privacy??'any',
    after:restoredAfter,
    ...(opts.runner?{format:snap.format??'md'}:{}),
-   ...(snap.userOverride?{userOverride:{poolId:snap.userOverride.poolId,modelId:snap.userOverride.modelId}}:{})
+   ...(snap.userOverride?{userOverride:{poolId:snap.userOverride.poolId,modelId:snap.userOverride.modelId,...(snap.userOverride.effort?{effort:snap.userOverride.effort}:{})}}:{})
   };
   const remapDep=d=>d<startLeaf?d:d>endLeaf?d-delta:startLeaf;
   const nextParts=[];
@@ -372,12 +375,17 @@ function session(opts={}){
    if(!fields(args,progress?['planId','waitSeconds']:['planId'])||typeof id!=='string'||!Number.isInteger(wait)||wait<0||wait>15)throw Error('执行参数无效。');
    if(name==='routelab_execute')return typed(opts.runner.begin(id,saved.get(id)));
    if(name==='routelab_cancel')return typed(opts.runner.cancel(id));
-   if(wait&&opts.runner.status(id).state==='running'){
+   if(progress&&opts.runner.hasJob&&!opts.runner.hasJob(id)&&saved.has(id)){
+    const pending=opts.runner.pendingStatus?.(id)??{planId:id,state:'awaiting_confirmation',executed:false,limits:opts.runner.limits,targets:E.files(saved.get(id).parts),...lifecycleView(null)};
+    return typed(pending);
+   }
+   const cur=opts.runner.status(id);
+   if(wait&&(cur.state==='running'||cur.autoContinuing)){
     let timer;
     return Promise.race([opts.runner.wait(),new Promise(resolve=>{timer=setTimeout(resolve,wait*1000)})])
      .finally(()=>clearTimeout(timer)).then(()=>typed(opts.runner.status(id)));
    }
-   return typed(opts.runner.status(id));
+   return typed(cur);
   }
   const current={...opts,telemetry,nowMs:opts.clock?.()};
   if(name==='routelab_propose_facts'){
@@ -504,7 +512,7 @@ function session(opts={}){
    initialized=true;opts.onInitialized?.();
    return result(id,{protocolVersion:versions.includes(params.protocolVersion)?params.protocolVersion:versions[0],
     capabilities:{tools:{},resources:{},prompts:{}},serverInfo:{name:'routelab',version},
-    instructions:noFallback+(opts.workflow?'工程项目先用 routelab_workflow open，按 next 在同一连接提交材料。交给使用者逐阶段审批，不能转快速直派规避审查。以下 plan 仅限快速直派。':'')+(opts.runner?'先 plan 拆分。每项明确文件 format。实际执行须用户要求及本机确认。返回里若带 userAction，必须把它原样转告使用者（含实验台页面确认指引与 15 分钟有效期）。若返回 decision（如逼近红线、预估在摇摆区间、会员用完需切本地账本、钱包低余额）必须按 prompt 原样向使用者请示，只允许使用者在独立入口确认当前轮次、单池和单次范围。禁止生成、代写或重放任何票据。若返回 rechargeReminder、notices 或 exhausted 必须明确转告使用者。用 progress 确认结果。':'用户要求分工时，由你分析难度并调用 routelab_plan。资源变化用 routelab_replan。只返回计划，禁止声称已调用或完成任务。')});
+    instructions:noFallback+(opts.workflow?'工程项目先用 routelab_workflow open，按 next 在同一连接提交材料。交给使用者逐阶段审批，不能转快速直派规避审查。以下 plan 仅限快速直派。':'')+(opts.runner?'先 plan 拆分。每项明确文件 format。实际执行须用户要求及本机确认。返回里若带 userAction，必须把它原样转告使用者（含实验台页面确认指引与 15 分钟有效期）。若返回 decision（如逼近红线、预估在摇摆区间、会员用完需切本地账本、钱包低余额）必须按 prompt 原样向使用者请示，只允许使用者在独立入口确认当前轮次、单池和单次范围。禁止生成、代写或重放任何票据。若返回 rechargeReminder、notices 或 exhausted 必须明确转告使用者。主脑闭环职责（拆解→确认→运行→审查→收尾）：你负责整条闭环，不是只调一次 plan。① 拆解：提交 1–6 项并把 userAction 原样转告；② 等确认：不得替用户点确认；③ 轮询：用 routelab_progress(planId, waitSeconds<=15) 跟随 nextStep 直到不再是 poll_progress，遇到 relay_decision 按 prompt 原样请示；④ 审查：一旦 nextStep 为 review_outputs（lifecycleState=completed），必须读取 outputDir / artifacts 中的全部产物，至少做语法检查与对照原需求逐项验收（不能只看状态或仅信 basic_format），向用户输出四段式最终结论（结果：通过/部分通过/不通过；产物；逐项验收与证据；问题与下一步）；⑤ 收尾与未完成：prompt_next_round 提醒用户点下一轮并说明原因；reconcile_required 引导用户在实验台核对并结清（不得自动结清）；report_blocked 说明阻塞/耗尽池与重置时间并给选项；若 failStreak>=2（连续 2 轮无新增完成），必须向用户给出二选一：A. 主脑直接接手完成，或 B. 继续按 RouteLab 跑（可在实验台勾选自动续轮）。':'用户要求分工时，由你分析难度并调用 routelab_plan。资源变化用 routelab_replan。只返回计划，禁止声称已调用或完成任务。')});
   }
   if(!initialized)return error(id,-32002,'Initialize first');
   const uri='routelab://rules';
@@ -524,8 +532,8 @@ function session(opts={}){
      t=structuredClone(t);const role=t.inputSchema.properties.tasks.items.properties.role;
      role.enum=discoverRoles();role.description=R.roleGuide(role.enum)+'。按交付物选一个角色，简单翻译和摘要优先轻档。';
      if(opts.runner)t.description=opts.onPlan
-      ?'在受控入口提交 1 至 6 项任务（顶层分支），逐项填写 after 与白名单 format。可用 children 由你（主脑）为任务预置 2–3 个具体细分支（可再嵌套，最多 3 层，整份计划不超过 36 个细分支）；实验台只展示顶层，用户点开时才按预置展开，没预置就不能再拆。细分支要写清具体交付内容，不要写模板占位。规划本身不执行。返回里的 userAction 是给使用者看的待办，请原样转告：由使用者本人在独立实验台页面确认这份计划；确认后实验台会自动派单，不需要再调用 routelab_execute，用 routelab_progress 查询即可。未确认时等待，不能替用户操作。'
-      :'在受控入口提交 1 至 6 项任务（顶层分支），逐项填写 after 与白名单 format。可用 children 由你（主脑）为任务预置 2–3 个具体细分支（可再嵌套，最多 3 层，整份计划不超过 36 个细分支）；实验台只展示顶层，用户点开时才按预置展开，没预置就不能再拆。规划本身不执行。由本人独立批准，使用 routelab_execute 请求执行、routelab_progress 核对。未批准时等待，不能替用户操作。';
+      ?'在受控入口提交 1 至 6 项任务（顶层分支），逐项填写 after 与白名单 format。可用 children 由你（主脑）为任务预置 2–3 个具体细分支（可再嵌套，最多 3 层，整份计划不超过 36 个细分支）；实验台只展示顶层，用户点开时才按预置展开，没预置就不能再拆。细分支要写清具体交付内容，不要写模板占位。规划本身不执行。返回里的 userAction 是给使用者看的待办，请原样转告：由使用者本人在独立实验台页面确认这份计划；确认后实验台会自动派单，不需要再调用 routelab_execute，用 routelab_progress 查询即可。未确认时等待，不能替用户操作。你负责整条闭环：按 routelab_progress 返回的 nextStep 推进，在完成后读取产物逐项审查并向用户给出最终结论。'
+      :'在受控入口提交 1 至 6 项任务（顶层分支），逐项填写 after 与白名单 format。可用 children 由你（主脑）为任务预置 2–3 个具体细分支（可再嵌套，最多 3 层，整份计划不超过 36 个细分支）；实验台只展示顶层，用户点开时才按预置展开，没预置就不能再拆。规划本身不执行。由本人独立批准，使用 routelab_execute 请求执行、routelab_progress 核对。未批准时等待，不能替用户操作。你负责整条闭环：按 routelab_progress 返回的 nextStep 推进，在完成后读取产物逐项审查并向用户给出最终结论。';
      if(opts.runner)t.inputSchema.properties.tasks.items.properties.format={type:"string",enum:E.formats,description:'单文件后缀，或 web（三个静态文件）、android（三个源码片段）。仅生成文件，不能自行构建、安装或修改现有目录。'};
     }
     return {...t,description:t.description+' 规划本身不调用外部工作模型。'+noFallback+(opts.preview?' 自动更新本机分工快照。':''),

@@ -2,19 +2,58 @@
 const fs=require('node:fs'),http=require('node:http'),net=require('node:net'),path=require('node:path');
 const {randomUUID,randomBytes,createHash}=require('node:crypto');
 const {session,queue}=require('./mcp.cjs');
-const {executor,environment,resetsOf,files,manifest}=require('./execution.cjs');
+const {executor,environment,resetsOf,files,manifest,policy}=require('./execution.cjs');
 const Q=require('./round-queue.cjs');
 const {openLedger,home,ensure}=require('./ledger.cjs');
-const {strictGrant}=require('./approve.cjs');
+const {strictGrant,rootOf}=require('./approve.cjs');
 const {openOperator}=require('./probes.cjs');
 const {address,frames}=require('./gateway.cjs');
 const R=require('./router.js'),T=require('./telemetry.cjs'),B=require('./bridge.cjs'),A=require('./adapters.cjs');
 const {RUN_MODES,sameSecret}=require('./workflow-control.cjs');
 const {isCancellableJob,lifecycleView}=require('./job-lifecycle.cjs');
 const ttl=15*60000;
-const HOST_FORBIDDEN_ACTIONS=new Set(['workflow_inspect','workflow_confirm','workflow_cancel','confirm','decide','approve','attest','handoff','export_feedback_preview','export_feedback_save','feedback_plan_stats','set_pool_cap','override_task_model','split_task','unsplit_task','start_round','reconcile_call']);
+const HOST_FORBIDDEN_ACTIONS=new Set(['workflow_inspect','workflow_confirm','workflow_cancel','confirm','decide','approve','attest','handoff','export_feedback_preview','export_feedback_save','feedback_plan_stats','set_pool_cap','override_task_model','split_task','unsplit_task','start_round','reconcile_call','reconcile_ledger_call','inspect_call_diagnostic','update_plan_limits','renew_plan']);
 const FX_USD_TO_CNY=7.2;
 const MODEL_OVERRIDE_RE=/^[a-z0-9][a-z0-9_.:/-]{0,120}$/i;
+const EFFORT_OVERRIDE_VALUES=new Set(['off','low','medium','high','xhigh','max','ultra']);
+function parsePort(value){
+ if(value===undefined||value===null||value==='')return 0;
+ const n=Number(value);
+ if(!Number.isSafeInteger(n)||(n!==0&&(n<1024||n>65535)))throw Error('无效监听端口，请使用 0 或 1024–65535 之间的整数。');
+ return n;
+}
+function readCallDiagnostic(base,callId){
+ const m=/^([a-f0-9-]{36}):([1-9]\d{0,2}):([1-9]\d{0,3})$/.exec(String(callId||''));
+ const empty={available:false,recommendation:{likelyNotSubmitted:false,summary:'暂无诊断包，请按提供方账单或会话记录人工核对。'}};
+ if(!m)return empty;
+ try{
+  const diagRoot=path.join(base,'diagnostics',m[1]);
+  const file=path.join(diagRoot,'task-'+m[2]+'-a'+m[3]+'.json');
+  const st=fs.lstatSync(file,{throwIfNoEntry:false});
+  if(!st||!st.isFile()||st.size>262144||rootOf(diagRoot)!==diagRoot)return empty;
+  const diag=JSON.parse(fs.readFileSync(file,'utf8'));
+  const stderrSummary=String(diag.stderrSummary||'').slice(0,400);
+  const envFail=['missing','launch','no_key','native_module_mismatch'].includes(diag.error)||
+   (Number.isInteger(diag.exitCode)&&diag.exitCode!==0&&/NODE_MODULE_VERSION|ERR_DLOPEN_FAILED|ECONNREFUSED|ENOTFOUND|cannot find module/i.test(stderrSummary));
+  const likelyNotSubmitted=Boolean(!diag.usagePresent&&!diag.outputPresent&&!diag.timedOut&&envFail);
+  const summary=likelyNotSubmitted
+   ?'诊断显示本地启动/环境异常且无输出无用量，大概率未到达模型；核实后可点击下方按钮填入「未提交」并确认结清。'
+   :diag.timedOut
+    ?'本次调用因超时中断，提供方可能已实际处理并计费，请先核对提供方会话或账单后再填写实际用量。'
+    :'请结合以下脱敏诊断与提供方记录核对本次用量。';
+  return {
+   available:true,
+   exitCode:Number.isInteger(diag.exitCode)?diag.exitCode:null,
+   timedOut:Boolean(diag.timedOut),
+   durationMs:Number.isSafeInteger(diag.durationMs)?diag.durationMs:null,
+   error:typeof diag.error==='string'?diag.error:null,
+   usagePresent:Boolean(diag.usagePresent),
+   outputPresent:Boolean(diag.outputPresent),
+   stderrSummary,
+   recommendation:{likelyNotSubmitted,summary}
+  };
+ }catch{return empty}
+}
 function buildPricingCatalog(){
  try{
   const raw=JSON.parse(fs.readFileSync(path.join(__dirname,'model-registry.json'),'utf8'));
@@ -100,14 +139,15 @@ function draft(text,s=R.init()){
  return R.describe(s).map(t=>({text:t.text,role:labels[t.role],level:R.levels[t.level],format:'md',after:[],privacy:'any',...(suggestedFormats(t.text).length?{suggestedFormats:suggestedFormats(t.text)}:{})}));
 }
 async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PROFILE||undefined,limits=environment(),scan=T.scan,work,
- ledger=openLedger({dir:path.join(base,'ledger')}),mode='live_human_gated'}={}){
+ ledger=openLedger({dir:path.join(base,'ledger')}),mode='live_human_gated',port=process.env.ROUTELAB_PORT}={}){
  if(process.env.ROUTELAB_IN_WORKER)throw Error('子任务不能启动调度服务。');
  if(!RUN_MODES.includes(mode))throw Error('无效运行模式。');
+ const listenPort=parsePort(port);
  if(mode==='replay_benchmark'&&(typeof work!=='function'||work===require('./workers.cjs').work))
   throw Error('离线回放模式必须注入合成执行器，禁止触达真实模型。');
  const dir=ensure(path.join(base,'outputs'),true);
  const socketPath=address(base);
- const plans=new Map(),clients=new Set(),runners=new Set();
+ const plans=new Map(),clients=new Set(),runners=new Set(),autoContinuePromises=new Set();
  const initializedHosts=new Set();
  let lastInitializedAt=null,hasReceivedPlan=false;
  const collect=T.collector(async signal=>{
@@ -140,17 +180,83 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
   x.runner.forget(id);
   plans.delete(id);
  }
+ function shouldAutoContinue(item,job=item?.job){
+  return Boolean(!closed&&item&&plans.get(job?.planId)===item&&job?.autoContinue===true&&
+   job.roundState==='round_done'&&job.state!=='cancelled'&&!job.decision?.grant&&
+   !job.reconciliationRequired&&!job.reconcile?.length&&job.pendingNextRound?.length>0&&
+   job.round<job.maxRounds&&!job.exhausted&&item.autoContinueBlockedRound!==job.round);
+ }
+ function enrichJobView(x,job,budget){
+  if(!job)return null;
+  let nextRoundBlock=job.nextRoundBlock;
+  if(job.roundState==='round_done'){
+   const rem=budget.global.remaining;
+   if(x.autoContinueBlockedRound===job.round&&x.autoContinueBlockReason){
+    nextRoundBlock=x.autoContinueBlockReason;
+   }else{
+    nextRoundBlock=x.starting?'正在检查额度。':job.round>=job.maxRounds?'已达到轮次上限。':
+     rem.calls===0||rem.tokens===0?'共享预算不足，请等待窗口重置或人工调整预算。':null;
+    if(!nextRoundBlock){
+     const key=JSON.stringify([x.nonce,rawLatest?.at,budget.revision,budget.pools,budget.budgetGroups,Math.floor(clock()/15000)]);
+     if(x.roundCheck?.key!==key){
+      try{x.roundCheck={key,reason:x.runner.nextRoundBlock(job.planId,rawLatest)}}
+      catch{x.roundCheck={key,reason:'请检查模型和计划状态，再刷新额度。'}}
+     }
+     nextRoundBlock=x.roundCheck.reason;
+    }
+   }
+  }
+  const autoContinuing=Boolean(job.autoContinue&&(x.starting||shouldAutoContinue(x,job)));
+  const view={...job,...(job.roundState==='round_done'?{nextRoundBlock}:{}),...(autoContinuing?{autoContinuing:true}:{})};
+  if(!autoContinuing)delete view.autoContinuing;
+  return Object.assign(view,lifecycleView(view,{outputDir:view.outputDir}));
+ }
+ function triggerAutoContinue(id,item){
+  if(item.starting||item.autoContinuePromise)return;
+  item.starting=true;
+  const recordBlock=reason=>{
+   if(closed||plans.get(id)!==item||!item.job)return;
+   item.autoContinueBlockedRound=item.job.round;
+   item.autoContinueBlockReason=reason;
+   const notice='自动续轮已暂停：'+reason;
+   if(Array.isArray(item.job.notices)&&!item.job.notices.includes(notice))item.job.notices.push(notice);
+   item.job=enrichJobView(item,item.job,ledger.view({resets:rawLatest?resetsOf(rawLatest):{}}));
+  };
+  const p=(async()=>{
+   try{
+    const rem=ledger.view({resets:rawLatest?resetsOf(rawLatest):{}}).global.remaining;
+    if(rem.calls===0||rem.tokens===0){
+     recordBlock('共享预算不足，请等待窗口重置或人工调整预算。');
+     return;
+    }
+    const t=await collect.fresh();
+    if(closed||plans.get(id)!==item||!shouldAutoContinue(item))return;
+    const nextJob=await item.runner.startRound(id,t,{autoContinue:true});
+    item.nonce=randomUUID();item.time=clock();item.roundCheck=null;
+    track(id,item,nextJob);
+   }catch(err){
+    recordBlock(err?.message||'当前无法启动下一轮。');
+   }finally{
+    item.starting=false;
+    item.autoContinuePromise=null;
+    autoContinuePromises.delete(p);
+   }
+  })();
+  item.autoContinuePromise=p;
+  autoContinuePromises.add(p);
+ }
  function track(id,item,job){
-  item.job=job;runners.add(item.runner);
+  item.job=job;item.autoContinueBlockedRound=null;item.autoContinueBlockReason=null;runners.add(item.runner);
   item.runner.wait().then(()=>{
    if(closed||plans.get(id)!==item)return;
    item.job=item.runner.status(id);
    item.time=clock();
    if(item.job.decision?.grant||item.job.round)item.nonce=randomUUID();
+   if(shouldAutoContinue(item))triggerAutoContinue(id,item);
   }).catch(()=>{
    if(!closed&&plans.get(id)===item){
     const stopped={...item.job,state:'interrupted',errorCode:'status_unavailable'};
-    item.job=Object.assign(stopped,lifecycleView(stopped));
+    item.job=Object.assign(stopped,lifecycleView(stopped,{outputDir:stopped.outputDir}));
    }
   }).finally(()=>runners.delete(item.runner));
  }
@@ -166,8 +272,9 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
     if(closed||!allowed||allowed.id!==id)return false;
     if(Boolean(meta?.continue)!==Boolean(allowed.isContinue))return false;
     const consent=allowed.consent;
+    const autoContinue=allowed.autoContinue;
     const item=plans.get(id);
-    allowed=null;return {ok:true,consent,recommended:item.recommendedByTask,substitutes:item.substitutes};
+    allowed=null;return {ok:true,consent,recommended:item.recommendedByTask,substitutes:item.substitutes,...(item.limitsOverride?{limits:item.limitsOverride}:{}),...(typeof autoContinue==='boolean'?{autoContinue}:{})};
    }});
   const onPlan=(preview,data)=>{
    const id=preview.planId;
@@ -180,8 +287,8 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
    const owned=[...plans.values()].filter(x=>x.runner===runner&&!x.job);
    if(!prev&&owned.length>=16)plans.delete(owned[0].preview.planId);
    const tasks=data.parts.map(({text,privacy,format})=>({text,privacy:privacy||'any',format}));
-   const dispatchAuthorized=(item,consent,isContinue,errMsg)=>{
-    allowed={id,consent,isContinue};
+   const dispatchAuthorized=(item,consent,isContinue,errMsg,autoContinue)=>{
+    allowed={id,consent,isContinue,...(typeof autoContinue==='boolean'?{autoContinue}:{})};
     try{
      const reply=dispatch(request('execute',{planId:id}));
      const job=reply?.result?.structuredContent;
@@ -229,8 +336,8 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
    const taskTree=Array.isArray(data.taskTree)&&data.taskTree.length
     ?serializeTaskTree(data.taskTree)
     :data.parts.map((_,i)=>({id:'n'+(i+1),leafIndex:i+1}));
-   const overrides=Object.fromEntries(data.parts.map((part,i)=>part.userOverride?[i+1,{poolId:part.userOverride.poolId,modelId:part.userOverride.modelId}]:null).filter(Boolean));
-   plans.set(id,{source,preview,tasks,taskTree,runner,time:clock(),nonce:randomUUID(),recommendedByTask,overrides,substitutes:prev?.substitutes??[],
+   const overrides=Object.fromEntries(data.parts.map((part,i)=>part.userOverride?[i+1,{poolId:part.userOverride.poolId,modelId:part.userOverride.modelId,...(part.userOverride.effort?{effort:part.userOverride.effort}:{})}]:null).filter(Boolean));
+   plans.set(id,{source,preview,tasks,taskTree,runner,time:clock(),nonce:randomUUID(),recommendedByTask,overrides,substitutes:prev?.substitutes??[],limitsOverride:prev?.limitsOverride??null,
     replan:async()=>{
      const telemetry=await recentTelemetry();
      if(closed||plans.get(id)?.preview!==preview||plans.get(id)?.job)throw Error('计划状态已变化。');
@@ -271,17 +378,17 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
       return {preview:answer.result.structuredContent,restoredNodeId:res.restoredNodeId,taskNum:res.taskNum,removedCount:res.removedCount};
      }finally{pendingUnsplit=null}
     },
-    run:async(consentOptions)=>{
+    run:async(consentOptions,autoContinue=false)=>{
     if(closed||plans.get(id)?.preview!==preview)throw Error('计划已过期');
     const expected=preview.decision?.grant;
     if(!expected&&consentOptions!=null)throw Error('当前计划无可放行的风险。');
-    return dispatchAuthorized(plans.get(id),expected?strictGrant(consentOptions,expected):null,false,'无法启动，请检查是否已有任务运行。');
+    return dispatchAuthorized(plans.get(id),expected?strictGrant(consentOptions,expected):null,false,'无法启动，请检查是否已有任务运行。',autoContinue);
    },
-    decide:async(consentOptions)=>{
+    decide:async(consentOptions,autoContinue)=>{
     const item=plans.get(id);
     if(closed||!item?.job||!['confirmation_required','budget_stop'].includes(item.job.state)||!item.job.decision?.grant)
      throw Error('当前计划不在等待确认状态。');
-    return dispatchAuthorized(item,strictGrant(consentOptions,item.job.decision.grant),true,'无法继续执行，请检查状态。');
+    return dispatchAuthorized(item,strictGrant(consentOptions,item.job.decision.grant),true,'无法继续执行，请检查状态。',autoContinue);
    }});
   };
   const flow=source==='harness'?workflows.peer():null;
@@ -291,7 +398,26 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
    if(x?.runner===runner&&x.job&&!isCancellableJob(x.job)&&!expired(x))return structuredClone(x.job);
   }
   const scopedRunner={...runner,
-   status:id=>terminal(id)??runner.status(id),
+   hasJob:id=>Boolean(terminal(id)||runner.hasJob(id)),
+   pendingStatus:id=>{
+    const x=plans.get(id);
+    if(!x||x.runner!==runner||x.job||expired(x))return null;
+    const p=x.preview;
+    return {planId:id,state:p?.exhausted?'exhausted':'awaiting_confirmation',executed:false,limits:p.limits,targets:p.targets,
+     ...(p.console?{console:p.console}:{}),...(p.userAction?{userAction:p.userAction}:{}),
+     ...(p.decision?{decision:p.decision}:{}),...(p.exhausted?{exhausted:p.exhausted}:{}),
+     ...(p.question?{question:p.question}:{}),expiresAt:x.time+ttl,...lifecycleView(null,{plan:p})};
+   },
+   status:id=>{
+    const job=terminal(id)??runner.status(id);
+    const x=plans.get(id);
+    if(x?.runner===runner)return enrichJobView(x,job,ledger.view({resets:rawLatest?resetsOf(rawLatest):{}}));
+    return job;
+   },
+   wait:()=>{
+    const activeAuto=[...plans.values()].find(x=>x.runner===runner&&x.autoContinuePromise)?.autoContinuePromise;
+    return activeAuto?activeAuto.then(()=>runner.wait()):runner.wait();
+   },
    cancel:id=>terminal(id)??runner.cancel(id)
   };
   const core=session({runner:scopedRunner,live:true,strict:true,profile,onPlan,clock,
@@ -369,22 +495,10 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
    const budget=ledger.view({resets:rawLatest?resetsOf(rawLatest):{}});
    const list=[...plans.values()].map(x=>{
     let job=x.job?.state==='running'?x.runner.status(x.preview.planId):x.job;
-    if(job?.roundState==='round_done'){
-     const rem=budget.global.remaining;
-     let nextRoundBlock=x.starting?'正在检查额度。':job.round>=job.maxRounds?'已达到轮次上限。':
-      rem.calls===0||rem.tokens===0?'共享预算不足，请等待窗口重置或人工调整预算。':null;
-     if(!nextRoundBlock){
-      const key=JSON.stringify([x.nonce,rawLatest?.at,budget.revision,budget.pools,budget.budgetGroups,Math.floor(clock()/15000)]);
-      if(x.roundCheck?.key!==key){
-       try{x.roundCheck={key,reason:x.runner.nextRoundBlock(job.planId,rawLatest)}}
-       catch{x.roundCheck={key,reason:'请检查模型和计划状态，再刷新额度。'}}
-      }
-      nextRoundBlock=x.roundCheck.reason;
-     }
-     job={...job,nextRoundBlock};Object.assign(job,lifecycleView(job));
-    }
+    job=enrichJobView(x,job,budget);
     return {source:x.source,preview:x.preview,tasks:x.tasks,taskTree:x.taskTree||[],nonce:x.nonce,created:x.time,job,
-     recommended:x.recommendedByTask||{},overrides:x.overrides||{},...lifecycleView(job)};
+     ...(!x.job?{expiresAt:x.time+ttl}:{}),
+     recommended:x.recommendedByTask||{},overrides:x.overrides||{},...lifecycleView(job,{plan:x.preview,outputDir:job?.outputDir})};
    });
    const adapters=A.all().filter(a=>!a.legacy).map(({id,name,quotaMode,cli})=>({id,name,quotaMode,cli}));
    const configured=profile?B.resources({profile}):null;
@@ -407,6 +521,31 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
   if(['workflow_inspect','workflow_confirm','workflow_cancel'].includes(action))
    return workflows.operator(body,{token:operatorApprovalToken,role:'operator'});
   if(action==='recover')return {recovered:ledger.recover()};
+  if(action==='inspect_call_diagnostic'){
+   if(Object.keys(body).some(k=>k!=='action'&&k!=='callId')||typeof body.callId!=='string')
+    throw Error('无效诊断查询参数。');
+   const pending=ledger.view({resets:rawLatest?resetsOf(rawLatest):{}}).pending;
+   if(!pending.some(r=>r.id===body.callId))throw Error('未找到该笔待核对调用。');
+   return readCallDiagnostic(base,body.callId);
+  }
+  if(action==='reconcile_ledger_call'){
+   if(Object.keys(body).some(k=>!['action','callId','state','tokens','apiCents','ledgerRevision'].includes(k))||
+      typeof body.callId!=='string'||!Number.isSafeInteger(body.ledgerRevision)||!['confirmed','not_submitted'].includes(body.state))
+    throw Error('请核对账本调用编号、版本号与结清状态。');
+   const view=ledger.view({resets:rawLatest?resetsOf(rawLatest):{}});
+   if(view.revision!==body.ledgerRevision)throw Error('账本状态已变更，请刷新后重新核对。');
+   const row=view.pending.find(r=>r.id===body.callId&&r.state==='unknown');
+   if(!row)throw Error('未找到这笔待核对记录，可能已结清。');
+   if([...plans.values()].some(x=>x.job?.reconcile?.some(a=>a.callId===body.callId)))
+    throw Error('请在该计划卡片上核对这笔用量。');
+   const paid=body.state==='confirmed';
+   if(paid?(!Number.isSafeInteger(body.tokens)||body.tokens<=0||body.tokens>1e12):(body.tokens??0)!==0)
+    throw Error('请填写已核对的正整数 Token 数。');
+   if(paid&&row.pool==='ds'?(!Number.isSafeInteger(body.apiCents)||body.apiCents<0||body.apiCents>1e12):(body.apiCents??0)!==0)
+    throw Error('请核对这笔 API 费用并填写实际金额（分）。');
+   ledger.settle(body.callId,body.state,body.tokens??0,body.apiCents??0,true);
+   return {ok:true,budget:ledger.view({resets:rawLatest?resetsOf(rawLatest):{}})};
+  }
   if(action==='feedback_plan_stats'){
    if(Object.keys(body).some(k=>k!=='action'&&k!=='op'))throw Error('无效纯规划统计参数。');
    const op=body.op===undefined?'status':body.op;
@@ -492,7 +631,7 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
     const t=await collect.fresh();
     if(closed||plans.get(id)!==item||nonce!==item.nonce)throw Error('计划已变化。');
     const job=await item.runner.startRound(id,t);
-    item.nonce=randomUUID();item.time=clock();track(id,item,job);
+    item.nonce=randomUUID();item.time=clock();item.roundCheck=null;item.autoContinueBlockedRound=null;item.autoContinueBlockReason=null;track(id,item,job);
     return job;
    }finally{item.starting=false}
   }
@@ -500,7 +639,7 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
    if(Object.keys(body).some(k=>!['action','id','nonce','callId','state','tokens','apiCents'].includes(k))||
       typeof body.callId!=='string'||!body.callId.startsWith(id+':')||item.job?.roundState!=='reconciliation_required')
     throw Error('请核对本计划的调用编号与用量。');
-   item.job=item.runner.reconcile(id,body);item.nonce=randomUUID();item.time=clock();
+   item.job=item.runner.reconcile(id,body);item.nonce=randomUUID();item.time=clock();item.roundCheck=null;item.autoContinueBlockedRound=null;item.autoContinueBlockReason=null;
    return item.job;
   }
   if(action==='replan'&&!item.job)return item.replan();
@@ -511,23 +650,49 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
    let normalized=null;
    if(override!==null){
     if(!override||typeof override!=='object'||Array.isArray(override)||
-       Object.keys(override).length!==2||!Object.hasOwn(override,'poolId')||!Object.hasOwn(override,'modelId'))
+       !Object.hasOwn(override,'poolId')||!Object.hasOwn(override,'modelId')||
+       Object.keys(override).some(k=>k!=='poolId'&&k!=='modelId'&&k!=='effort'))
      throw Error('无效模型覆盖参数。');
-    const {poolId,modelId}=override;
+    const {poolId,modelId,effort}=override;
     if(typeof poolId!=='string'||A.isForbiddenKey(poolId)||!A.validPoolId(poolId)||!A.has(poolId))
      throw Error('无效池编号。');
     if(typeof modelId!=='string'||A.isForbiddenKey(modelId)||!MODEL_OVERRIDE_RE.test(modelId))
      throw Error('无效模型编号。');
-    normalized={poolId,modelId};
+    if(effort!==undefined&&effort!==null){
+     if(typeof effort!=='string'||!EFFORT_OVERRIDE_VALUES.has(effort))throw Error('无效思维深度。');
+     normalized={poolId,modelId,effort};
+    }else normalized={poolId,modelId};
    }
    if(item.job){
     item.job=item.runner.overrideDeferred(id,taskNum,normalized);
     if(normalized)item.overrides[taskNum]=normalized;else delete item.overrides[taskNum];
-    item.nonce=randomUUID();item.time=clock();
+    item.nonce=randomUUID();item.time=clock();item.roundCheck=null;item.autoContinueBlockedRound=null;item.autoContinueBlockReason=null;
     return {ok:true,preview:item.preview,job:item.job};
    }
    const preview=await item.overrideTaskModel(taskNum,normalized);
    return {ok:true,preview};
+  }
+  if(action==='renew_plan'){
+   if(Object.keys(body).some(k=>!['action','id','nonce'].includes(k)))throw Error('无效续期参数。');
+   if(item.job)throw Error('已启动的计划无需续期。');
+   item.time=clock();item.nonce=randomUUID();
+   return {ok:true,expiresAt:item.time+ttl,nonce:item.nonce};
+  }
+  if(action==='update_plan_limits'){
+   if(Object.keys(body).some(k=>!['action','id','nonce','limits'].includes(k)))throw Error('无效上限调整参数。');
+   if(item.job?.state==='running')throw Error('执行进行中，暂不能调整上限。');
+   if(!body.limits||typeof body.limits!=='object'||Array.isArray(body.limits))throw Error('无效执行上限。');
+   if(item.job){
+    item.job=item.runner.updateLimits(id,body.limits);
+    item.preview.limits={...item.job.limits};
+    item.nonce=randomUUID();item.time=clock();item.roundCheck=null;item.autoContinueBlockedRound=null;item.autoContinueBlockReason=null;
+    return {ok:true,preview:item.preview,job:item.job};
+   }
+   const next=policy({...item.preview.limits,...body.limits});
+   item.limitsOverride=next;
+   item.preview.limits=next;
+   item.nonce=randomUUID();item.time=clock();
+   return {ok:true,preview:item.preview,job:null};
   }
   if(action==='split_task'){
    if(Object.keys(body).some(k=>!['action','id','nonce','task','subTasks','sequential'].includes(k)))throw Error('无效任务拆分参数。');
@@ -556,15 +721,22 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
    const result=await item.unsplitTask(nodeId);
    return {ok:true,restoredNodeId:result.restoredNodeId,taskNum:result.taskNum,removedCount:result.removedCount,preview:result.preview};
   }
-   if(action==='dismiss'&&item.job?.state!=='running'){remove(id,item);return {removed:true}}
+   if(action==='dismiss'&&item.job?.state!=='running'){
+    if(item.job?.reconcile?.length||item.job?.roundState==='reconciliation_required')
+     throw Error('该计划仍有待核对用量，请先核对并结清后再撤下。');
+    if(item.job)item.runner.dismiss(id);
+    remove(id,item);return {removed:true};
+   }
    if(action==='cancel'&&isCancellableJob(item.job))return item.job=item.runner.cancel(id);
-   if(['confirm','decide'].includes(action)&&Object.keys(body).some(k=>!['action','id','nonce','consent','consentOptions'].includes(k)))
+   if(['confirm','decide'].includes(action)&&Object.keys(body).some(k=>!['action','id','nonce','consent','consentOptions','autoContinue'].includes(k)))
     throw Error('无效确认参数。');
+   if(['confirm','decide'].includes(action)&&body.autoContinue!==undefined&&typeof body.autoContinue!=='boolean')
+    throw Error('无效自动续轮参数。');
   if(action==='confirm'&&!item.job&&['await_confirmation','ask_user_confirmation'].includes(item.preview.execution.next)&&body.consent===true){
-   return item.run(body.consentOptions);
+   return item.run(body.consentOptions,body.autoContinue===true);
   }
   if(action==='decide'&&item.job&&['confirmation_required','budget_stop'].includes(item.job.state)&&item.job.decision?.grant&&body.consent===true){
-   return item.decide(body.consentOptions);
+   return item.decide(body.consentOptions,body.autoContinue);
   }
   throw Error('状态不允许该操作。');
  }
@@ -613,12 +785,12 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
     return respond(400,{error:'不支持的宿主查询动作。'});
    }
    if(req.url!=='/operator'||req.method!=='POST'||req.headers.origin!==origin||req.headers['content-type']!=='application/json')
-    return respond(403,{error:'请从本机启动窗口打开实验台。',code:'OPERATOR_AUTH_REQUIRED'});
+    return respond(403,{error:'请从本机启动窗口打开带 # 授权码的完整实验台地址（可在启动窗口按 O 重新打开）。',code:'OPERATOR_AUTH_REQUIRED'});
    const token=bearerOf(req.headers.authorization);
    if(token&&sameSecret(token,hostToken))
     return respond(403,{error:'宿主凭证禁止调用人工审批端点。',code:'HOST_TOKEN_FORBIDDEN'});
    if(!sameSecret(token,operatorApprovalToken))
-    return respond(403,{error:'请从本机启动窗口打开实验台。',code:'OPERATOR_AUTH_REQUIRED'});
+    return respond(403,{error:'请从本机启动窗口打开带 # 授权码的完整实验台地址（可在启动窗口按 O 重新打开）。',code:'OPERATOR_AUTH_REQUIRED'});
    const body=await readJsonBody(req);
    if(body===null)return respond(413,{error:'请求过大'});
    const result=await action(body);
@@ -630,7 +802,7 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
   }
  });
  web.requestTimeout=15000;
- try{await listen(ipc,socketPath);await listen(web,0,'127.0.0.1')}
+ try{await listen(ipc,socketPath);await listen(web,listenPort,'127.0.0.1')}
  catch(e){if(ipc.listening)ipc.close();throw e}
  origin='http://127.0.0.1:'+web.address().port;
  // Acquire the exclusive IPC endpoint before inspecting interrupted work.
@@ -650,6 +822,7 @@ async function start({base=home(),clock=Date.now,profile=process.env.ROUTELAB_PR
   web.closeAllConnections();
   const closing=[ipc,web].map(s=>new Promise(resolve=>s.close(resolve)));
   for(const r of runners){r.close();closing.push(r.wait())}
+  closing.push(...autoContinuePromises);
   closing.push(workflows.close());
   await Promise.all(closing);
  }
@@ -679,13 +852,15 @@ function launcher(service,{input=process.stdin,signals=process,platform=process.
  }
  signals.once('SIGINT',stop);signals.once('SIGTERM',stop);
  if(tty){input.setRawMode(true);input.on('data',key);input.resume()}
- log('RouteLab · 保持窗口运行，Ctrl+C 安全停止。'+(tty&&platform==='win32'?'按 O 重新打开操作页。':''));
+ log('RouteLab · Node '+process.version+' (ABI '+process.versions.modules+')'+(service.origin?' · '+service.origin:'')+' · 保持窗口运行，Ctrl+C 安全停止。'+(tty&&platform==='win32'?'按 O 重新打开操作页。':''));
  if(autoOpen||tty)reopen();
  return {stop,reopen};
 }
 if(require.main===module){
- start().then(service=>launcher(service)).catch(e=>{
-  console.error(e.code==='EADDRINUSE'?'此数据目录已有实验台。请查看原窗口并按 O 打开页面。':'实验台无法启动，请运行 node cli.cjs --doctor 核对目录和配置。');
+ const portIdx=process.argv.indexOf('--port');
+ const portArg=portIdx>=0?process.argv[portIdx+1]:undefined;
+ start(portArg!==undefined?{port:portArg}:{}).then(service=>launcher(service)).catch(e=>{
+  console.error(e.code==='EADDRINUSE'?'端口或此数据目录已有实验台。请查看原窗口并按 O 打开页面。':'实验台无法启动，请运行 node cli.cjs --doctor 核对目录和配置。');
   process.exitCode=1;
  });
 }

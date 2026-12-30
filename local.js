@@ -142,19 +142,76 @@ async function startNext(x){
  try{await api('start_round',{id:x.preview.planId,nonce:x.nonce})}
  finally{await refresh()}
 }
+const rejectReasonText={
+ below_min_pass:'预计通过率未达要求',
+ pending_evaluation:'新模型待评估',
+ insufficient_budget:'预算不足',
+ insufficient_window_quota:'窗口额度不足',
+ budget_group_frozen:'共享预算组已冻结',
+ quota_exhausted:'额度已耗尽',
+ no_eligible_v2_candidate:'没有符合要求的模型',
+ no_monotonic_jump_candidate:'无满足跃迁门槛的升级候选',
+ non_quality_failure_format:'格式错误（非质量失败）',
+ non_quality_failure_truncated:'输出截断（非质量失败）',
+ non_quality_failure_protocol:'协议错误（非质量失败）',
+ missing_json_strict:'缺少严格 JSON 输出能力',
+ missing_vision:'缺少视觉能力',
+ context_window_exceeded:'上下文超限',
+ output_window_exceeded:'输出超限',
+ canary_low_risk_only:'试运行模型仅接受低风险任务',
+ below_min_ability:'能力未达要求',
+ privacy_stop:'仅限本地处理',
+ blocked:'上次用量待核对',
+ wallet_empty:'账户余额已耗尽',
+ group_exhausted:'共享预算组已耗尽',
+ unverified:'登录状态未确认',
+ login_required:'需先登录',
+ native_module_mismatch:'原生模块 ABI 不兼容',
+ stale:'读数已过期'
+};
+const deferErrorLabels={
+ format_error:'格式/语法异常',invalid_output:'输出无效',truncation:'输出截断',
+ quality_failure:'质量未达标',protocol_error:'协议异常',timeout:'执行超时',
+ worker_failed:'执行失败',empty_output:'空输出',missing_usage:'缺少用量回执',
+ quota_exhausted:'额度耗尽',provider_limit:'限流'
+};
 function roundPanel(x,n){
  const j=x.job;
  if(!j?.round)return;
  const box=el('div',undefined,'round-panel');
  const meta=el('div',undefined,'round-history');
- meta.append(el('strong','第 '+j.round+' / '+j.maxRounds+' 轮'));
+ const totalTasks=x.preview.items.length,doneCount=j.writtenCount??j.completed?.length??0;
+ const pendingCount=j.pendingNextRound?.length??0;
+ meta.append(el('strong','第 '+j.round+' / '+j.maxRounds+' 轮 · 已完成 '+doneCount+'/'+totalTasks+' 项'+(pendingCount?' · 待处理 '+pendingCount+' 项':'')));
+ if(j.autoContinue)meta.append(el('span','自动续轮','pill'));
  if(x.source==='recovered')meta.append(el('span','重启后恢复','pill'));
  for(const r of j.rounds){
-  const line=el('small','第 '+r.round+' 轮 · '+r.calls+' 次 · '+num(r.tokens)+' 已确认 tok · 完成 '+r.done.length+' 项');
+  let reasonNote='';
+  if(!r.done.length&&r.deferred?.length){
+   const first=r.deferred[0];
+   const rText=first.frozenByTask?'同组因任务 '+first.frozenByTask+' 待核对冻结':
+    first.reasonCode==='no_alternative_model'&&first.lastError?(deferErrorLabels[first.lastError.errorCategory||first.lastError.state]||first.lastError.state)+'后无替代模型':
+    (deferText[first.reasonCode]||first.reasonCode);
+   reasonNote=' · 结轮：'+rText;
+  }
+  const line=el('small','第 '+r.round+' 轮 · '+r.calls+' 次 · '+num(r.tokens)+' 已确认 tok · 完成 '+r.done.length+' 项'+reasonNote);
   line.title='完成 '+(r.done.join('、')||'无')+' · 待处理 '+(r.deferred.map(a=>a.task).join('、')||'无');
   meta.append(line);
  }
  box.append(meta);
+ if(Array.isArray(j.artifacts)&&j.artifacts.length){
+  const arts=el('div',undefined,'round-actions artifacts-list');
+  arts.append(el('small','产物（'+j.artifacts.length+'）'));
+  for(const a of j.artifacts){
+   const line=el('div',undefined,'artifact-row');
+   line.append(el('span','任务 '+a.task+' · '+(a.file||'')+' · '+num(a.tokens||0)+' tok'+(a.model?' · '+a.model:'')+(a.pool?' · '+a.pool:'')),
+    el('code',a.path||a.file));
+   if(a.path)line.append(btn('复制路径',async()=>{try{await navigator.clipboard.writeText(a.path);note('已复制：'+a.path,true)}catch{note('复制失败，请手动选择路径。')}},'xs copy-artifact-path'));
+   arts.append(line);
+  }
+  box.append(arts);
+ }
+ if(j.nextStepText)box.append(el('small',j.nextStepText,'round-hint'));
  if(j.pendingNextRound.length&&['round_done','reconciliation_required'].includes(j.roundState)){
   const actions=el('div',undefined,'round-actions');
   const button=btn(roundLabel(j),()=>startNext(x),'primary start-round');
@@ -166,7 +223,17 @@ function roundPanel(x,n){
   box.append(actions);
   const hints=new Set(j.pendingNextRound.map(a=>a.hint).filter(Boolean));
   if(j.pendingNextRound.some(a=>a.reasonCode==='artifact_changed'))hints.add('校验未通过的原文件会保留在同目录，名称以 .previous- 开头。');
-  for(const hint of hints)box.append(el('small',hint));
+  for(const hint of hints)box.append(el('small',hint,'round-hint'));
+  const allRejs=j.pendingNextRound.flatMap(a=>(a.rejections||[]).map(r=>({task:a.task,...r})));
+  if(allRejs.length){
+   const det=el('details',undefined,'rejections-details');
+   det.append(el('summary','查看选路拒因（'+allRejs.length+'）'));
+   for(const rej of allRejs){
+    const label=rejectReasonText[rej.reason]||rej.reason;
+    det.append(el('small','任务 '+rej.task+' · '+nameOf(rej.poolId)+(rej.modelId?' / '+rej.modelId:'')+(rej.effort?' ('+rej.effort+')':'')+' · '+label+' ['+rej.reason+']'));
+   }
+   box.append(det);
+  }
   for(const r of j.reconcile){
    const line=el('div',undefined,'round-actions');
    line.append(el('span','任务 '+r.task+' · '+nameOf(r.pool)+' · 预留 '+num(r.tokens)+' tok'),
@@ -176,36 +243,102 @@ function roundPanel(x,n){
  }
  n.append(box);
 }
-function openReconcile(x,r){
+async function loadReconcileDiag(callId,choice,change){
+ const box=$('reconcile-diag');
+ if(!box)return;
+ box.hidden=true;box.replaceChildren();
+ try{
+  const diag=await api('inspect_call_diagnostic',{callId});
+  if(box.dataset.callId!==callId)return;
+  box.replaceChildren();
+  const sum=diag?.recommendation?.summary||'请结合提供方记录人工核对。';
+  box.append(el('small',sum,diag?.recommendation?.likelyNotSubmitted?'diag-likely':'diag-note'));
+  if(diag?.available){
+   box.append(el('small','诊断 · exit='+(diag.exitCode??'—')+' · timeout='+(diag.timedOut?'是':'否')+' · usage='+(diag.usagePresent?'有':'无')+' · output='+(diag.outputPresent?'有':'无')+(diag.error?' · '+diag.error:'')));
+   if(diag.stderrSummary){
+    const det=el('details');det.append(el('summary','stderr 摘要'),el('pre',diag.stderrSummary));box.append(det);
+   }
+  }
+  if(diag?.recommendation?.likelyNotSubmitted){
+   box.append(btn('按诊断填入：未提交',()=>{choice.value='not_submitted';change()},'xs diag-prefill'));
+  }
+  box.hidden=false;
+ }catch{}
+}
+function setupReconcileDialog({scopeText,holdText,pool,callId,onSubmit}){
  const dialog=$('reconcile-dialog'),choice=$('reconcile-state'),tokens=$('reconcile-tokens'),cents=$('reconcile-cents');
- const submit=$('reconcile-submit'),error=$('reconcile-error');
- $('reconcile-scope').textContent='计划 '+x.preview.planId.slice(0,8)+' · 任务 '+r.task+' · '+nameOf(r.pool)+' · 调用 '+r.callId;
- $('reconcile-hold').textContent='预留 '+num(r.tokens)+' Token。请根据实际回执或账单填写，预留量不能代表实际用量。';
+ const submit=$('reconcile-submit'),error=$('reconcile-error'),diagBox=$('reconcile-diag');
+ $('reconcile-scope').textContent=scopeText;
+ $('reconcile-hold').textContent=holdText;
  choice.value='confirmed';tokens.value='';cents.value='';error.textContent='';
  const change=()=>{
   const sent=choice.value==='confirmed';
-  $('reconcile-token-field').hidden=!sent;$('reconcile-fee-field').hidden=!sent||r.pool!=='ds';
+  $('reconcile-token-field').hidden=!sent;$('reconcile-fee-field').hidden=!sent||pool!=='ds';
   $('reconcile-warning').textContent=sent?'结清后会按填写值记入账本。':'仅在确认请求从未发出时选择未提交，此操作会释放预留。';
  };
  choice.onchange=change;change();
+ if(diagBox){diagBox.dataset.callId=callId;loadReconcileDiag(callId,choice,change);}
  $('reconcile-back').onclick=()=>dialog.close();
  submit.onclick=async()=>{
   error.textContent='';submit.disabled=true;
   try{
-   const body={id:x.preview.planId,nonce:x.nonce,callId:r.callId,state:choice.value};
+   const body={callId,state:choice.value};
    if(body.state==='confirmed'){
     if(!/^[1-9]\d*$/.test(tokens.value.trim()))throw Error('请输入实际消耗的正整数 Token 数。');
     body.tokens=Number(tokens.value);
-    if(r.pool==='ds'){
+    if(pool==='ds'){
      if(!/^\d+$/.test(cents.value.trim()))throw Error('请输入实际 API 费用，单位为分。');
      body.apiCents=Number(cents.value);
     }
    }
-   await api('reconcile_call',body);dialog.close();await refresh();
+   await onSubmit(body);dialog.close();await refresh();
   }catch(e){error.textContent=e.message}finally{submit.disabled=false}
  };
  dialog.showModal();
  if(!tokens.hidden)tokens.focus();
+}
+function openReconcile(x,r){
+ setupReconcileDialog({
+  scopeText:'计划 '+x.preview.planId.slice(0,8)+' · 任务 '+r.task+' · '+nameOf(r.pool)+' · 调用 '+r.callId,
+  holdText:'预留 '+num(r.tokens)+' Token。请根据实际回执或账单填写，预留量不能代表实际用量。',
+  pool:r.pool,callId:r.callId,
+  onSubmit:body=>api('reconcile_call',{id:x.preview.planId,nonce:x.nonce,...body})
+ });
+}
+function openOrphanReconcile(r){
+ setupReconcileDialog({
+  scopeText:'孤立账本记录 · '+nameOf(r.pool)+' · 调用 '+r.id,
+  holdText:'预留 '+num(r.tokens)+' Token · '+money(r.apiCents)+'。该记录对应的计划不在当前队列中，请核实后结清。',
+  pool:r.pool,callId:r.id,
+  onSubmit:body=>api('reconcile_ledger_call',{...body,ledgerRevision:state.budget.revision})
+ });
+}
+function openLimitsDialog(x){
+ const dialog=$('limits-dialog'),p=x.preview,lim=x.job?.limits||p.limits;
+ const timeout=$('limits-timeout'),rounds=$('limits-rounds'),calls=$('limits-calls'),tokens=$('limits-tokens');
+ const error=$('limits-error'),submit=$('limits-submit');
+ $('limits-scope').textContent='计划 '+p.planId.slice(0,8)+(x.job?'（当前第 '+x.job.round+' 轮）':'（尚未启动）');
+ timeout.value=String(lim.timeoutSeconds??300);
+ rounds.value=String(lim.maxRounds??3);
+ calls.value=String(lim.maxCalls??4);
+ tokens.value=String(lim.stopAfterTokens??80000);
+ error.textContent='';
+ $('limits-back').onclick=()=>dialog.close();
+ submit.onclick=async()=>{
+  error.textContent='';submit.disabled=true;
+  try{
+   const parsed={
+    timeoutSeconds:Number(timeout.value),
+    maxRounds:Number(rounds.value),
+    maxCalls:Number(calls.value),
+    stopAfterTokens:Number(tokens.value)
+   };
+   await api('update_plan_limits',{id:p.planId,nonce:x.nonce,limits:parsed});
+   dialog.close();await refresh();note('已更新本计划上限。',true);
+  }catch(e){error.textContent=e.message}finally{submit.disabled=false}
+ };
+ dialog.showModal();
+ timeout.focus();
 }
 let activeRunAction=null,connected=false;
 function reviewAction(x){
@@ -685,17 +818,22 @@ function globalRemaining(){
 function budget(){
  const {spent,held,limits,remaining,until,pending,global}=state.budget;
  const overrun=[...state.budget.overrun,...Object.values(state.budget.pools).flatMap(p=>p.overrun)];
- $('window').textContent=globalRemaining()+(until?' · ↻ '+when(until):'');
+ const gateUnlimited=global.limits.calls==null&&global.limits.tokens==null;
+ $('window').textContent=gateUnlimited
+  ?'全局执行闸门未设限（∞） · 5h 汇总仅展示（已用 '+num(spent.calls)+' 次 / '+num(spent.tokens)+' tok）'
+  :'全局执行闸门 · '+globalRemaining()+(until?' · 5h 窗口 ↻ '+when(until)+'（仅展示）':'');
  $('counters').replaceChildren();
  for(const [k,label,fmt] of [['calls','×',num],['tokens','tok',num],['apiCents','¥',money]]){
   if(k==='apiCents'?!limits.apiCents:global.limits[k]==null)continue;
-  const maxVal=Math.max(1,limits[k]);
-  const pct=Math.max(0,Math.min(100,Math.round((remaining[k]/maxVal)*100)));
+  const gLim=k==='apiCents'?limits[k]:global.limits[k];
+  const gRem=k==='apiCents'?remaining[k]:global.remaining[k];
+  const maxVal=Math.max(1,gLim);
+  const pct=Math.max(0,Math.min(100,Math.round((gRem/maxVal)*100)));
   const tile=el('div',undefined,'counter-tile');
   tile.append(
-   row(el('span',label),el('b',fmt(remaining[k])+'/'+fmt(limits[k]))),
+   row(el('span',label+(k==='apiCents'?'（5h 仅展示）':'（全局闸门）')),el('b',fmt(gRem)+'/'+fmt(gLim))),
    svgMeter(pct),
-   el('small','−'+fmt(spent[k])+' · ◴'+fmt(held[k]))
+   el('small','5h −'+fmt(spent[k])+' · ◴'+fmt(held[k]))
   );
   $('counters').append(tile);
  }
@@ -705,8 +843,9 @@ function budget(){
  for(const r of pending){
   const x=state.list.find(x=>x.job?.roundState==='reconciliation_required'&&x.job.reconcile.some(a=>a.callId===r.id));
   const line=el('div',undefined,'pending-call');
-  line.append(el('small',nameOf(r.pool)+' · '+states[r.state]+' · 预留 '+num(r.tokens)+' tok · '+money(r.apiCents)));
+  line.append(el('small',nameOf(r.pool)+' · '+states[r.state]+' · 预留 '+num(r.tokens)+' tok · '+money(r.apiCents)+' · '+r.id.slice(0,8)));
   if(x)line.append(btn('核对并结清',()=>openReconcile(x,x.job.reconcile.find(a=>a.callId===r.id)),'xs'));
+  else if(r.state==='unknown')line.append(btn('核对并结清',()=>openOrphanReconcile(r),'xs reconcile-ledger-call'));
   $('pending').append(line);
  }
  $('account').querySelector('summary').textContent='◴ '+pending.length;
@@ -924,12 +1063,23 @@ function planSource(x){
  if(x.source==='recovered')return '恢复计划';
  return state.runMode==='replay_benchmark'?'演示计划':'本机计划';
 }
+function ttlText(expiresAt){
+ return '剩余 '+Math.max(1,Math.ceil((expiresAt-Date.now())/60000))+' 分钟';
+}
+function refreshTtlBadges(){
+ for(const badge of document.querySelectorAll('.ttl-badge[data-expires-at]')){
+  const exp=Number(badge.dataset.expiresAt);
+  if(Number.isFinite(exp))badge.textContent=ttlText(exp);
+ }
+}
 function approval(x){
  const action=reviewAction(x);
  if(!connected||!action)return note('请等待连接恢复并刷新计划。');
  const decision=x.job?.decision||x.preview.decision;
  const grant=action==='decide'||x.preview.execution.next==='ask_user_confirmation'?decision?.grant:null;
- selected={action,id:x.preview.planId,nonce:x.nonce,consent:true,...(grant?{consentOptions:grant}:{})};
+ selected={action,id:x.preview.planId,nonce:x.nonce,consent:true,wasAutoContinue:Boolean(x.job?.autoContinue),...(grant?{consentOptions:grant}:{})};
+ const autoBox=$('review-auto-continue');
+ if(autoBox)autoBox.checked=action==='decide'?Boolean(x.job?.autoContinue):false;
  $('send').disabled=false;
  $('review-status').textContent='';
  const {preview:p,tasks}=x;
@@ -940,11 +1090,14 @@ function approval(x){
  if(decision)$('scope').append(el('p',(x.job?'追加授权 · ':'')+decision.prompt,'message'));
  for(const t of p.items){
   if(action==='decide'&&t.task!==grant.task)continue;
-  const userTag=x.overrides?.[t.task]?'（用户自选）':'';
+  const ov=x.overrides?.[t.task];
+  const userTag=ov?'（用户自选'+(ov.effort?' · '+ov.effort:'')+'）':'';
+  const effTag=t.routing?.effort?' ('+t.routing.effort+')':'';
   const prefix=action==='decide'?'原计划 · ':'';
-  $('scope').append(el('p',prefix+t.task+'. '+tasks[t.task-1].text+' → '+(p.manifest?.[t.task-1]||[p.targets[t.task-1]]).join('、')+' · '+t.assigned+(t.routing?.model?' / '+t.routing.model:'')+userTag));
+  $('scope').append(el('p',prefix+t.task+'. '+tasks[t.task-1].text+' → '+(p.manifest?.[t.task-1]||[p.targets[t.task-1]]).join('、')+' · '+t.assigned+(t.routing?.model?' / '+t.routing.model+effTag:'')+userTag));
  }
- $('scope').append(el('p','每轮最多 '+p.limits.maxCalls+' 次 · 每项 '+p.limits.timeoutSeconds+'s · API '+money(p.limits.apiCents)+' · 最多 '+(p.limits.maxRounds??3)+' 轮，续跑须手动开始'));
+ const remNote=!x.job&&Number.isFinite(x.expiresAt)?' · 计划'+ttlText(x.expiresAt):'';
+ $('scope').append(el('p','每轮最多 '+p.limits.maxCalls+' 次 · 每项 '+p.limits.timeoutSeconds+'s · API '+money(p.limits.apiCents)+' · 最多 '+(p.limits.maxRounds??3)+' 轮（默认每轮手动开始，勾选下方可自动续轮）'+remNote));
  $('scope').append(el('small','计划上限 '+num(p.limits.stopAfterTokens)+' tok · 全局剩余 '+globalRemaining()));
  $('review').showModal();
 }
@@ -1006,6 +1159,33 @@ function buildModelOverrideControl(planItem,taskRow){
   }finally{sel.disabled=false}
  };
  wrap.append(sel);
+ const effPool=curOverride?.poolId??taskRow.final?.assignedPool??null;
+ const effModel=curOverride?.modelId??taskRow.routing?.model??null;
+ const efforts=(effPool&&effModel&&Array.isArray(state?.pools?.[effPool]?.modelEfforts?.[effModel]))?state.pools[effPool].modelEfforts[effModel]:null;
+ if(efforts&&efforts.length>1){
+  const effSel=el('select',undefined,'effort-override-select');
+  effSel.setAttribute('aria-label','任务 '+taskRow.task+' 思维深度');
+  const autoEff=curOverride?.effort?'':(taskRow.routing?.effort?'（'+taskRow.routing.effort+'）':'');
+  effSel.append(new Option('自动'+autoEff,'',!curOverride?.effort,!curOverride?.effort));
+  for(const e of efforts){
+   const isSel=curOverride?.effort===e;
+   effSel.append(new Option(e,e,isSel,isSel));
+  }
+  effSel.onchange=async()=>{
+   effSel.disabled=true;note('');
+   try{
+    const nextEff=effSel.value;
+    const override=nextEff?{poolId:effPool,modelId:effModel,effort:nextEff}:(curOverride?{poolId:curOverride.poolId,modelId:curOverride.modelId}:null);
+    await api('override_task_model',{id:p.planId,nonce,task:taskRow.task,override});
+    await refresh();
+   }catch(e){
+    effSel.value=curOverride?.effort||'';
+    note('思维深度未确认，请核对刷新结果。'+e.message);
+    await refresh().catch(lost);
+   }finally{effSel.disabled=false}
+  };
+  wrap.append(effSel);
+ }
  if(curOverride){
   wrap.append(iconBtn('reset','恢复推荐',async()=>{
    await api('override_task_model',{id:p.planId,nonce,task:taskRow.task,override:null});
@@ -1212,18 +1392,24 @@ function renderLeafTaskCard(x,t,nodeId,canSplit,expandable){
   const label=ts.status==='done'?'已完成':ts.status==='running'?'执行中':ts.status==='failed'?'需人工处理':
    deferText[ts.reasonCode]||'等待执行';
   const badge=el('span',label,'round-badge '+ts.status);
-  badge.title=[ts.pool&&nameOf(ts.pool),ts.model,ts.attempt?'第 '+ts.attempt+' 次尝试':'尚未派单'].filter(Boolean).join(' · ');
+  badge.title=[ts.pool&&nameOf(ts.pool),ts.model,ts.effort,ts.attempt?'第 '+ts.attempt+' 次尝试':'尚未派单'].filter(Boolean).join(' · ');
   mainInfo.append(badge);
+  if(ts.status==='deferred'){
+   const detail=ts.frozenByTask?'因任务 '+ts.frozenByTask+' 待核对冻结同预算组':
+    ts.lastError?'上次 '+(deferErrorLabels[ts.lastError.errorCategory||ts.lastError.state]||ts.lastError.state)+(ts.lastError.model?'（'+ts.lastError.model+'）':''):
+    ts.rejections?.length?(rejectReasonText[ts.rejections[0].reason]||ts.rejections[0].reason):'';
+   if(detail)mainInfo.append(el('small',detail,'defer-detail'));
+  }
  }
  const routeBar=el('div',undefined,'task-route-bar');
  const routeInfo=el('div',undefined,'task-route-info');
  if(rec){
-  const recBadge=el('span','★ '+rec.poolName+(rec.modelId?' / '+rec.modelId:''),'model-rec-badge');
+  const recBadge=el('span','★ '+rec.poolName+(rec.modelId?' / '+rec.modelId+(rec.effort?' ('+rec.effort+')':''):''),'model-rec-badge');
   recBadge.title='算法推荐';
   routeInfo.append(recBadge);
  }
  if(curOverride){
-  routeInfo.append(el('span','用户自选','pill user-picked'));
+  routeInfo.append(el('span','用户自选'+(curOverride.effort?' · '+curOverride.effort:''),'pill user-picked'));
  }
  routeInfo.append(estimateLabel(t,p.limits));
  routeBar.append(routeInfo);
@@ -1233,7 +1419,7 @@ function renderLeafTaskCard(x,t,nodeId,canSplit,expandable){
  d.append(routeBar);
 
  for(const noteTxt of t.routing.notes||[])d.append(el('small',noteTxt));
- for(const change of (j?.decisions||[]).flatMap(e=>e.changes).filter(c=>c.task===t.task))
+ for(const change of (j?.decisions||[]).flatMap(e=>Array.isArray(e.changes)?e.changes:[]).filter(c=>c&&c.task===t.task))
   d.append(el('div','路由变更 · '+nameOf(change.from)+' → '+nameOf(change.to)));
  for(const r of j?.receipts.filter(r=>r.task===t.task)||[]){
   d.append(el('div','执行回执 · '+(r.model||'模型未报告')+' · '+(r.usage?num(r.usage.total)+' tok':states[r.usageStatus]||'用量待核对')+(r.durationMs==null?'':' · '+r.durationMs+'ms')));
@@ -1517,11 +1703,14 @@ function queue(){
   const title=j?states[j.state]||j.state:p.question?'待澄清':p.exhausted?'已耗尽':p.decision?'待决定':p.admission.nextTask?'待确认':'不可执行';
   const n=el('article',undefined,'plan');
   const metaLine=el('div',undefined,'plan-meta-line');
+  const ttlBadge=!j&&Number.isFinite(x.expiresAt)?(()=>{const b=el('small',ttlText(x.expiresAt),'ttl-badge');b.dataset.expiresAt=String(x.expiresAt);return b})():null;
   metaLine.append(
    el('small',p.planId.slice(0,8)),
    el('small',p.items.length+' 项任务'),
    el('small','预计 '+num(p.items.reduce((a,t)=>a+(t.estimateBand?.expected??t.tokens),0))+' Token'),
    el('small','本轮上限 '+num(p.limits.stopAfterTokens)+' Token'),
+   el('small','超时 '+p.limits.timeoutSeconds+'s'),
+   ...(ttlBadge?[ttlBadge]:[]),
    ...(p.admission.reservedApiCents?[el('small',money(p.admission.reservedApiCents))]:[])
   );
   if(hasSplit){
@@ -1532,9 +1721,15 @@ function queue(){
   const headRight=el('div',undefined,'plan-head-right');
   headRight.append(el('span',title,'pill '+stateClass(j?.state??(p.admission.nextTask?'waiting':'blocked'))));
   if(reviewAction(x))headRight.append(btn(j?'核对追加授权':'核对计划',()=>approval(x),'xs review-plan'));
+  if(!j)headRight.append(btn('续期',async()=>{await api('renew_plan',params);await refresh();note('已续期 15 分钟。',true)},'xs renew-plan'));
+  if(j?.state!=='running')headRight.append(btn('调整上限',()=>openLimitsDialog(x),'xs edit-limits'));
   if(!j)headRight.append(btn('撤下计划',async()=>{
    if(!confirm('撤下这份尚未启动的计划？如需再次执行，请重新提交。'))return;
    await api('dismiss',params);await refresh();note('已撤下未启动的计划。',true);
+  },'xs dismiss-plan'));
+  else if(j.state!=='running'&&!j.reconcile?.length&&j.roundState!=='reconciliation_required')headRight.append(btn('移出队列',async()=>{
+   if(!confirm('将这份计划移出队列？已生成文件会保留在输出目录，重启后不会再恢复。'))return;
+   await api('dismiss',params);await refresh();note('已移出队列。',true);
   },'xs dismiss-plan'));
   if(x.canCancel===true)headRight.append(btn('停止后续派单',async()=>{await api('cancel',params);await refresh()},'xs'));
   n.append(row(el('b',planSource(x)+' · '+when(x.created)),headRight),metaLine);
@@ -1676,7 +1871,7 @@ async function refresh(){
  if(seq!==requestId)return;
  if(!connected&&state)note('已恢复连接，请核对队列状态。',true);
  connected=true;state=next;
- showRuntime();checkReview();
+ showRuntime();checkReview();refreshTtlBadges();
  const changed=JSON.stringify(state);
  if(changed===last)return;
  last=changed;
@@ -1763,7 +1958,10 @@ $('review').addEventListener('close',()=>{if(!$('review').open)selected=null});
 handle($('send'),async()=>{
  checkReview();
  if(!connected||!selected)return;
- const {action,...body}=selected;
+ const {action,wasAutoContinue,...body}=selected;
+ const autoChecked=Boolean($('review-auto-continue')?.checked);
+ if(action==='confirm'&&autoChecked)body.autoContinue=true;
+ else if(action==='decide'&&(autoChecked||wasAutoContinue))body.autoContinue=autoChecked;
  selected=null;
  $('review').close();
  try{await api(action,body)}
@@ -1883,7 +2081,7 @@ function lost(e){
  $('runtime').className='pill error';note(e.message);
 }
 (async()=>{
- if(!key)throw Error('请使用启动器打开本人操作页面。');
+ if(!key)throw Error('链接缺少授权码（# 后的 token），请从本机启动窗口复制带 # 的完整地址，或按 O 重新打开操作页。');
  setInterval(()=>refresh().catch(lost),2000);
  await refresh();
  await api('scan');await refresh();

@@ -100,6 +100,7 @@
  <h2 id="reconcile-title">核对并结清</h2>
  <p id="reconcile-scope"></p>
  <p id="reconcile-hold" class="hint"></p>
+ <div id="reconcile-diag" class="reconcile-diag" hidden></div>
  <label>核对结果
   <select id="reconcile-state">
    <option value="confirmed">已提交，填写实际用量</option>
@@ -117,6 +118,22 @@
  <div class="bar">
   <button id="reconcile-back" type="button">取消</button>
   <button id="reconcile-submit" type="button" class="primary">确认结清</button>
+ </div>
+</dialog>
+<dialog id="limits-dialog" aria-labelledby="limits-title">
+ <h2 id="limits-title">调整本计划上限</h2>
+ <p id="limits-scope" class="hint"></p>
+ <div class="limits-grid">
+  <label>单次超时（秒，1–1200）<input id="limits-timeout" type="number" min="1" max="1200" step="1"></label>
+  <label>最多轮次（1–30）<input id="limits-rounds" type="number" min="1" max="30" step="1"></label>
+  <label>每轮最多调用（1–8）<input id="limits-calls" type="number" min="1" max="8" step="1"></label>
+  <label>每轮 Token 上限（1–500000）<input id="limits-tokens" type="number" min="1" max="500000" step="1"></label>
+ </div>
+ <p class="hint">显式调整仅对当前计划生效；冷重启恢复未调整的计划时仍保持保守上限。</p>
+ <p id="limits-error" role="alert"></p>
+ <div class="bar">
+  <button id="limits-back" type="button">取消</button>
+  <button id="limits-submit" type="button" class="primary">保存上限</button>
  </div>
 </dialog>
 <dialog id="pool-cap-dialog" aria-labelledby="pool-cap-title">
@@ -172,6 +189,10 @@
  <p id="review-status" role="alert"></p>
  <div id="scope"></div>
  <p id="review-caution">任务内容和所需的前置文件可能发送给云端执行器，消耗订阅或 API 额度。执行中可能改派或重试。取消无法撤回已提交的调用。</p>
+ <label id="review-auto-wrap" class="review-check">
+  <input type="checkbox" id="review-auto-continue">
+  <span>本轮结束后自动继续下一轮（遇待核对、风险确认、额度耗尽或轮次上限自动暂停）</span>
+ </label>
  <div class="bar"><button id="back" type="button">返回</button><button id="send" type="button" class="primary">确认并开始</button></div>
 </dialog>
 </body></html>

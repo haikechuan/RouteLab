@@ -9,7 +9,7 @@ if "%RL_NODE%"=="node" if errorlevel 1 (
  pause
  exit /b 1
 )
-"%RL_NODE%" -e "process.exit(Number(process.versions.node.split('.')[0])>=24?0:1)"
+"%RL_NODE%" -e "console.log('Node', process.version, 'ABI', process.versions.modules); process.exit(Number(process.versions.node.split('.')[0])>=24?0:1)"
 if errorlevel 1 (
  echo Unsupported Node.js. Check where node and node --version. Select Node.js 24+ and retry.
  pause

@@ -82,6 +82,29 @@ node cli.cjs --config --demo
 
 成功回执优先读 `result.structuredContent`。客户端只转发文本时解析 `result.content[0].text` 的 JSON，两者内容一致。先判断协议层 `error` 与工具层 `result.isError`，遇错展示说明，不把错误文本当成计划。任务编号对应原始输入顺序。所有试算都返回 `executed=false`。
 
+## 主脑闭环
+
+RouteLab 只负责规划、派单、记账与产物落盘，**整条闭环由主脑（当前会话模型）负责收尾**：
+
+```text
+用户需求 -> ① routelab_plan 拆解 -> ② 用户在实验台核对并确认 -> ③ routelab_progress 轮询 -> ④ 主脑读产物逐项审查 -> ⑤ 四段式最终结论
+```
+
+宿主按 `routelab_progress` 返回的 `nextStep`（配合 `nextStepText`、`failStreak`、`taskFailStreak`、`outputDir`、`artifacts`）推进：
+
+| `nextStep` | 宿主动作 |
+| --- | --- |
+| `await_user_confirm` | 原样转告 `userAction`（含地址、`planId` 前 8 位、15 分钟有效期），等待用户点击确认 |
+| `poll_progress` | 调用 `routelab_progress(planId, waitSeconds<=15)` 继续轮询（含自动续轮切轮过渡期 `autoContinuing: true`） |
+| `relay_decision` | 原样转告 `decision.prompt`，等待用户在实验台授权（禁止代点或代写票据） |
+| `reconcile_required` | 报出待核对 `callId` 尾号与预留 Token，引导用户在实验台「核对并结清」（禁止自动结清） |
+| `prompt_next_round` | 说明待处理原因并提示点「开始第 N 轮」；若 `failStreak >= 2`，给出二选一（A. 主脑直接接手 / B. 继续按 RouteLab 跑并可勾自动续轮） |
+| `review_outputs` | 读取 `outputDir` / `artifacts` 中的全部文件（跨轮从 `taskStates` 汇总），至少做语法检查与对照原需求逐项验收，输出四段式结论 |
+| `report_blocked` | 结合 `exhausted`、`notices`、`nextRoundBlock` 说明阻塞原因、重置时间与选项（等重置 / 换池 / 调池量 / 主脑接手） |
+| `closed` | 已取消，结束并告知用户 |
+
+操作人可在实验台确认弹窗勾选独立的「自动续轮」（默认关）。该开关经 `/operator` 顶层布尔字段 `autoContinue` 提交，严禁混入 `consentOptions`，也不对 MCP 工具或 `/host` 开放。遇到 `reconciliation_required`、`decision.grant`、`exhausted`、`round >= maxRounds`、共享预算归零、无合规候选、`cancelled` 或服务重启 `adopt()` 时，自动续轮一律硬停并交回人工处理。
+
 ## 执行与权限
 
 - 不使用实验台时，直接 MCP 受控模式须由本机操作人显式指定 `--execute` 和独立目录，核对模型、费用和发送范围后在宿主外手动批准。参见[执行边界](EXECUTION.md)。密钥、命令、输出路径、任意 URL 和预算均不接受工具参数指定。示例和契约测试都不需要真实批准文件或账号，测试在临时目录自动创建和清理模拟计划的票据。

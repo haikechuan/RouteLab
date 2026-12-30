@@ -91,6 +91,30 @@ function evaluatePoolEligibility({poolId:id,telemetry:t,ledgerView:shared={},pro
   enabled,detected,eligible:!blockers.length,blockers,message:reason(id,raw,blockers),pool:r,remaining,localLedger,learnedQuota,vendorQuota,
   version:raw.version??null,cliReady:raw.cliReady??null,...auth};
 }
+function modelEffortsOf(adapter,id,families,standbyFamilies,telemetry,poolModels){
+ if(!adapter?.efforts?.length)return {};
+ const tel=telemetry?.[id==='agyPartner'?'agy':id];
+ const catalog=Array.isArray(tel?.modelCatalog)?tel.modelCatalog:[];
+ let reg=null;
+ try{reg=MF.loadModelRegistry()}catch{}
+ const out={};
+ const allFams=[...families,...standbyFamilies];
+ for(const modelId of poolModels){
+  const fam=allFams.find(f=>f.rawIds?.includes(modelId)||f.defaultSlug===modelId||f.familyId===modelId);
+  const regFam=reg?.families?.[fam?.familyId??modelId];
+  if(fam?.slugEncodedEffort||regFam?.slugEncodedEffort)continue;
+  let allowed=Array.isArray(fam?.efforts)&&fam.efforts.length?fam.efforts:
+   (Array.isArray(regFam?.efforts)&&regFam.efforts.length?regFam.efforts:[...adapter.efforts]);
+  allowed=allowed.filter(e=>adapter.efforts.includes(e));
+  const entry=catalog.find(x=>x.id===modelId);
+  if(entry?.supportedEfforts?.length)allowed=allowed.filter(e=>entry.supportedEfforts.includes(e));
+  if(id==='mcode'&&/^MiniMax-M(?:3|2\.7(?:-highspeed)?)$/i.test(modelId))allowed=[];
+  if(id==='codex')allowed=allowed.filter(e=>['low','medium','high'].includes(e)||((e==='xhigh'||e==='max')&&/^gpt-6/i.test(modelId))||(e==='ultra'&&/^gpt-(?:6\.[1-9]|[7-9])/i.test(modelId)));
+  const unique=[...new Set(allowed)];
+  if(unique.length>1)out[modelId]=unique;
+ }
+ return out;
+}
 function buildPoolStatusSnapshot({telemetry,ledgerView,profile,env=process.env,nowMs=Date.now(),state,limits,profileCents}){
  const s=state??statusState(telemetry,profile,env,nowMs);
  const adapters=A.all(),pools={};
@@ -107,10 +131,11 @@ function buildPoolStatusSnapshot({telemetry,ledgerView,profile,env=process.env,n
   const standbyFamilies=snapshot?.pools?.[id]?.standbyFamilies??[];
   const standbyModels=[...new Set(standbyFamilies.flatMap(f=>(f.rawIds?.length?f.rawIds:[f.defaultSlug]).filter(Boolean)))]
    .filter(m=>pool.models.includes(m)&&!models.includes(m));
+  const modelEfforts=modelEffortsOf(adapter,id,families,standbyFamilies,telemetry,[...models,...standbyModels]);
   if(!models.length&&item.eligible){
    item.eligible=false;item.blockers.push('no_models');item.message=reason(id,{},item.blockers);
   }
-  pools[id]={...item,models,modelCount:models.length,standbyModels};
+  pools[id]={...item,models,modelCount:models.length,standbyModels,modelEfforts};
  }
  for(const [id,name,key] of [['ollama','Ollama','ollama'],['lmstudio','LM Studio','lms']]){
   const models=telemetry?.[id]?.models??telemetry?.localModels?.[key]??[];
