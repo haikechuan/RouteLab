@@ -52,7 +52,7 @@ function locate(){
   ['/usr/bin/google-chrome','/usr/bin/chromium','/usr/bin/chromium-browser','/usr/bin/microsoft-edge','/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'];
  return candidates.find(file=>fs.existsSync(file));
 }
-async function withBrowser(t,options,check){
+async function withBrowser(t,options,check,ready){
  const chrome=locate();
  if(!chrome){t.skip('No local Chrome or Edge binary');return}
  const service=await fixture(t,options);
@@ -69,7 +69,7 @@ async function withBrowser(t,options,check){
  try{
   const version=await page.open(service.service.operatorUrl);
   t.diagnostic(version);
-  await wait("typeof state!=='undefined'&&state?.latest?.at&&!!document.querySelector('#resources .pool')");
+  await wait(ready??"typeof state!=='undefined'&&state?.latest?.at&&!!document.querySelector('#resources .pool')");
   await check({page,service,wait,run:expr=>page.eval(expr)});
  }finally{
   await page.close();
